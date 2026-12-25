@@ -383,9 +383,11 @@ pub fn uninstall_shell_hook(ctx: &SysProxyContext) -> Result<(PathBuf, bool), Ba
 
 /// 判断系统级 `/etc/profile.d/cordtui-proxy-hook.sh` 或当前用户 `~/.bashrc` 是否已安装同步钩子。
 pub fn detect_shell_hook(ctx: &SysProxyContext) -> bool {
-    if file_has_hook_markers(&ctx.system_hook_file()) {
-        return true;
-    }
+    file_has_hook_markers(&ctx.system_hook_file()) || detect_user_bashrc_hook(ctx)
+}
+
+/// 仅判断当前用户 `~/.bashrc` 是否包含同步钩子（供卸载精确提示与清理，避免受系统级钩子误导）。
+pub fn detect_user_bashrc_hook(ctx: &SysProxyContext) -> bool {
     let Some(bashrc) = ctx.bashrc_path() else {
         return false;
     };

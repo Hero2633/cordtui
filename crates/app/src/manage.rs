@@ -1153,6 +1153,9 @@ fn uninstall_system(args: &UninstallArgs, ctx: &ManageContext, out: &mut dyn Wri
         let unit_path = ctx.root_join(&format!("etc/systemd/system/{unit}"));
         remove_path_if_exists(&unit_path, args.dry_run, out)?;
     }
+    // 清理 systemd 持久化定时器时间戳，避免卸载后在 /var/lib/systemd/timers 留下残留。
+    let timer_stamp = ctx.root_join("var/lib/systemd/timers/stamp-cordtui-update.timer");
+    remove_path_if_exists(&timer_stamp, args.dry_run, out)?;
 
     if has_systemctl {
         if args.dry_run {
@@ -1213,7 +1216,7 @@ fn uninstall_system(args: &UninstallArgs, ctx: &ManageContext, out: &mut dyn Wri
         force_scope: Some(crate::sysproxy::SysProxyScope::System),
         sync_desktop_proxy: false,
     };
-    if crate::sysproxy::detect_shell_hook(&hook_ctx) {
+    if crate::sysproxy::detect_user_bashrc_hook(&hook_ctx) {
         if args.purge {
             if args.dry_run {
                 writeln!(out, "[DRY-RUN] remove cordtui sysproxy hook from ~/.bashrc")?;
@@ -1238,6 +1241,12 @@ fn uninstall_system(args: &UninstallArgs, ctx: &ManageContext, out: &mut dyn Wri
     if args.purge {
         remove_path_if_exists(&etc_dir, args.dry_run, out)?;
         remove_path_if_exists(&var_dir, args.dry_run, out)?;
+        // 清理当前执行用户（如 root）在系统模式下运行 TUI 产生的日志状态目录。
+        if let Ok(user_state_dir) = ctx.user_state_dir() {
+            if user_state_dir != var_dir {
+                remove_path_if_exists(&user_state_dir, args.dry_run, out)?;
+            }
+        }
 
         if args.dry_run {
             writeln!(
@@ -1291,7 +1300,7 @@ fn uninstall_user(args: &UninstallArgs, ctx: &ManageContext, out: &mut dyn Write
             "[DRY-RUN] stop background concord processes owned by current user matching {}",
             cfg_dir.display()
         )?;
-    } else if ctx.is_system_root() && find_in_path("pgrep").is_some() {
+    } else if ctx.root == Path::new("/") && find_in_path("pgrep").is_some() {
         stop_user_concord_processes(ctx.euid, &cfg_dir, out);
     }
 
@@ -1334,7 +1343,7 @@ fn uninstall_user(args: &UninstallArgs, ctx: &ManageContext, out: &mut dyn Write
         force_scope: Some(crate::sysproxy::SysProxyScope::User),
         sync_desktop_proxy: false,
     };
-    if crate::sysproxy::detect_shell_hook(&hook_ctx) {
+    if crate::sysproxy::detect_user_bashrc_hook(&hook_ctx) {
         if args.purge {
             if args.dry_run {
                 writeln!(out, "[DRY-RUN] remove cordtui sysproxy hook from ~/.bashrc")?;
