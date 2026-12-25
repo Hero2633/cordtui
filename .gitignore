@@ -1,0 +1,43 @@
+# Rust build artifacts
+/target/
+/dist/
+**/*.rs.bk
+*.profraw
+*.profdata
+flamegraph.svg
+perf.data*
+
+# Cargo.lock: workspace produces the `cordtui` binary; track Cargo.lock once generated
+Cargo.lock.bak
+
+# IDE & Editors
+.vscode/
+.idea/
+.zed/
+*.swp
+*.swo
+*~
+
+# OS metadata
+.DS_Store
+Thumbs.db
+
+# Environment & logs (keep .env.example tracked)
+/.env
+/.env.*
+!/.env.example
+*.log
+
+# Root-level local runtime & sensitive user configs (anchored to repo root to avoid swallowing crate modules or test fixtures)
+/app.toml
+/profiles.json
+/overrides.yaml
+/active.yaml
+/config.yaml
+/sources/
+/runtime/
+/*.sock
+/*.pid
+/*.pem
+/*.key
+/*.crt

@@ -1,0 +1,12 @@
+//! 核心领域模型、错误类型与统一端口抽象（CoreBackend / ProfileStore）。
+//! 本 crate 严禁引入任何网络传输、文件系统实现或终端 UI 依赖。
+
+pub mod backend;
+pub mod error;
+pub mod model;
+pub mod profile;
+
+pub use backend::{BackendCapabilities, CoreBackend, StreamEvent, StreamSubscription};
+pub use error::BackendError;
+pub use model::*;
+pub use profile::{ProfileEntry, ProfileStore, ProfileValidationReport, ValidationWarning};

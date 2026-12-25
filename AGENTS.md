@@ -1,0 +1,72 @@
+# AGENTS.md
+
+本文件为 `cordtui` 仓库的工程规范与 AI Agent 交接入口。新 Agent 接手时先读本文件，再按任务范围按需查阅对应文档。
+
+## 1. 项目定位与当前进度
+
+- **项目名称**：`cordtui`（独立开源项目，`GPL-3.0-or-later`，与 Concord 及 FlClash 官方无隶属关系）。
+- **目标场景**：无头 Linux Server 终端代理客户端（Rust + `ratatui` + `crossterm` + `tokio`），驱动上游 Concord 内核，提供键盘快捷键 + 鼠标点击/滚轮 + 命令面板体验。
+- **双路线演进策略**：
+  - **路线 1（当前主线）**：`systemd` 托管 `concord run` + `cordtui` 直连本机 REST/WebSocket（无需中间层，快速交付 90% 高频能力）。
+  - **路线 2（平滑演进）**：`systemd` 托管 `cordd` + Concord 原生 IPC / JSON-RPC 2.0（解锁 DNS 流、MITM、Tailnet、增量连接流、纯 Unix Socket 隔离）。
+- **当前阶段**：**Phase 0 已完成（文档与目录骨架就绪）→ 下一步进入 Phase 1（T1 起步）**，任务队列见 [docs/roadmap.md](docs/roadmap.md)。
+
+## 2. 新 Agent 按需阅读路径
+
+| 任务类型 | 必读文档 |
+| :--- | :--- |
+| 首次接手 / 确认任务队列 | [docs/roadmap.md](docs/roadmap.md) |
+| 调整模块边界 / 依赖 / 路线 2 演进 | [docs/architecture.md](docs/architecture.md) |
+| 编写具体 Crate / 状态机 / 测试 | [docs/implementation.md](docs/implementation.md) |
+| 对接 Concord REST/WS 或原生 IPC | [docs/concord-protocol.md](docs/concord-protocol.md) |
+| 实现 TUI 页面 / 快捷键 / 鼠标交互 | [docs/keybindings.md](docs/keybindings.md) |
+
+## 3. Workspace 目录与依赖禁区矩阵
+
+```text
+crates/
+├── domain/          # 领域模型 + CoreBackend Trait + BackendCapabilities + BackendError
+├── backend-rest/    # 路线 1：HTTP/WS 对接 concord external-controller
+├── profile-store/   # 多订阅存储、覆写合并、concord -t 校验、原子落盘
+├── tui/             # ratatui 渲染、TEA 状态机、HitMap 鼠标命中、快捷键与命令面板
+└── app/             # CLI 参数解析与依赖装配入口（二进制名：cordtui）
+```
+
+**强制依赖边界（违规禁止合入）**：
+
+| Crate | 允许依赖的内部 Crate | 严禁依赖 |
+| :--- | :--- | :--- |
+| `domain` | 无 | 任何网络库（`reqwest`/`tungstenite`）、`ratatui`、`crossterm`、文件系统 I/O |
+| `backend-rest` | `domain` | `tui`、`profile-store`、Concord Rust crate |
+| `profile-store` | `domain` | `tui`、`backend-rest` |
+| `tui` | `domain` | `backend-rest`、`reqwest`、`tokio-tungstenite`、原始外部 JSON 结构体 |
+| `app` | 全部内部 Crate | 业务逻辑堆砌（仅做 CLI 解析、配置加载与依赖注入） |
+
+## 4. 最高优先级工程红线
+
+### 4.1 上游 Concord 零侵入
+- 禁止修改上游 `concord` 源码，禁止将 `cordtui` 加入 `concord` 的 Cargo Workspace 或直接依赖 `concord-engine`（规避其 `vendor/` `[patch.crates-io]` 与构建链耦合）。
+- 仅通过进程边界（REST/WS 或独立子进程 Unix Socket IPC）交互；所有协议约定集中在 [docs/concord-protocol.md](docs/concord-protocol.md)。
+
+### 4.2 TUI 性能与交互红线
+- **事件驱动重绘**：禁止固定高帧率空转循环；仅在键盘/鼠标输入或后台状态变更（合并节流 50~100ms）时重绘，空闲 CPU < 1%。
+- **主线程零阻塞**：所有 HTTP 请求、批量测速（Semaphore 限流，默认 16）、订阅下载与 `concord -t` 子进程调用必须在后台 `tokio` 任务执行，通过有界 `mpsc` 通道回流结果。
+- **按需订阅与有界缓存**：`/connections` 与 `/logs` 仅在对应页面激活时订阅，切离页面立即取消；日志缓冲使用固定容量 `VecDeque`（默认 2000 条）。
+- **键盘与鼠标一等公民**：所有可交互组件渲染时必须注册 `HitMap`（`Rect -> MouseTarget`），弹窗层反向优先命中并拦截底层点击；所有交互统一派发至 `Action` 枚举。
+- **终端退出安全**：必须安装 `panic::set_hook` 与信号处理，任何异常退出前必须恢复终端 RawMode / AlternateScreen / MouseCapture。
+
+### 4.3 开源合规与信息脱敏红线
+- **严禁泄露隐私与本机信息**：代码、注释、文档、测试夹具、提交信息中绝不允许出现本机绝对路径、用户名、主机名、个人邮箱、真实订阅 URL、节点凭据或真实 `secret`。统一使用 `$HOME`、`$XDG_CONFIG_HOME`、仓库相对路径或 `example.com` / `<placeholder>`。
+- **品牌与协议合规**：禁止使用 FlClash / Concord 官方图标或冒名标识；所有依赖及上游归属记录在 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+
+## 5. 代码与提交规范
+
+- **语言约定**：代码标识符与英文 README 使用英文；中文文档、复杂意图注释使用简体中文。注释只写“为什么”，不复述代码字面含义。
+- **错误处理**：库 crate（`domain`/`backend-rest`/`profile-store`/`tui`）使用 `thiserror` 明确错误类型；`app` 入口使用 `anyhow`；生产代码禁止未说明原因的 `unwrap()` / `expect()`。
+- **分支与提交**：`main` 保持始终可编译通过；分支按 `feat/<name>`、`fix/<name>`、`docs/<name>` 命名；提交遵循 Conventional Commits（`<type>(<scope>): <summary>`），不附加自动生成签名。
+- **提交前必须通过的验证命令**：
+  1. `cargo fmt --all -- --check`
+  2. `cargo clippy --workspace --all-targets -- -D warnings`
+  3. `cargo test --workspace`
+  4. 敏感信息检查（确认无本机路径、真实 URL、密钥泄露）。
+- 若当前运行环境缺少 Rust 工具链导致无法执行上述命令，必须在交付说明中显式注明“未运行及原因”，禁止声称已通过。

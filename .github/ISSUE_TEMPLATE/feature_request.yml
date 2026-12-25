@@ -1,0 +1,18 @@
+name: Feature Request
+description: 提出新功能或交互改进建议
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 使用场景与痛点
+      description: 描述在无头 Linux Server 场景下需要解决的问题
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 期望方案
+      description: 交互方式、快捷键或接口建议
+    validations:
+      required: true

@@ -1,0 +1,11 @@
+[Unit]
+Description=Update remote subscriptions and reload Concord via cordtui
+After=network-online.target concord.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=cordtui
+Group=cordtui
+NoNewPrivileges=true
+ExecStart=/usr/local/bin/cordtui --config /etc/cordtui/app.toml profile update

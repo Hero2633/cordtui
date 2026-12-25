@@ -1,0 +1,76 @@
+# 项目规划（Roadmap）
+
+## 1. 项目定位
+
+`cordtui` 是一款面向无头 Linux Server 场景的现代终端代理客户端，基于 Rust (`ratatui` + `crossterm` + `tokio`) 构建，驱动上游 Concord 内核运行。
+
+- **协议与归属**：采用 `GPL-3.0-or-later` 开源协议，为独立开源项目，与 Concord 及 FlClash 官方无隶属关系。
+- **核心目标**：
+  - 在无桌面环境的 Linux 服务器上，复刻 FlClash 核心代理管理能力；
+  - 提供类 Codex / OpenCode 级别的现代终端交互：全鼠标点击/滚轮支持、常用快捷键、命令面板、弹窗表单；
+  - 退出 TUI 或 SSH 断线不影响后台代理和 TUN 持续运行；
+  - 上游 Concord 内核零侵入，支持低成本跟踪上游内核补丁。
+
+## 2. 范围边界
+
+### 纳入范围
+- **仪表盘**：运行状态、代理模式切换（Rule / Global / Direct）、TUN 开关、实时上下行速率波形图与总流量、内存占用。
+- **代理节点管理**：策略组与节点浏览、切换、单节点与整组并发延迟测试、排序、模糊搜索、取消固定选择。
+- **配置与订阅管理**：本地 YAML 与 HTTP 订阅导入、多 Profile 切换、订阅更新、`concord -t` 配置校验告警展示、常用项覆写（端口、`allow-lan`、DNS、TUN）。
+- **连接与日志**：实时连接列表查询/过滤/排序/断开、实时彩色日志流（按级别过滤、暂停、搜索）。
+- **内核设置与资源**：通用参数热修改、DNS/Fake-IP 缓存清理、Geo 数据库与规则集/代理集更新、规则列表查看与禁用切换。
+- **服务器部署**：提供 `systemd` 服务单元模板与定时更新订阅模板。
+
+### 明确不纳入范围（初期）
+- 桌面/移动端专属功能：系统托盘图标、桌面通知、分应用白名单、GUI 主题字体缩放、WebDAV 同步。
+- 修改 Concord 内核源码或内嵌 Flutter/Web 运行时。
+- 路线 1 阶段不做 MITM 抓包详情审查与 Tailscale Mesh 面板（留待路线 2 启用原生 JSON-RPC 后按 `BackendCapabilities` 扩展）。
+
+## 3. 分阶段里程碑与可执行任务队列
+
+### Phase 0：工程基建与规范（已完成）
+- [x] 项目规划、架构设计、实现方案、Concord 协议速查、快捷键规范与 `AGENTS.md`。
+- [x] Rust Cargo Workspace 目录布局与各 Crate 编译骨架。
+- [x] `LICENSE`、`THIRD_PARTY_NOTICES.md`、`CONTRIBUTING.md`、`CHANGELOG.md`、`.editorconfig`、`.gitignore`、`systemd` 模板、GitHub Actions CI/Release 配置。
+
+---
+
+### Phase 1：路线 1 最小闭环（v0.1.0 MVP）
+
+> **接手 Agent 按 `T1 → T7` 顺序推进，每个任务独立提交 PR/Commit 并附带单测。**
+
+- [ ] **T1 — 完善 `crates/domain` 模型与 `CoreBackend` Trait**
+  - 交付：补全所有领域结构体（`ProxyCatalog`、`GeneralConfig`、`TrafficSample`、`MemorySample`、`ConnectionSnapshot`、`LogEntry`、`RuleItem`、`ProviderCatalog`）与 `CoreBackend` Trait + `MockBackend`（供测试使用）。
+  - DoD：零网络与 UI 依赖；`cargo test -p cordtui-domain` 全绿。
+- [ ] **T2 — 实现 `crates/backend-rest` HTTP 客户端与 WS 流**
+  - 交付：实现 [docs/concord-protocol.md](concord-protocol.md) 第一节中的全部核心 REST 方法及 `/traffic`、`/memory`、`/connections`、`/logs` WebSocket 订阅（含断线指数退避重连与 `CancellationToken` 清理）。
+  - DoD：基于本地 mock HTTP/WS server 的集成测试全绿；所有 JSON 解析对未知字段宽容处理。
+- [ ] **T3 — 实现 `crates/tui` 核心运行时、事件循环与 `HitMap`**
+  - 交付：终端初始化/安全恢复（含 `panic::set_hook`）、零空转 `tokio::select!` 事件循环（50ms 渲染节流）、`AppState` / `Action` / `Effect` 单向数据流、`HitMap` 鼠标命中与双点击检测、顶栏/Tab 栏/底栏骨架。
+  - DoD：使用 `ratatui::backend::TestBackend` 验证键盘切 Tab、鼠标点击 Tab、弹窗遮罩拦截与正常退出。
+- [ ] **T4 — 实现页面 1（Overview）与页面 2（Proxies）**
+  - 交付：概览页（实时速率 `Sparkline`、流量统计、内存、Mode/TUN 快捷切换）+ 节点页（左策略组/右节点、切换、并发测速 `Semaphore(16)`、排序、`/` 过滤、鼠标点击/双击/滚轮）。
+  - DoD：批量测速期间 UI 事件响应延迟 < 50ms；单测覆盖排序、过滤与状态更新。
+- [ ] **T5 — 实现页面 5（Logs）与基础页面 6（Settings）**
+  - 交付：日志页（按需订阅、2000 条 `VecDeque` 环形缓冲、级别着色与过滤、`Space` 暂停、`/` 搜索）+ 设置页（`mode`/`tun`/`allow-lan`/`ipv6`/`log-level`/`mixed-port` 热修改与清理 DNS/Fake-IP 缓存）。
+  - DoD：切离日志页后 WebSocket 连接自动关闭（单测验证 cancellation）。
+- [ ] **T6 — 实现 `crates/app` 配置加载与装配入口**
+  - 交付：`$XDG_CONFIG_HOME/cordtui/app.toml` 读写、CLI 参数（`--controller`、`--secret`、`--config`）、文件日志（不污染终端）、组装 `RestBackend` 并启动 TUI。
+  - DoD：配合本机 `concord run` 完成端到端联调验收。
+- [ ] **T7 — MVP 性能与质量验收（打 `v0.1.0`）**
+  - 验收指标：空闲 CPU < 1%、常驻内存 < 15 MB、退出 TUI 后代理不受影响、`fmt`/`clippy`/`test` 与脱敏检查全绿。
+
+---
+
+### Phase 2：完整复刻与运维增强（v0.2.0）
+- [ ] **T8 — 实现 `crates/profile-store`**：多订阅下载（解析 `Subscription-Userinfo`）、本地 YAML 导入、全局覆写合并（保护 `external-controller` 与 `secret`）、`concord -t` 预校验、原子替换并触发 `PUT /configs` 热重载。
+- [ ] **T9 — 实现页面 3（Profiles）与页面 4（Connections）**：多配置管理、导入弹窗、校验告警弹窗、实时连接表（按需订阅、过滤/排序/单条与全量断开）。
+- [ ] **T10 — 完善页面 6（Resources & Rules）+ 命令面板（`Ctrl+P` / `:`）**：代理集/规则集更新、Geo 更新、规则查看与禁用切换、模糊搜索命令面板与帮助浮层。
+- [ ] **T11 — 非交互 CLI 子命令**：`cordtui status`、`cordtui mode <rule|global|direct>`、`cordtui switch <group> <node>`、`cordtui tun <on|off>`、`cordtui profile update`。
+
+---
+
+### Phase 3：路线 2 原生守护进程演进（v0.3.0+）
+- [ ] **T12 — 新增 `crates/concord-ipc`**：实现 `concord-ipc/1` 双向 HMAC 握手、4 字节小端帧、JSON-RPC 2.0 请求/取消、`$/credit` 背压流与 `schema/api.json` 契约测试。
+- [ ] **T13 — 新增 `crates/cordd`**：守护进程托管 `concord` 子进程与 `profile-store`，实现 `seq` 状态同步、`source: replay` 快速恢复、按需引用计数流扇出与后台定时更新订阅。
+- [ ] **T14 — 新增 `crates/backend-daemon`**：实现 `CoreBackend` Trait 对接 `/run/cordtui/ctl.sock`，按 `BackendCapabilities` 解锁 `dns.watch`、出口探针、历史流量、MITM 与 Tailnet 视图。

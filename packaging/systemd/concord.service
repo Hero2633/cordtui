@@ -1,0 +1,30 @@
+[Unit]
+Description=Concord Proxy Core (Standalone Mode for cordtui)
+After=network-online.target nftables.service iptables.service
+Wants=network-online.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=cordtui
+Group=cordtui
+# 属组权限 0770（安装时建议配合 `chown -R cordtui:cordtui /etc/cordtui /var/lib/cordtui && chmod 2770 ...`）
+# 使加入 cordtui 组的运维用户与 cordtui-update.service 均可安全读写并保持属组一致
+StateDirectory=cordtui
+StateDirectoryMode=0770
+ConfigurationDirectory=cordtui
+ConfigurationDirectoryMode=0770
+# 仅授予 TUN 与低端口绑定所需的最小权限，避免以完整 root 运行
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
+NoNewPrivileges=true
+ExecStartPre=/usr/local/bin/concord -t -c /etc/cordtui/active.yaml
+ExecStart=/usr/local/bin/concord run -c /etc/cordtui/active.yaml -d /var/lib/cordtui
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=5
+LimitNOFILE=1048576
+
+[Install]
+WantedBy=multi-user.target
