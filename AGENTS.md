@@ -65,15 +65,17 @@ crates/
 - **错误处理**：库 crate（`domain`/`backend-rest`/`profile-store`/`tui`）使用 `thiserror` 明确错误类型；`app` 入口使用 `anyhow`；生产代码禁止未说明原因的 `unwrap()` / `expect()`。
 - **分支与提交**：`main` 保持始终可编译通过；分支按 `feat/<name>`、`fix/<name>`、`docs/<name>` 命名；提交信息遵循 Conventional Commits（`<type>(<scope>): <summary>`）。
 - **任务进度勾选同步**：每完成一个 Roadmap 任务（如 `T1`、`T2`…）并通过验收后，必须在同一任务的收尾提交中立即将 [docs/roadmap.md](docs/roadmap.md) 对应条目勾选为 `- [x]`，并同步更新本文件第 1 节的「当前阶段」进度（以及必要时的 [README.md](README.md) 状态说明），确保文档与实际进度严格一致。
+- **作者提交签名（DCO `Signed-off-by`）**：所有提交必须附加作者个人 DCO 签名（统一使用 `git commit -s` 自动生成 `Signed-off-by: <Author Name> <<Author Email>>`）。
 - **AI 协作署名（`Co-authored-by`）**：
-  - 凡由 AI Agent 协助编写、重构或审查的提交，必须在 Commit Message 末尾空一行后附加标准 GitHub `Co-authored-by` 尾注；若有多个 Agent 协同参与，逐行分别标注：
+  - 凡由 AI Agent 协助编写、重构或审查的提交，必须在 Commit Message 末尾空一行后的 trailer 区块中附加标准 GitHub `Co-authored-by` 尾注（与作者 `Signed-off-by` 同处于末尾 trailer 区块）；若有多个 Agent 协同参与，逐行分别标注：
     ```text
     <type>(<scope>): <summary>
 
+    Signed-off-by: <Author Name> <<Author Email>>
     Co-authored-by: <Agent 账号名> <<GitHub 绑定邮箱>>
     ```
   - **GitHub 头像关联要求**：须填写对应 AI 工具官方 GitHub 账号/Bot 真实绑定的邮箱（优先使用 `<github_user_id>+<github_login>@users.noreply.github.com` 格式，以确保 GitHub 提交记录能正确解析并展示对应 AI 官方头像）。使用前应依据该工具官方文档或 `https://api.github.com/users/<login>` 核实真实账号与邮箱，**严禁凭记忆编造 ID 或邮箱**。
-  - 纯人工独立完成的提交不附加 AI 协作署名。
+  - 纯人工独立完成的提交仅保留作者 `Signed-off-by`，不附加 AI 协作署名。
 - **提交前必须通过的验证命令**：
   1. `cargo fmt --all -- --check`
   2. `cargo clippy --workspace --all-targets -- -D warnings`

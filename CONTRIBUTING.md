@@ -29,7 +29,8 @@
 - `type`：`feat`、`fix`、`docs`、`refactor`、`perf`、`test`、`chore`、`ci`、`build`
 - `scope`：`domain`、`backend-rest`、`profile-store`、`tui`、`app`、`packaging`、`docs`
 - 示例：`feat(tui): add mouse hit-testing for proxy group list`
-- **AI 协作署名**：若本次提交由 AI Agent 协助完成，须在提交正文后空一行附加 `Co-authored-by: <Agent 账号名> <<GitHub 绑定邮箱>>`（优先填写该 Agent 官方 GitHub 账号/Bot 的 `<id>+<login>@users.noreply.github.com` 邮箱以便 GitHub 正常显示对应 AI 头像；多 Agent 协同时按行逐一列出，具体规则见 [AGENTS.md](AGENTS.md)）。
+- **作者签名（DCO `Signed-off-by`）**：所有提交须使用 `git commit -s` 附加作者个人签名 `Signed-off-by: <Name> <<email>>`。
+- **AI 协作署名**：若本次提交由 AI Agent 协助完成，须在提交正文后空一行的 trailer 区块中附加 `Co-authored-by: <Agent 账号名> <<GitHub 绑定邮箱>>`（优先填写该 Agent 官方 GitHub 账号/Bot 的 `<id>+<login>@users.noreply.github.com` 邮箱以便 GitHub 正常显示对应 AI 头像；多 Agent 协同时按行逐一列出，具体规则见 [AGENTS.md](AGENTS.md)）。
 
 ## 协议声明
 
