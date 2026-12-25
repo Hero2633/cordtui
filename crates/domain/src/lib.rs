@@ -3,10 +3,12 @@
 
 pub mod backend;
 pub mod error;
+pub mod mock;
 pub mod model;
 pub mod profile;
 
 pub use backend::{BackendCapabilities, CoreBackend, StreamEvent, StreamSubscription};
 pub use error::BackendError;
+pub use mock::{MockBackend, MockCall, MockProfileStore, MockSnapshot};
 pub use model::*;
 pub use profile::{ProfileEntry, ProfileStore, ProfileValidationReport, ValidationWarning};

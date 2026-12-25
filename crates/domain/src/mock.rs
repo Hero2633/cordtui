@@ -1,0 +1,669 @@
+//! 纯内存测试替身。克隆后共享状态，可从测试端观察界面发出的调用。
+
+use std::collections::{HashMap, VecDeque};
+use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use async_trait::async_trait;
+use tokio::sync::{Mutex as AsyncMutex, mpsc};
+use tokio_util::sync::CancellationToken;
+
+use crate::backend::{BackendCapabilities, CoreBackend, StreamEvent, StreamSubscription};
+use crate::error::BackendError;
+use crate::model::*;
+use crate::profile::{ProfileEntry, ProfileStore, ProfileValidationReport, ValidationWarning};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MockCall {
+    Version,
+    General,
+    PatchGeneral(GeneralPatch),
+    ReloadConfig(ConfigReloadSource),
+    Proxies,
+    SelectProxy(String, String),
+    UnfixProxy(String),
+    TestProxyDelay(String, String, u32),
+    TestGroupDelay(String, String, u32),
+    ConnectionsSnapshot,
+    CloseConnection(String),
+    CloseAllConnections,
+    Rules,
+    SetRulesDisabled(HashMap<usize, bool>),
+    Providers,
+    UpdateProxyProvider(String),
+    HealthcheckProxyProvider(String),
+    UpdateRuleProvider(String),
+    UpdateGeo,
+    DnsQuery(String, String),
+    FlushDnsCache,
+    FlushFakeipCache,
+    SubscribeTraffic,
+    SubscribeMemory,
+    SubscribeConnections,
+    SubscribeLogs(LogLevel),
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MockSnapshot {
+    pub version: CoreVersion,
+    pub general: GeneralConfig,
+    pub last_reload: Option<ConfigReloadSource>,
+    pub proxies: ProxyCatalog,
+    pub connections: ConnectionSnapshot,
+    pub rules: Vec<RuleItem>,
+    pub providers: ProviderCatalog,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|err| err.into_inner())
+}
+
+fn missing(kind: &str) -> BackendError {
+    BackendError::from_http_status(404, None, format!("unknown {kind}"))
+}
+
+#[derive(Clone)]
+struct Listener<T> {
+    tx: mpsc::Sender<StreamEvent<T>>,
+    cancel: CancellationToken,
+    min_level: Option<LogLevel>,
+}
+
+fn subscribe<T>(
+    listeners: &mut Vec<Listener<T>>,
+    min_level: Option<LogLevel>,
+) -> StreamSubscription<T> {
+    let (tx, rx) = mpsc::channel(64);
+    let cancel = CancellationToken::new();
+    prune(listeners);
+    listeners.push(Listener {
+        tx,
+        cancel: cancel.clone(),
+        min_level,
+    });
+    StreamSubscription::new(rx, cancel)
+}
+
+fn active<T>(listener: &Listener<T>) -> bool {
+    !listener.cancel.is_cancelled() && !listener.tx.is_closed()
+}
+
+fn prune<T>(listeners: &mut Vec<Listener<T>>) -> usize {
+    listeners.retain(active);
+    listeners.len()
+}
+
+fn recipients<T: Clone>(
+    listeners: &mut Vec<Listener<T>>,
+    event: &StreamEvent<T>,
+) -> Vec<Listener<T>> {
+    // 终止帧移交发送端所有权，发送完成后通道自然断开。
+    if matches!(event, StreamEvent::Closed { .. }) {
+        return listeners.drain(..).filter(active).collect();
+    }
+    prune(listeners);
+    listeners.clone()
+}
+
+// 发送时仅持有通道副本，慢消费者取消后即使队列已满也能退出。
+async fn publish<T: Clone>(listeners: Vec<Listener<T>>, event: StreamEvent<T>) {
+    for listener in listeners {
+        let _ = listener
+            .cancel
+            .run_until_cancelled(listener.tx.send(event.clone()))
+            .await;
+    }
+}
+
+#[derive(Default)]
+struct State {
+    snapshot: MockSnapshot,
+    calls: Vec<MockCall>,
+    errors: VecDeque<BackendError>,
+    delays: HashMap<String, u32>,
+    traffic: Vec<Listener<TrafficSample>>,
+    memory: Vec<Listener<MemorySample>>,
+    connections: Vec<Listener<ConnectionSnapshot>>,
+    logs: Vec<Listener<LogEntry>>,
+}
+
+impl State {
+    fn delay(&self, name: &str) -> Option<u32> {
+        self.delays.get(name).copied().or_else(|| {
+            self.snapshot
+                .proxies
+                .node(name)
+                .filter(|node| node.alive)
+                .and_then(|node| node.delay_ms)
+        })
+    }
+}
+
+// 同一条流从选择订阅者到发送完成都要串行，避免队列满时终止帧越过数据帧。
+#[derive(Default)]
+struct PublishLocks {
+    traffic: AsyncMutex<()>,
+    memory: AsyncMutex<()>,
+    connections: AsyncMutex<()>,
+    logs: AsyncMutex<()>,
+}
+
+#[derive(Clone, Default)]
+pub struct MockBackend {
+    state: Arc<Mutex<State>>,
+    publish_locks: Arc<PublishLocks>,
+}
+
+impl MockBackend {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn from_snapshot(snapshot: MockSnapshot) -> Self {
+        Self {
+            state: Arc::new(Mutex::new(State {
+                snapshot,
+                ..State::default()
+            })),
+            publish_locks: Arc::default(),
+        }
+    }
+
+    pub fn with_sample_data() -> Self {
+        let group = |name: &str, group_type| ProxyGroup {
+            name: name.into(),
+            group_type,
+            now: Some("HK-01".into()),
+            fixed: None,
+            members: vec!["HK-01".into(), "JP-01".into(), "DIRECT".into()],
+        };
+        let node = |name: &str, kind: &str, delay_ms| ProxyNode {
+            name: name.into(),
+            node_type: kind.into(),
+            udp: true,
+            alive: true,
+            delay_ms,
+        };
+        let provider = |name: &str, count| ProviderItem {
+            name: name.into(),
+            vehicle_type: "HTTP".into(),
+            count,
+            updated_at_rfc3339: None,
+            behavior: None,
+            subscription_info: None,
+        };
+        let mut selector = group("PROXY", ProxyGroupType::Selector);
+        selector.members.push("AUTO".into());
+        Self::from_snapshot(MockSnapshot {
+            version: CoreVersion {
+                version: "mock".into(),
+                meta: true,
+            },
+            general: GeneralConfig {
+                mixed_port: 7890,
+                ..GeneralConfig::default()
+            },
+            proxies: ProxyCatalog {
+                groups: vec![selector, group("AUTO", ProxyGroupType::Fallback)],
+                nodes: vec![
+                    node("HK-01", "Mock", Some(32)),
+                    node("JP-01", "Mock", Some(18)),
+                    node("DIRECT", "Direct", None),
+                ],
+            },
+            connections: ConnectionSnapshot {
+                connections: vec![ConnectionItem {
+                    id: "conn-1".into(),
+                    host: "example.com".into(),
+                    destination_port: "443".into(),
+                    network: "tcp".into(),
+                    chains: vec!["HK-01".into(), "PROXY".into()],
+                    start_rfc3339: "2025-01-01T00:00:00Z".into(),
+                    ..ConnectionItem::default()
+                }],
+                ..ConnectionSnapshot::default()
+            },
+            rules: vec![RuleItem {
+                index: 0,
+                rule_type: "DOMAIN".into(),
+                payload: "example.com".into(),
+                proxy: "PROXY".into(),
+                disabled: false,
+            }],
+            providers: ProviderCatalog {
+                proxies: vec![provider("sample-proxies", 2)],
+                rules: vec![provider("sample-rules", 1)],
+            },
+            last_reload: None,
+        })
+    }
+
+    pub fn snapshot(&self) -> MockSnapshot {
+        lock(&self.state).snapshot.clone()
+    }
+
+    pub fn set_proxy_delay(&self, name: &str, delay_ms: u32) {
+        lock(&self.state).delays.insert(name.into(), delay_ms);
+    }
+
+    pub fn queue_error(&self, error: BackendError) {
+        lock(&self.state).errors.push_back(error);
+    }
+
+    pub fn recorded_calls(&self) -> Vec<MockCall> {
+        lock(&self.state).calls.clone()
+    }
+
+    pub fn clear_recorded_calls(&self) {
+        lock(&self.state).calls.clear();
+    }
+
+    // 失败的调用也进入审计记录，且在任何业务写入之前消耗一次预设错误。
+    fn begin(&self, call: MockCall) -> Result<MutexGuard<'_, State>, BackendError> {
+        let mut state = lock(&self.state);
+        state.calls.push(call);
+        if let Some(error) = state.errors.pop_front() {
+            return Err(error);
+        }
+        Ok(state)
+    }
+
+    pub fn active_traffic_subscriptions(&self) -> usize {
+        prune(&mut lock(&self.state).traffic)
+    }
+
+    pub fn active_memory_subscriptions(&self) -> usize {
+        prune(&mut lock(&self.state).memory)
+    }
+
+    pub fn active_connections_subscriptions(&self) -> usize {
+        prune(&mut lock(&self.state).connections)
+    }
+
+    pub fn active_logs_subscriptions(&self) -> usize {
+        prune(&mut lock(&self.state).logs)
+    }
+
+    pub async fn push_traffic(&self, event: impl Into<StreamEvent<TrafficSample>>) {
+        let _guard = self.publish_locks.traffic.lock().await;
+        let event = event.into();
+        let listeners = recipients(&mut lock(&self.state).traffic, &event);
+        publish(listeners, event).await;
+    }
+
+    pub async fn push_memory(&self, event: impl Into<StreamEvent<MemorySample>>) {
+        let _guard = self.publish_locks.memory.lock().await;
+        let event = event.into();
+        let listeners = recipients(&mut lock(&self.state).memory, &event);
+        publish(listeners, event).await;
+    }
+
+    pub async fn push_connections(&self, event: impl Into<StreamEvent<ConnectionSnapshot>>) {
+        let _guard = self.publish_locks.connections.lock().await;
+        let event = event.into();
+        let listeners = {
+            let mut state = lock(&self.state);
+            if let StreamEvent::Data(snapshot) = &event {
+                state.snapshot.connections.clone_from(snapshot);
+            }
+            recipients(&mut state.connections, &event)
+        };
+        publish(listeners, event).await;
+    }
+
+    pub async fn push_log(&self, event: impl Into<StreamEvent<LogEntry>>) {
+        let _guard = self.publish_locks.logs.lock().await;
+        let event = event.into();
+        let mut listeners = recipients(&mut lock(&self.state).logs, &event);
+        if let StreamEvent::Data(entry) = &event {
+            let accepts = |min| entry.level.matches_min_level(min);
+            listeners.retain(|l| l.min_level.is_none_or(accepts));
+        }
+        publish(listeners, event).await;
+    }
+}
+
+#[async_trait]
+impl CoreBackend for MockBackend {
+    fn capabilities(&self) -> BackendCapabilities {
+        BackendCapabilities::rest_standalone()
+    }
+
+    async fn version(&self) -> Result<CoreVersion, BackendError> {
+        Ok(self.begin(MockCall::Version)?.snapshot.version.clone())
+    }
+
+    async fn general(&self) -> Result<GeneralConfig, BackendError> {
+        Ok(self.begin(MockCall::General)?.snapshot.general.clone())
+    }
+
+    async fn patch_general(&self, patch: GeneralPatch) -> Result<(), BackendError> {
+        let mut state = self.begin(MockCall::PatchGeneral(patch.clone()))?;
+        state.snapshot.general.apply_patch(&patch);
+        Ok(())
+    }
+
+    async fn reload_config(&self, source: ConfigReloadSource) -> Result<(), BackendError> {
+        let mut state = self.begin(MockCall::ReloadConfig(source.clone()))?;
+        state.snapshot.last_reload = Some(source);
+        Ok(())
+    }
+
+    async fn proxies(&self) -> Result<ProxyCatalog, BackendError> {
+        Ok(self.begin(MockCall::Proxies)?.snapshot.proxies.clone())
+    }
+
+    async fn select_proxy(&self, group: &str, proxy: &str) -> Result<(), BackendError> {
+        let call = MockCall::SelectProxy(group.into(), proxy.into());
+        let mut state = self.begin(call)?;
+        let catalog = &mut state.snapshot.proxies;
+        if catalog.node(proxy).is_none() && !catalog.is_group(proxy) {
+            return Err(missing("proxy"));
+        }
+        let target = catalog
+            .groups
+            .iter_mut()
+            .find(|g| g.name == group)
+            .ok_or_else(|| missing("group"))?;
+        if !target.group_type.supports_manual_select() {
+            return Err(BackendError::Unsupported("manual selection"));
+        }
+        if !target.members.iter().any(|member| member == proxy) {
+            return Err(missing("group member"));
+        }
+        target.now = Some(proxy.into());
+        target.fixed = target.group_type.supports_unfix().then(|| proxy.into());
+        Ok(())
+    }
+
+    async fn unfix_proxy(&self, group: &str) -> Result<(), BackendError> {
+        let mut state = self.begin(MockCall::UnfixProxy(group.into()))?;
+        let target = state
+            .snapshot
+            .proxies
+            .groups
+            .iter_mut()
+            .find(|g| g.name == group)
+            .ok_or_else(|| missing("group"))?;
+        if !target.group_type.supports_unfix() {
+            return Err(BackendError::Unsupported("unfix"));
+        }
+        target.fixed = None;
+        Ok(())
+    }
+
+    async fn test_proxy_delay(
+        &self,
+        proxy: &str,
+        url: &str,
+        timeout_ms: u32,
+    ) -> Result<u32, BackendError> {
+        let call = MockCall::TestProxyDelay(proxy.into(), url.into(), timeout_ms);
+        let state = self.begin(call)?;
+        state
+            .delay(proxy)
+            .filter(|&ms| ms > 0 && ms <= timeout_ms)
+            .ok_or(BackendError::Timeout {
+                timeout_ms: timeout_ms.into(),
+            })
+    }
+
+    async fn test_group_delay(
+        &self,
+        group: &str,
+        url: &str,
+        timeout_ms: u32,
+    ) -> Result<HashMap<String, u32>, BackendError> {
+        let call = MockCall::TestGroupDelay(group.into(), url.into(), timeout_ms);
+        let state = self.begin(call)?;
+        let catalog = &state.snapshot.proxies;
+        let target = catalog.group(group).ok_or_else(|| missing("group"))?;
+        Ok(target
+            .members
+            .iter()
+            .filter_map(|name| {
+                state
+                    .delay(name)
+                    .filter(|&ms| ms > 0 && ms <= timeout_ms)
+                    .map(|ms| (name.clone(), ms))
+            })
+            .collect())
+    }
+
+    async fn connections_snapshot(&self) -> Result<ConnectionSnapshot, BackendError> {
+        let state = self.begin(MockCall::ConnectionsSnapshot)?;
+        Ok(state.snapshot.connections.clone())
+    }
+
+    async fn close_connection(&self, id: &str) -> Result<(), BackendError> {
+        let mut state = self.begin(MockCall::CloseConnection(id.into()))?;
+        let connections = &mut state.snapshot.connections.connections;
+        let index = connections
+            .iter()
+            .position(|c| c.id == id)
+            .ok_or_else(|| missing("connection"))?;
+        connections.remove(index);
+        Ok(())
+    }
+
+    async fn close_all_connections(&self) -> Result<(), BackendError> {
+        let mut state = self.begin(MockCall::CloseAllConnections)?;
+        state.snapshot.connections.connections.clear();
+        Ok(())
+    }
+
+    async fn rules(&self) -> Result<Vec<RuleItem>, BackendError> {
+        Ok(self.begin(MockCall::Rules)?.snapshot.rules.clone())
+    }
+
+    async fn set_rules_disabled(&self, toggles: HashMap<usize, bool>) -> Result<(), BackendError> {
+        let mut state = self.begin(MockCall::SetRulesDisabled(toggles.clone()))?;
+        let rules = &mut state.snapshot.rules;
+        // 先校验整个批次，避免无效索引导致部分生效。
+        if toggles.keys().any(|i| !rules.iter().any(|r| r.index == *i)) {
+            return Err(missing("rule"));
+        }
+        for rule in rules {
+            if let Some(&disabled) = toggles.get(&rule.index) {
+                rule.disabled = disabled;
+            }
+        }
+        Ok(())
+    }
+
+    async fn providers(&self) -> Result<ProviderCatalog, BackendError> {
+        Ok(self.begin(MockCall::Providers)?.snapshot.providers.clone())
+    }
+
+    async fn update_proxy_provider(&self, name: &str) -> Result<(), BackendError> {
+        let state = self.begin(MockCall::UpdateProxyProvider(name.into()))?;
+        check_provider(&state.snapshot.providers.proxies, name)
+    }
+
+    async fn healthcheck_proxy_provider(&self, name: &str) -> Result<(), BackendError> {
+        let state = self.begin(MockCall::HealthcheckProxyProvider(name.into()))?;
+        check_provider(&state.snapshot.providers.proxies, name)
+    }
+
+    async fn update_rule_provider(&self, name: &str) -> Result<(), BackendError> {
+        let state = self.begin(MockCall::UpdateRuleProvider(name.into()))?;
+        check_provider(&state.snapshot.providers.rules, name)
+    }
+
+    async fn update_geo(&self) -> Result<(), BackendError> {
+        drop(self.begin(MockCall::UpdateGeo)?);
+        Ok(())
+    }
+
+    async fn dns_query(
+        &self,
+        name: &str,
+        record_type: &str,
+    ) -> Result<DnsQueryResult, BackendError> {
+        let call = MockCall::DnsQuery(name.into(), record_type.into());
+        drop(self.begin(call)?);
+        let (record_type, data) = match record_type.to_ascii_uppercase().as_str() {
+            "A" => (1, "192.0.2.1"),
+            "AAAA" => (28, "2001:db8::1"),
+            _ => return Ok(DnsQueryResult::default()),
+        };
+        Ok(DnsQueryResult {
+            status: 0,
+            answers: vec![DnsAnswer {
+                name: name.into(),
+                record_type,
+                ttl: 60,
+                data: data.into(),
+            }],
+        })
+    }
+
+    async fn flush_dns_cache(&self) -> Result<(), BackendError> {
+        drop(self.begin(MockCall::FlushDnsCache)?);
+        Ok(())
+    }
+
+    async fn flush_fakeip_cache(&self) -> Result<(), BackendError> {
+        drop(self.begin(MockCall::FlushFakeipCache)?);
+        Ok(())
+    }
+
+    async fn subscribe_traffic(&self) -> Result<StreamSubscription<TrafficSample>, BackendError> {
+        let mut state = self.begin(MockCall::SubscribeTraffic)?;
+        Ok(subscribe(&mut state.traffic, None))
+    }
+
+    async fn subscribe_memory(&self) -> Result<StreamSubscription<MemorySample>, BackendError> {
+        let mut state = self.begin(MockCall::SubscribeMemory)?;
+        Ok(subscribe(&mut state.memory, None))
+    }
+
+    async fn subscribe_connections(
+        &self,
+    ) -> Result<StreamSubscription<ConnectionSnapshot>, BackendError> {
+        let mut state = self.begin(MockCall::SubscribeConnections)?;
+        Ok(subscribe(&mut state.connections, None))
+    }
+
+    async fn subscribe_logs(
+        &self,
+        level: LogLevel,
+    ) -> Result<StreamSubscription<LogEntry>, BackendError> {
+        let mut state = self.begin(MockCall::SubscribeLogs(level))?;
+        Ok(subscribe(&mut state.logs, Some(level)))
+    }
+}
+
+fn check_provider(items: &[ProviderItem], name: &str) -> Result<(), BackendError> {
+    if items.iter().any(|item| item.name == name) {
+        Ok(())
+    } else {
+        Err(missing("provider"))
+    }
+}
+
+#[derive(Default)]
+struct Profiles {
+    next_id: u64,
+    entries: Vec<ProfileEntry>,
+    reports: HashMap<String, ProfileValidationReport>,
+}
+
+impl Profiles {
+    fn index(&self, id: &str) -> Result<usize, BackendError> {
+        self.entries
+            .iter()
+            .position(|entry| entry.id == id)
+            .ok_or_else(|| missing("profile"))
+    }
+
+    fn report(&self, id: &str) -> ProfileValidationReport {
+        self.reports.get(id).cloned().unwrap_or_default()
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct MockProfileStore {
+    profiles: Arc<Mutex<Profiles>>,
+}
+
+impl MockProfileStore {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn set_warnings(&self, id: &str, warnings: Vec<ValidationWarning>) {
+        lock(&self.profiles)
+            .reports
+            .insert(id.into(), ProfileValidationReport { warnings });
+    }
+
+    fn import(&self, name: &str, source_url: Option<String>) -> ProfileEntry {
+        let mut profiles = lock(&self.profiles);
+        profiles.next_id += 1;
+        let entry = ProfileEntry {
+            id: format!("profile-{}", profiles.next_id),
+            name: name.into(),
+            source_url,
+            updated_at_rfc3339: None,
+            active: false,
+            subscription_info: None,
+        };
+        profiles.entries.push(entry.clone());
+        entry
+    }
+}
+
+#[async_trait]
+impl ProfileStore for MockProfileStore {
+    async fn list_profiles(&self) -> Result<Vec<ProfileEntry>, BackendError> {
+        Ok(lock(&self.profiles).entries.clone())
+    }
+
+    async fn import_url(&self, name: &str, url: &str) -> Result<ProfileEntry, BackendError> {
+        Ok(self.import(name, Some(url.into())))
+    }
+
+    async fn import_local_file(
+        &self,
+        name: &str,
+        _path: &Path,
+    ) -> Result<ProfileEntry, BackendError> {
+        Ok(self.import(name, None))
+    }
+
+    async fn update_profile(&self, id: &str) -> Result<ProfileEntry, BackendError> {
+        let mut profiles = lock(&self.profiles);
+        let index = profiles.index(id)?;
+        let entry = &mut profiles.entries[index];
+        entry.updated_at_rfc3339 = Some("2025-01-01T00:00:00Z".into());
+        Ok(entry.clone())
+    }
+
+    async fn delete_profile(&self, id: &str) -> Result<(), BackendError> {
+        let mut profiles = lock(&self.profiles);
+        let index = profiles.index(id)?;
+        profiles.entries.remove(index);
+        profiles.reports.remove(id);
+        Ok(())
+    }
+
+    async fn validate_profile(&self, id: &str) -> Result<ProfileValidationReport, BackendError> {
+        let profiles = lock(&self.profiles);
+        profiles.index(id)?;
+        Ok(profiles.report(id))
+    }
+
+    async fn build_active_config(
+        &self,
+        id: &str,
+    ) -> Result<(ConfigReloadSource, ProfileValidationReport), BackendError> {
+        let mut profiles = lock(&self.profiles);
+        profiles.index(id)?;
+        for entry in &mut profiles.entries {
+            entry.active = entry.id == id;
+        }
+        let source = ConfigReloadSource::Path("runtime/active.yaml".into());
+        Ok((source, profiles.report(id)))
+    }
+}

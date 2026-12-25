@@ -1,29 +1,130 @@
+use std::collections::HashMap;
+use std::fmt;
 use std::path::PathBuf;
+use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+use crate::BackendError;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CoreVersion {
     pub version: String,
     pub meta: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TunnelMode {
+    #[default]
     Rule,
     Global,
     Direct,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LogLevel {
     Debug,
+    #[default]
     Info,
+    #[serde(alias = "warn")]
     Warning,
     Error,
     Silent,
+}
+
+impl TunnelMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Rule => "rule",
+            Self::Global => "global",
+            Self::Direct => "direct",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::Rule => Self::Global,
+            Self::Global => Self::Direct,
+            Self::Direct => Self::Rule,
+        }
+    }
+}
+
+impl FromStr for TunnelMode {
+    type Err = BackendError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "rule" => Ok(Self::Rule),
+            "global" => Ok(Self::Global),
+            "direct" => Ok(Self::Direct),
+            _ => Err(BackendError::Protocol {
+                message: "unknown tunnel mode".into(),
+            }),
+        }
+    }
+}
+
+impl LogLevel {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Debug => "debug",
+            Self::Info => "info",
+            Self::Warning => "warning",
+            Self::Error => "error",
+            Self::Silent => "silent",
+        }
+    }
+
+    pub fn matches_min_level(self, min: Self) -> bool {
+        self != Self::Silent && self >= min
+    }
+
+    pub fn next_filter(self) -> Self {
+        match self {
+            Self::Debug => Self::Info,
+            Self::Info => Self::Warning,
+            Self::Warning => Self::Error,
+            Self::Error | Self::Silent => Self::Debug,
+        }
+    }
+}
+
+impl FromStr for LogLevel {
+    type Err = BackendError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "debug" => Ok(Self::Debug),
+            "info" => Ok(Self::Info),
+            "warn" | "warning" => Ok(Self::Warning),
+            "error" => Ok(Self::Error),
+            "silent" => Ok(Self::Silent),
+            _ => Err(BackendError::Protocol {
+                message: "unknown log level".into(),
+            }),
+        }
+    }
+}
+
+impl fmt::Display for TunnelMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl fmt::Display for LogLevel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl fmt::Display for ProxyGroupType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
 }
 
 /// 策略组类型（保留 `Other` 以向前兼容上游新增分组类型；外部原始字符串应经 `from_raw` 映射）。
@@ -39,6 +140,26 @@ pub enum ProxyGroupType {
 }
 
 impl ProxyGroupType {
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Selector => "Selector",
+            Self::UrlTest => "URLTest",
+            Self::Fallback => "Fallback",
+            Self::LoadBalance => "LoadBalance",
+            Self::Smart => "Smart",
+            Self::Relay => "Relay",
+            Self::Other(raw) => raw,
+        }
+    }
+
+    pub fn supports_manual_select(&self) -> bool {
+        matches!(self, Self::Selector) || self.supports_unfix()
+    }
+
+    pub fn supports_unfix(&self) -> bool {
+        matches!(self, Self::UrlTest | Self::Fallback | Self::Smart)
+    }
+
     pub fn from_raw(raw: &str) -> Self {
         match raw.to_ascii_lowercase().as_str() {
             "selector" | "select" => Self::Selector,
@@ -68,7 +189,34 @@ pub struct TunConfig {
     pub auto_route: Option<bool>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TunPatch {
+    pub enable: Option<bool>,
+    pub device: Option<String>,
+    pub auto_route: Option<bool>,
+}
+
+impl TunPatch {
+    pub fn is_empty(&self) -> bool {
+        self.enable.is_none() && self.device.is_none() && self.auto_route.is_none()
+    }
+}
+
+impl TunConfig {
+    pub fn apply_patch(&mut self, patch: &TunPatch) {
+        if let Some(enable) = patch.enable {
+            self.enable = enable;
+        }
+        if patch.device.is_some() {
+            self.device.clone_from(&patch.device);
+        }
+        if patch.auto_route.is_some() {
+            self.auto_route = patch.auto_route;
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GeneralConfig {
     pub mode: TunnelMode,
     pub log_level: LogLevel,
@@ -77,6 +225,12 @@ pub struct GeneralConfig {
     pub ipv6: bool,
     pub tcp_concurrent: bool,
     pub find_process_mode: String,
+    #[serde(default)]
+    pub bind_address: Option<String>,
+    #[serde(default)]
+    pub lan_allowed_ips: Vec<String>,
+    #[serde(default)]
+    pub lan_disallowed_ips: Vec<String>,
     pub tun: TunConfig,
 }
 
@@ -89,7 +243,52 @@ pub struct GeneralPatch {
     pub ipv6: Option<bool>,
     pub tcp_concurrent: Option<bool>,
     pub find_process_mode: Option<String>,
-    pub tun: Option<TunConfig>,
+    pub bind_address: Option<String>,
+    pub lan_allowed_ips: Option<Vec<String>>,
+    pub lan_disallowed_ips: Option<Vec<String>>,
+    pub tun: Option<TunPatch>,
+}
+
+impl GeneralPatch {
+    pub fn is_empty(&self) -> bool {
+        self.mode.is_none()
+            && self.log_level.is_none()
+            && self.mixed_port.is_none()
+            && self.allow_lan.is_none()
+            && self.ipv6.is_none()
+            && self.tcp_concurrent.is_none()
+            && self.find_process_mode.is_none()
+            && self.bind_address.is_none()
+            && self.lan_allowed_ips.is_none()
+            && self.lan_disallowed_ips.is_none()
+            && self.tun.as_ref().is_none_or(TunPatch::is_empty)
+    }
+}
+
+impl GeneralConfig {
+    pub fn apply_patch(&mut self, patch: &GeneralPatch) {
+        self.mode = patch.mode.unwrap_or(self.mode);
+        self.log_level = patch.log_level.unwrap_or(self.log_level);
+        self.mixed_port = patch.mixed_port.unwrap_or(self.mixed_port);
+        self.allow_lan = patch.allow_lan.unwrap_or(self.allow_lan);
+        self.ipv6 = patch.ipv6.unwrap_or(self.ipv6);
+        self.tcp_concurrent = patch.tcp_concurrent.unwrap_or(self.tcp_concurrent);
+        if let Some(mode) = &patch.find_process_mode {
+            self.find_process_mode.clone_from(mode);
+        }
+        if patch.bind_address.is_some() {
+            self.bind_address.clone_from(&patch.bind_address);
+        }
+        if let Some(ips) = &patch.lan_allowed_ips {
+            self.lan_allowed_ips.clone_from(ips);
+        }
+        if let Some(ips) = &patch.lan_disallowed_ips {
+            self.lan_disallowed_ips.clone_from(ips);
+        }
+        if let Some(tun) = &patch.tun {
+            self.tun.apply_patch(tun);
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -128,8 +327,16 @@ pub struct MemorySample {
     pub os_limit_bytes: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConnectionItem {
+    #[serde(default)]
+    pub source_ip: String,
+    #[serde(default)]
+    pub source_port: String,
+    #[serde(default)]
+    pub rule_payload: String,
+    #[serde(default)]
+    pub connection_type: String,
     pub id: String,
     pub host: String,
     pub destination_ip: String,
@@ -139,7 +346,7 @@ pub struct ConnectionItem {
     pub chains: Vec<String>,
     pub upload_bytes: u64,
     pub download_bytes: u64,
-    /// RFC 3339 时间戳字符串（原样保留以便零依赖展示与按字典序排序）。
+    /// 保留原始 RFC 3339 字符串用于展示，排序时统一换算为 UTC。
     pub start_rfc3339: String,
     pub process: Option<String>,
 }
@@ -153,6 +360,8 @@ pub struct ConnectionSnapshot {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LogEntry {
+    #[serde(default)]
+    pub timestamp_rfc3339: Option<String>,
     pub level: LogLevel,
     pub message: String,
 }
@@ -168,6 +377,10 @@ pub struct RuleItem {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderItem {
+    #[serde(default)]
+    pub behavior: Option<String>,
+    #[serde(default)]
+    pub subscription_info: Option<SubscriptionUserInfo>,
     pub name: String,
     pub vehicle_type: String,
     pub count: usize,
@@ -178,4 +391,340 @@ pub struct ProviderItem {
 pub struct ProviderCatalog {
     pub proxies: Vec<ProviderItem>,
     pub rules: Vec<ProviderItem>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ProxySortOrder {
+    #[default]
+    Default,
+    DelayAsc,
+    NameAsc,
+}
+
+impl ProxySortOrder {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Default => Self::DelayAsc,
+            Self::DelayAsc => Self::NameAsc,
+            Self::NameAsc => Self::Default,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProxyMemberView {
+    pub name: String,
+    pub node_type: String,
+    pub is_group: bool,
+    pub udp: bool,
+    pub alive: bool,
+    pub delay_ms: Option<u32>,
+    pub selected: bool,
+    pub fixed: bool,
+}
+
+impl ProxyCatalog {
+    pub fn group(&self, name: &str) -> Option<&ProxyGroup> {
+        self.groups.iter().find(|group| group.name == name)
+    }
+
+    pub fn node(&self, name: &str) -> Option<&ProxyNode> {
+        self.nodes.iter().find(|node| node.name == name)
+    }
+
+    pub fn is_group(&self, name: &str) -> bool {
+        self.group(name).is_some()
+    }
+
+    pub fn members_for_group(
+        &self,
+        group_name: &str,
+        query: &str,
+        sort: ProxySortOrder,
+    ) -> Vec<ProxyMemberView> {
+        let Some(group) = self.group(group_name) else {
+            return Vec::new();
+        };
+        // 每次构建视图只扫描一次目录，避免大分组逐成员线性查找。
+        let nodes: HashMap<_, _> = self.nodes.iter().map(|n| (n.name.as_str(), n)).collect();
+        let groups: HashMap<_, _> = self.groups.iter().map(|g| (g.name.as_str(), g)).collect();
+        let query = query.trim().to_lowercase();
+        let mut rows = Vec::new();
+        for name in &group.members {
+            if !query.is_empty() && !name.to_lowercase().contains(&query) {
+                continue;
+            }
+            let child = groups.get(name.as_str());
+            let node = nodes.get(name.as_str());
+            let node_type = match (child, node) {
+                (Some(g), _) => g.group_type.as_str(),
+                (_, Some(n)) => &n.node_type,
+                _ => "Unknown",
+            };
+            rows.push(ProxyMemberView {
+                name: name.clone(),
+                node_type: node_type.into(),
+                is_group: child.is_some(),
+                udp: node.is_some_and(|n| n.udp),
+                alive: node.map_or(child.is_some(), |n| n.alive),
+                delay_ms: node.and_then(|n| n.delay_ms),
+                selected: group.now.as_ref() == Some(name),
+                fixed: group.fixed.as_ref() == Some(name),
+            });
+        }
+        if sort != ProxySortOrder::Default {
+            // 缓存折叠后的名称，避免每次比较都重复分配字符串。
+            rows.sort_by_cached_key(|row| {
+                let delay = match sort {
+                    ProxySortOrder::DelayAsc => {
+                        let valid = row.delay_ms.filter(|&ms| row.alive && ms > 0);
+                        valid.map_or(u64::MAX, u64::from)
+                    }
+                    _ => 0,
+                };
+                (delay, row.name.to_ascii_lowercase(), row.name.clone())
+            });
+        }
+        rows
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ConnectionSortField {
+    #[default]
+    StartTime,
+    Download,
+    Upload,
+    TotalTraffic,
+    Rate,
+}
+
+impl ConnectionSortField {
+    pub fn next(self) -> Self {
+        match self {
+            Self::StartTime => Self::Download,
+            Self::Download => Self::Upload,
+            Self::Upload => Self::Rate,
+            Self::Rate | Self::TotalTraffic => Self::StartTime,
+        }
+    }
+}
+
+fn contains_query<'a>(query: &str, fields: impl IntoIterator<Item = &'a str>) -> bool {
+    let query = query.trim().to_lowercase();
+    query.is_empty() || fields.into_iter().any(|s| s.to_lowercase().contains(&query))
+}
+
+impl ConnectionItem {
+    pub fn total_bytes(&self) -> u64 {
+        self.upload_bytes.saturating_add(self.download_bytes)
+    }
+
+    pub fn matches(&self, query: &str) -> bool {
+        let fields: [&str; 11] = [
+            &self.id,
+            &self.host,
+            &self.destination_ip,
+            &self.destination_port,
+            &self.source_ip,
+            &self.source_port,
+            &self.network,
+            &self.connection_type,
+            &self.rule,
+            &self.rule_payload,
+            self.process.as_deref().unwrap_or_default(),
+        ];
+        let chains = self.chains.iter().map(String::as_str);
+        contains_query(query, fields.into_iter().chain(chains))
+    }
+}
+
+fn rfc3339_nanos(value: &str) -> Option<i128> {
+    fn number(digits: &[u8]) -> Option<i128> {
+        digits.iter().try_fold(0, |n, &digit| {
+            digit
+                .is_ascii_digit()
+                .then(|| n * 10 + i128::from(digit - b'0'))
+        })
+    }
+
+    let bytes = value.as_bytes();
+    if bytes.len() < 20
+        || bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || !matches!(bytes[10], b'T' | b't')
+        || bytes[13] != b':'
+        || bytes[16] != b':'
+    {
+        return None;
+    }
+    let year = number(&bytes[..4])?;
+    let month = usize::try_from(number(&bytes[5..7])?).ok()?;
+    let day = number(&bytes[8..10])?;
+    let hour = number(&bytes[11..13])?;
+    let minute = number(&bytes[14..16])?;
+    let second = number(&bytes[17..19])?;
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let feb = if leap { 29 } else { 28 };
+    let months: [i128; 12] = [31, feb, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    let index = month.checked_sub(1)?;
+    if day == 0 || day > *months.get(index)? || hour > 23 || minute > 59 || second > 60 {
+        return None;
+    }
+
+    let mut zone = &bytes[19..];
+    let mut nanos = 0;
+    if let Some(tail) = zone.strip_prefix(b".") {
+        let len = tail.iter().take_while(|b| b.is_ascii_digit()).count();
+        if len == 0 {
+            return None;
+        }
+        // 超过纳秒精度的尾数直接截断，不进位到下一秒。
+        let precision = len.min(9);
+        nanos = number(&tail[..precision])? * 10_i128.pow((9 - precision) as u32);
+        zone = &tail[len..];
+    }
+    let offset = match zone {
+        [b'Z' | b'z'] => 0,
+        [sign @ (b'+' | b'-'), h1, h2, b':', m1, m2] => {
+            let hours = number(&[*h1, *h2])?;
+            let minutes = number(&[*m1, *m2])?;
+            if hours > 23 || minutes > 59 {
+                return None;
+            }
+            let direction = if *sign == b'-' { -1 } else { 1 };
+            direction * (hours * 3600 + minutes * 60)
+        }
+        _ => return None,
+    };
+
+    // 按公历闰年规则计算到当年元旦的天数，欧几里得除法兼容年份 0000。
+    let before_year = |y: i128| {
+        let n = y - 1;
+        365 * n + n.div_euclid(4) - n.div_euclid(100) + n.div_euclid(400)
+    };
+    let days = before_year(year) - before_year(1970) + months[..index].iter().sum::<i128>();
+    let seconds = (days + day - 1) * 86400 + hour * 3600 + minute * 60 + second - offset;
+    if second == 60 && seconds.rem_euclid(86400) != 0 {
+        return None;
+    }
+    Some(seconds * 1_000_000_000 + nanos)
+}
+
+impl ConnectionSnapshot {
+    /// 只为两次采样中均存在的连接计算上下行合计速率（字节/秒）。
+    pub fn compute_rates(
+        &self,
+        previous: &ConnectionSnapshot,
+        elapsed_ms: u64,
+    ) -> HashMap<String, u64> {
+        if elapsed_ms == 0 {
+            return HashMap::new();
+        }
+        let totals: HashMap<_, _> = previous
+            .connections
+            .iter()
+            .map(|item| (item.id.as_str(), item.total_bytes()))
+            .collect();
+        self.connections
+            .iter()
+            .filter_map(|item| {
+                let &before = totals.get(item.id.as_str())?;
+                let delta = item.total_bytes().saturating_sub(before);
+                let rate = u128::from(delta) * 1000 / u128::from(elapsed_ms);
+                Some((item.id.clone(), u64::try_from(rate).unwrap_or(u64::MAX)))
+            })
+            .collect()
+    }
+
+    pub fn filtered_sorted(
+        &self,
+        query: &str,
+        sort: ConnectionSortField,
+        descending: bool,
+    ) -> Vec<&ConnectionItem> {
+        self.filtered_sorted_with_rates(query, sort, descending, &HashMap::new())
+    }
+
+    pub fn filtered_sorted_with_rates(
+        &self,
+        query: &str,
+        sort: ConnectionSortField,
+        descending: bool,
+        rates: &HashMap<String, u64>,
+    ) -> Vec<&ConnectionItem> {
+        let matches = self.connections.iter().filter(|c| c.matches(query));
+        // 每行只解析一次。非法时间单独按原串排序，避免混用两种比较规则破坏传递性。
+        let mut rows: Vec<_> = matches
+            .map(|item| {
+                let key = match sort {
+                    ConnectionSortField::StartTime => {
+                        let raw = item.start_rfc3339.as_str();
+                        rfc3339_nanos(raw).ok_or(raw)
+                    }
+                    ConnectionSortField::Download => Ok(i128::from(item.download_bytes)),
+                    ConnectionSortField::Upload => Ok(i128::from(item.upload_bytes)),
+                    ConnectionSortField::TotalTraffic => Ok(i128::from(item.total_bytes())),
+                    ConnectionSortField::Rate => {
+                        Ok(i128::from(rates.get(&item.id).copied().unwrap_or(0)))
+                    }
+                };
+                (key, item)
+            })
+            .collect();
+        rows.sort_by(|(left, a), (right, b)| {
+            let order = if descending {
+                right.cmp(left)
+            } else {
+                left.cmp(right)
+            };
+            order.then_with(|| a.id.cmp(&b.id))
+        });
+        rows.into_iter().map(|(_, item)| item).collect()
+    }
+}
+
+impl LogEntry {
+    pub fn matches(&self, min_level: LogLevel, query: &str) -> bool {
+        self.level.matches_min_level(min_level) && contains_query(query, [self.message.as_str()])
+    }
+}
+
+impl RuleItem {
+    pub fn matches(&self, query: &str) -> bool {
+        let fields: [&str; 3] = [&self.rule_type, &self.payload, &self.proxy];
+        contains_query(query, fields)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubscriptionUserInfo {
+    pub upload_bytes: u64,
+    pub download_bytes: u64,
+    pub total_bytes: u64,
+    pub expire_unix: Option<u64>,
+}
+
+impl SubscriptionUserInfo {
+    pub fn used_bytes(&self) -> u64 {
+        self.upload_bytes.saturating_add(self.download_bytes)
+    }
+
+    pub fn remaining_bytes(&self) -> u64 {
+        self.total_bytes.saturating_sub(self.used_bytes())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DnsAnswer {
+    pub name: String,
+    pub record_type: u16,
+    pub ttl: u32,
+    pub data: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DnsQueryResult {
+    pub status: u32,
+    pub answers: Vec<DnsAnswer>,
 }
