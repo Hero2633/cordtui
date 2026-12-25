@@ -1,0 +1,908 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+
+use cordtui_domain::{BackendError, ConfigReloadSource, ProfileStore, SubscriptionUserInfo};
+use cordtui_profile_store::{
+    FileProfileStore, ProfileStoreConfig, StorePaths, parse_subscription_userinfo,
+};
+use serde_yaml_ng::Value;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+use tokio::sync::oneshot;
+
+static TEST_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// 零外部依赖的 RAII 临时目录，测试结束自动清理。
+struct TestDir {
+    path: PathBuf,
+}
+
+impl TestDir {
+    fn new(label: &str) -> Self {
+        let seq = TEST_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
+        let pid = std::process::id();
+        let path = std::env::temp_dir().join(format!("cordtui-ps-test-{label}-{pid}-{seq}"));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).expect("create test dir");
+        Self { path }
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn store_paths(&self) -> StorePaths {
+        let config_dir = self.path.join("config");
+        StorePaths {
+            state_dir: config_dir.clone(),
+            active_config_path: config_dir.join("runtime").join("active.yaml"),
+            config_dir,
+        }
+    }
+
+    fn write_file(&self, rel: &str, content: &str) -> PathBuf {
+        let target = self.path.join(rel);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent).expect("create parent dirs");
+        }
+        fs::write(&target, content).expect("write test file");
+        target
+    }
+
+    #[cfg(unix)]
+    fn write_fake_concord(&self, name: &str, script_body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let script_path = self.write_file(name, &format!("#!/bin/sh\n{script_body}\n"));
+        let mut perms = fs::metadata(&script_path).expect("metadata").permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&script_path, perms).expect("chmod +x");
+        script_path
+    }
+}
+
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+#[derive(Clone)]
+struct MockHttpResponse {
+    status_line: &'static str,
+    headers: Vec<(String, String)>,
+    body: String,
+}
+
+struct MockHttpServer {
+    addr: String,
+    shutdown: Option<oneshot::Sender<()>>,
+}
+
+impl MockHttpServer {
+    async fn start(responses: Vec<MockHttpResponse>) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind local mock listener");
+        let addr = listener.local_addr().expect("local addr").to_string();
+        let (tx, mut rx) = oneshot::channel();
+        let responses = Arc::new(responses);
+        let cursor = Arc::new(AtomicUsize::new(0));
+
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = &mut rx => break,
+                    accepted = listener.accept() => {
+                        let Ok((mut stream, _)) = accepted else {
+                            break;
+                        };
+                        let responses = Arc::clone(&responses);
+                        let cursor = Arc::clone(&cursor);
+                        tokio::spawn(async move {
+                            let mut buf = [0u8; 4096];
+                            let _ = stream.read(&mut buf).await;
+                            let idx = cursor.fetch_add(1, Ordering::Relaxed);
+                            let resp = responses
+                                .get(idx)
+                                .or_else(|| responses.last())
+                                .cloned()
+                                .expect("at least one mock response");
+                            let mut raw = format!(
+                                "HTTP/1.1 {}\r\nContent-Length: {}\r\nConnection: close\r\n",
+                                resp.status_line,
+                                resp.body.len()
+                            );
+                            for (k, v) in &resp.headers {
+                                raw.push_str(&format!("{k}: {v}\r\n"));
+                            }
+                            raw.push_str("\r\n");
+                            raw.push_str(&resp.body);
+                            let _ = stream.write_all(raw.as_bytes()).await;
+                            let _ = stream.shutdown().await;
+                        });
+                    }
+                }
+            }
+        });
+
+        Self {
+            addr,
+            shutdown: Some(tx),
+        }
+    }
+
+    fn url(&self, path: &str) -> String {
+        format!("http://{}{}", self.addr, path)
+    }
+}
+
+impl Drop for MockHttpServer {
+    fn drop(&mut self) {
+        if let Some(tx) = self.shutdown.take() {
+            let _ = tx.send(());
+        }
+    }
+}
+
+fn sample_yaml() -> &'static str {
+    "mixed-port: 7890\nmode: rule\nexternal-controller: 0.0.0.0:9999\nsecret: remote-secret\ndns:\n  enable: true\n  ipv6: true\n  nameserver:\n    - 1.1.1.1\n    - 9.9.9.9\nproxies:\n  - name: demo-node\n    type: direct\n"
+}
+
+fn make_store(dir: &TestDir, concord_bin: PathBuf) -> FileProfileStore {
+    FileProfileStore::new(ProfileStoreConfig {
+        paths: dir.store_paths(),
+        concord_bin,
+        controller_addr: "http://127.0.0.1:9090/".into(),
+        controller_secret: "local-test-secret".into(),
+    })
+}
+
+fn has_tmp_files(dir: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.ends_with(".tmp"))
+    })
+}
+
+#[test]
+fn store_paths_user_and_system_layouts() {
+    let xdg_paths = StorePaths::user_from_env(
+        Some(PathBuf::from("/mock/xdg")),
+        Some(PathBuf::from("/mock/user")),
+    );
+    assert_eq!(xdg_paths.config_dir, PathBuf::from("/mock/xdg/cordtui"));
+    assert_eq!(xdg_paths.state_dir, PathBuf::from("/mock/xdg/cordtui"));
+    assert_eq!(
+        xdg_paths.active_config_path,
+        PathBuf::from("/mock/xdg/cordtui/runtime/active.yaml")
+    );
+    assert_eq!(
+        xdg_paths.sources_dir(),
+        PathBuf::from("/mock/xdg/cordtui/sources")
+    );
+    assert_eq!(
+        xdg_paths.profiles_index_path(),
+        PathBuf::from("/mock/xdg/cordtui/profiles.json")
+    );
+    assert_eq!(
+        xdg_paths.overrides_path(),
+        PathBuf::from("/mock/xdg/cordtui/overrides.yaml")
+    );
+
+    let home_fallback = StorePaths::user_from_env(None, Some(PathBuf::from("/mock/user")));
+    assert_eq!(
+        home_fallback.config_dir,
+        PathBuf::from("/mock/user/.config/cordtui")
+    );
+    assert_eq!(
+        home_fallback.active_config_path,
+        PathBuf::from("/mock/user/.config/cordtui/runtime/active.yaml")
+    );
+
+    let system = StorePaths::system_default();
+    assert_eq!(system.config_dir, PathBuf::from("/etc/cordtui"));
+    assert_eq!(system.state_dir, PathBuf::from("/var/lib/cordtui"));
+    assert_eq!(
+        system.active_config_path,
+        PathBuf::from("/etc/cordtui/active.yaml")
+    );
+    assert_eq!(
+        system.sources_dir(),
+        PathBuf::from("/var/lib/cordtui/sources")
+    );
+    assert_eq!(
+        system.profiles_index_path(),
+        PathBuf::from("/etc/cordtui/profiles.json")
+    );
+    assert_eq!(
+        system.overrides_path(),
+        PathBuf::from("/etc/cordtui/overrides.yaml")
+    );
+}
+
+#[test]
+fn parse_subscription_userinfo_handles_case_whitespace_and_edge_cases() {
+    let parsed = parse_subscription_userinfo(
+        "Upload=1024; DOWNLOAD = 2048 ; total=10737418240; Expire=1735689600;",
+    );
+    assert_eq!(
+        parsed,
+        Some(SubscriptionUserInfo {
+            upload_bytes: 1024,
+            download_bytes: 2048,
+            total_bytes: 10_737_418_240,
+            expire_unix: Some(1_735_689_600),
+        })
+    );
+
+    let no_expire = parse_subscription_userinfo("upload=10; download=20; total=100; expire=0");
+    assert_eq!(
+        no_expire,
+        Some(SubscriptionUserInfo {
+            upload_bytes: 10,
+            download_bytes: 20,
+            total_bytes: 100,
+            expire_unix: None,
+        })
+    );
+
+    let decimal_zero = parse_subscription_userinfo("upload=5.0; total=50; ignored=foo");
+    assert_eq!(
+        decimal_zero,
+        Some(SubscriptionUserInfo {
+            upload_bytes: 5,
+            download_bytes: 0,
+            total_bytes: 50,
+            expire_unix: None,
+        })
+    );
+
+    assert_eq!(parse_subscription_userinfo(""), None);
+    assert_eq!(parse_subscription_userinfo("unknown=123; nope"), None);
+}
+
+#[tokio::test]
+async fn local_import_list_delete_and_reject_local_update() {
+    let dir = TestDir::new("local-crud");
+    let store = make_store(&dir, PathBuf::from("concord"));
+
+    assert!(store.list_profiles().await.expect("empty list").is_empty());
+
+    let local_src = dir.write_file("input/my-profile.yaml", sample_yaml());
+    let entry = store
+        .import_local_file("Office Profile", &local_src)
+        .await
+        .expect("import local YAML");
+
+    assert_eq!(entry.name, "Office Profile");
+    assert_eq!(entry.source_url, None);
+    assert!(
+        entry
+            .updated_at_rfc3339
+            .as_deref()
+            .is_some_and(|ts| ts.ends_with('Z'))
+    );
+    assert!(!entry.active);
+    assert_eq!(entry.subscription_info, None);
+
+    let stored_source = dir
+        .store_paths()
+        .sources_dir()
+        .join(format!("{}.yaml", entry.id));
+    assert!(stored_source.is_file());
+    assert_eq!(store.list_profiles().await.expect("list").len(), 1);
+
+    // 本地配置不允许远端更新。
+    let err = store
+        .update_profile(&entry.id)
+        .await
+        .expect_err("local update should fail");
+    assert!(matches!(
+        err,
+        BackendError::Rejected {
+            code: Some(ref code),
+            ..
+        } if code == "local_profile_not_updatable"
+    ));
+
+    // 路径穿越 ID 必须被拒绝。
+    let traversal = store
+        .delete_profile("../escape")
+        .await
+        .expect_err("path traversal rejected");
+    assert!(matches!(
+        traversal,
+        BackendError::Rejected {
+            code: Some(ref code),
+            ..
+        } if code == "invalid_input"
+    ));
+
+    // 删除后元数据与源文件同步清除。
+    store.delete_profile(&entry.id).await.expect("delete");
+    assert!(!stored_source.exists());
+    assert!(
+        store
+            .list_profiles()
+            .await
+            .expect("list after delete")
+            .is_empty()
+    );
+
+    // 再次删除不存在的 ID 返回 404 Rejected。
+    let missing = store
+        .delete_profile(&entry.id)
+        .await
+        .expect_err("delete missing");
+    assert!(matches!(
+        missing,
+        BackendError::Rejected {
+            status: Some(404),
+            ..
+        }
+    ));
+}
+
+#[tokio::test]
+async fn local_import_rejects_invalid_or_non_mapping_yaml() {
+    let dir = TestDir::new("local-invalid");
+    let store = make_store(&dir, PathBuf::from("concord"));
+
+    let bad_yaml = dir.write_file("bad.yaml", "mixed-port: [unclosed");
+    let err = store
+        .import_local_file("Broken", &bad_yaml)
+        .await
+        .expect_err("broken yaml");
+    assert!(matches!(
+        err,
+        BackendError::Rejected {
+            code: Some(ref code),
+            ..
+        } if code == "invalid_yaml"
+    ));
+
+    let html_file = dir.write_file("page.yaml", "<!DOCTYPE html><html><body>502</body></html>");
+    let err = store
+        .import_local_file("Html", &html_file)
+        .await
+        .expect_err("html rejected");
+    assert!(matches!(
+        err,
+        BackendError::Rejected {
+            code: Some(ref code),
+            ..
+        } if code == "invalid_subscription_content"
+    ));
+
+    let scalar_file = dir.write_file("scalar.yaml", "just plain error text");
+    let err = store
+        .import_local_file("Scalar", &scalar_file)
+        .await
+        .expect_err("scalar rejected");
+    assert!(matches!(
+        err,
+        BackendError::Rejected {
+            code: Some(ref code),
+            ..
+        } if code == "invalid_subscription_content"
+    ));
+}
+
+#[tokio::test]
+async fn import_url_and_update_profile_with_mock_http_server() {
+    let dir = TestDir::new("http-sub");
+    let store = make_store(&dir, PathBuf::from("concord"));
+
+    let server = MockHttpServer::start(vec![
+        MockHttpResponse {
+            status_line: "200 OK",
+            headers: vec![
+                ("Content-Type".into(), "application/yaml".into()),
+                (
+                    "Subscription-Userinfo".into(),
+                    "upload=100; download=200; total=1000; expire=1800000000".into(),
+                ),
+            ],
+            body: sample_yaml().into(),
+        },
+        MockHttpResponse {
+            status_line: "200 OK",
+            headers: vec![
+                ("Content-Type".into(), "text/plain; charset=utf-8".into()),
+                (
+                    "SUBSCRIPTION-USERINFO".into(),
+                    "upload=500; download=600; total=2000; expire=1900000000".into(),
+                ),
+            ],
+            body: "mixed-port: 8899\nmode: global\n".into(),
+        },
+    ])
+    .await;
+
+    let sub_url = server.url("/sub.yaml");
+    let imported = store
+        .import_url("Mock Airport", &sub_url)
+        .await
+        .expect("import from mock HTTP");
+
+    assert_eq!(imported.name, "Mock Airport");
+    assert_eq!(imported.source_url.as_deref(), Some(sub_url.as_str()));
+    assert_eq!(
+        imported.subscription_info,
+        Some(SubscriptionUserInfo {
+            upload_bytes: 100,
+            download_bytes: 200,
+            total_bytes: 1000,
+            expire_unix: Some(1_800_000_000),
+        })
+    );
+
+    let updated = store
+        .update_profile(&imported.id)
+        .await
+        .expect("update remote profile");
+    assert_eq!(updated.id, imported.id);
+    assert_eq!(
+        updated.subscription_info,
+        Some(SubscriptionUserInfo {
+            upload_bytes: 500,
+            download_bytes: 600,
+            total_bytes: 2000,
+            expire_unix: Some(1_900_000_000),
+        })
+    );
+
+    let stored = fs::read_to_string(
+        dir.store_paths()
+            .sources_dir()
+            .join(format!("{}.yaml", imported.id)),
+    )
+    .expect("read updated source");
+    assert!(stored.contains("mixed-port: 8899"));
+}
+
+#[tokio::test]
+async fn import_url_rejects_html_error_page_and_http_errors() {
+    let dir = TestDir::new("http-errors");
+    let store = make_store(&dir, PathBuf::from("concord"));
+
+    let html_server = MockHttpServer::start(vec![MockHttpResponse {
+        status_line: "200 OK",
+        headers: vec![("Content-Type".into(), "text/html; charset=utf-8".into())],
+        body: "<!DOCTYPE html><html><body>Subscription expired</body></html>".into(),
+    }])
+    .await;
+
+    let err = store
+        .import_url("HTML Error", &html_server.url("/sub"))
+        .await
+        .expect_err("HTML 200 must be rejected");
+    assert!(matches!(
+        err,
+        BackendError::Rejected {
+            code: Some(ref code),
+            ..
+        } if code == "invalid_subscription_content"
+    ));
+
+    let unauthorized_server = MockHttpServer::start(vec![MockHttpResponse {
+        status_line: "401 Unauthorized",
+        headers: vec![("Content-Type".into(), "text/plain".into())],
+        body: "invalid token".into(),
+    }])
+    .await;
+
+    let err = store
+        .import_url("Unauth", &unauthorized_server.url("/sub"))
+        .await
+        .expect_err("401 must map to Unauthorized");
+    assert!(matches!(err, BackendError::Unauthorized { .. }));
+
+    // 非法 URL scheme 拒绝。
+    let err = store
+        .import_url("Bad Scheme", "file:///etc/hosts")
+        .await
+        .expect_err("file:// scheme rejected");
+    assert!(matches!(
+        err,
+        BackendError::Rejected {
+            code: Some(ref code),
+            ..
+        } if code == "invalid_input"
+    ));
+
+    assert!(store.list_profiles().await.expect("list").is_empty());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn overrides_deep_merge_controller_protection_and_atomic_activation() {
+    let dir = TestDir::new("merge-activate");
+    let fake_concord = dir.write_fake_concord(
+        "bin/fake-concord",
+        r#"
+if [ "$1" != "-t" ] || [ "$2" != "-c" ] || [ ! -f "$3" ]; then
+  echo '{"error":"bad arguments"}'
+  exit 1
+fi
+echo '{"warnings":[{"level":"warning","code":"W001","path":"dns.ipv6","message":"ipv6 disabled"}]}'
+exit 0
+"#,
+    );
+
+    let store = make_store(&dir, fake_concord);
+    let src_file = dir.write_file("input/base.yaml", sample_yaml());
+    let first = store
+        .import_local_file("Primary", &src_file)
+        .await
+        .expect("import first");
+    let second = store
+        .import_local_file("Secondary", &src_file)
+        .await
+        .expect("import second");
+
+    // 覆写尝试合并 dns 字段、替换 nameserver 数组，并故意企图清空/劫持 external-controller 与 secret。
+    let overrides = r#"
+log-level: debug
+external-controller: ""
+secret: "hijacked-by-override"
+dns:
+  ipv6: false
+  nameserver:
+    - 8.8.8.8
+"#;
+    fs::create_dir_all(&dir.store_paths().config_dir).expect("mkdir config");
+    fs::write(dir.store_paths().overrides_path(), overrides).expect("write overrides");
+
+    // 1. validate_profile 返回结构化 warnings 并清理临时文件。
+    let report = store
+        .validate_profile(&first.id)
+        .await
+        .expect("validate_profile");
+    assert_eq!(report.warning_count(), 1);
+    assert_eq!(report.warnings[0].code, "W001");
+    assert!(!has_tmp_files(&dir.store_paths().sources_dir()));
+
+    // 2. build_active_config 校验后原子落盘并标记 active。
+    let (source, active_report) = store
+        .build_active_config(&first.id)
+        .await
+        .expect("activate first");
+    assert_eq!(
+        source,
+        ConfigReloadSource::Path(dir.store_paths().active_config_path)
+    );
+    assert_eq!(active_report.warning_count(), 1);
+    assert!(!has_tmp_files(
+        dir.store_paths()
+            .active_config_path
+            .parent()
+            .expect("active parent")
+    ));
+
+    // 验证深度合并与控制器保护结果。
+    let rendered =
+        fs::read_to_string(&dir.store_paths().active_config_path).expect("read active.yaml");
+    let doc: Value = serde_yaml_ng::from_str(&rendered).expect("parse rendered active.yaml");
+    assert_eq!(
+        doc.get("external-controller").and_then(Value::as_str),
+        Some("127.0.0.1:9090")
+    );
+    assert_eq!(
+        doc.get("secret").and_then(Value::as_str),
+        Some("local-test-secret")
+    );
+    assert_eq!(doc.get("log-level").and_then(Value::as_str), Some("debug"));
+    let dns = doc.get("dns").expect("dns section");
+    assert_eq!(dns.get("enable").and_then(Value::as_bool), Some(true));
+    assert_eq!(dns.get("ipv6").and_then(Value::as_bool), Some(false));
+    let nameservers: Vec<&str> = dns
+        .get("nameserver")
+        .and_then(Value::as_sequence)
+        .expect("nameserver seq")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert_eq!(nameservers, vec!["8.8.8.8"]);
+
+    // 切换到 second 后，仅 second 为 active。
+    let _ = store
+        .build_active_config(&second.id)
+        .await
+        .expect("activate second");
+    let list = store.list_profiles().await.expect("list");
+    assert_eq!(list.iter().filter(|p| p.active).count(), 1);
+    assert!(list.iter().any(|p| p.id == second.id && p.active));
+    assert!(list.iter().any(|p| p.id == first.id && !p.active));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn failed_concord_validation_preserves_previous_active_config_and_cleans_temp() {
+    let dir = TestDir::new("validate-fail");
+    let failing_concord = dir.write_fake_concord(
+        "bin/fail-concord",
+        r#"
+echo '{"error":"invalid proxy group reference"}'
+exit 1
+"#,
+    );
+
+    let store = make_store(&dir, failing_concord);
+    let src_file = dir.write_file("input/base.yaml", sample_yaml());
+    let entry = store
+        .import_local_file("Broken Profile", &src_file)
+        .await
+        .expect("import");
+
+    // 预置旧的 active.yaml，确保校验失败不会覆盖。
+    let active_path = dir.store_paths().active_config_path;
+    fs::create_dir_all(active_path.parent().expect("parent")).expect("mkdir runtime");
+    fs::write(&active_path, "mode: direct\n# previous good config\n").expect("write old active");
+
+    let err = store
+        .build_active_config(&entry.id)
+        .await
+        .expect_err("activation must fail");
+    match err {
+        BackendError::Rejected {
+            code: Some(code),
+            message,
+            ..
+        } => {
+            assert_eq!(code, "validation_failed");
+            assert!(message.contains("invalid proxy group reference"));
+        }
+        other => panic!("unexpected error variant: {other:?}"),
+    }
+
+    // 旧 active.yaml 原封不动，active 标记未被置为 true，无遗留 .tmp 文件。
+    let kept = fs::read_to_string(&active_path).expect("read kept active");
+    assert!(kept.contains("previous good config"));
+    assert!(!has_tmp_files(active_path.parent().expect("parent")));
+    let list = store.list_profiles().await.expect("list");
+    assert!(!list[0].active);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn symlink_targets_and_directories_are_rejected() {
+    use std::os::unix::fs::symlink;
+
+    let dir = TestDir::new("symlink-guard");
+    let fake_concord = dir.write_fake_concord(
+        "bin/ok-concord",
+        r#"
+echo '{"warnings":[]}'
+exit 0
+"#,
+    );
+    let store = make_store(&dir, fake_concord);
+
+    let src_file = dir.write_file("input/base.yaml", sample_yaml());
+    let entry = store
+        .import_local_file("Safe", &src_file)
+        .await
+        .expect("import");
+
+    // 1. active_config_path 为指向外部文件的符号链接：必须拒绝且不能改写外部目标。
+    let outside_victim = dir.write_file("outside/victim.yaml", "DO_NOT_TOUCH\n");
+    let active_path = dir.store_paths().active_config_path;
+    fs::create_dir_all(active_path.parent().expect("parent")).expect("mkdir runtime");
+    symlink(&outside_victim, &active_path).expect("symlink active.yaml");
+
+    let err = store
+        .build_active_config(&entry.id)
+        .await
+        .expect_err("symlink active.yaml must be rejected");
+    assert!(matches!(
+        err,
+        BackendError::Rejected {
+            code: Some(ref code),
+            ..
+        } if code == "symlink_rejected"
+    ));
+    assert_eq!(
+        fs::read_to_string(&outside_victim).expect("read victim"),
+        "DO_NOT_TOUCH\n"
+    );
+    fs::remove_file(&active_path).expect("cleanup active symlink");
+
+    // 2. active_config_path 为悬空符号链接也必须拒绝。
+    symlink(dir.path().join("outside/nonexistent.yaml"), &active_path).expect("dangling symlink");
+    let err = store
+        .build_active_config(&entry.id)
+        .await
+        .expect_err("dangling symlink active.yaml must be rejected");
+    assert!(matches!(
+        err,
+        BackendError::Rejected {
+            code: Some(ref code),
+            ..
+        } if code == "symlink_rejected"
+    ));
+    fs::remove_file(&active_path).expect("cleanup dangling symlink");
+
+    // 3. overrides.yaml 为符号链接时必须拒绝。
+    symlink(&outside_victim, dir.store_paths().overrides_path()).expect("symlink overrides");
+    let err = store
+        .validate_profile(&entry.id)
+        .await
+        .expect_err("symlink overrides must be rejected");
+    assert!(matches!(
+        err,
+        BackendError::Rejected {
+            code: Some(ref code),
+            ..
+        } if code == "symlink_rejected"
+    ));
+    fs::remove_file(dir.store_paths().overrides_path()).expect("cleanup overrides symlink");
+
+    // 4. runtime 目录本身为符号链接时必须拒绝。
+    let runtime_dir = active_path.parent().expect("runtime dir");
+    fs::remove_dir_all(runtime_dir).expect("remove real runtime dir");
+    let outside_dir = dir.path().join("outside-dir");
+    fs::create_dir_all(&outside_dir).expect("mkdir outside-dir");
+    symlink(&outside_dir, runtime_dir).expect("symlink runtime dir");
+    let err = store
+        .build_active_config(&entry.id)
+        .await
+        .expect_err("symlink runtime dir must be rejected");
+    assert!(matches!(
+        err,
+        BackendError::Rejected {
+            code: Some(ref code),
+            ..
+        } if code == "symlink_rejected"
+    ));
+    fs::remove_file(runtime_dir).expect("cleanup runtime symlink");
+
+    // 5. profiles.json 为符号链接时必须拒绝读写。
+    let index_path = dir.store_paths().profiles_index_path();
+    fs::remove_file(&index_path).expect("remove real profiles.json");
+    symlink(&outside_victim, &index_path).expect("symlink profiles.json");
+    let err = store
+        .list_profiles()
+        .await
+        .expect_err("symlink profiles.json must be rejected");
+    assert!(matches!(
+        err,
+        BackendError::Rejected {
+            code: Some(ref code),
+            ..
+        } if code == "symlink_rejected"
+    ));
+    fs::remove_file(&index_path).expect("cleanup profiles.json symlink");
+
+    // 6. sources/<id>.yaml 被替换为符号链接时，校验与删除均必须拒绝。
+    let entry2 = store
+        .import_local_file("SourceLink", &src_file)
+        .await
+        .expect("import second");
+    let src_stored = dir
+        .store_paths()
+        .sources_dir()
+        .join(format!("{}.yaml", entry2.id));
+    fs::remove_file(&src_stored).expect("remove stored source");
+    symlink(&outside_victim, &src_stored).expect("symlink source yaml");
+
+    let err = store
+        .validate_profile(&entry2.id)
+        .await
+        .expect_err("symlink source yaml must be rejected on validate");
+    assert!(matches!(
+        err,
+        BackendError::Rejected {
+            code: Some(ref code),
+            ..
+        } if code == "symlink_rejected"
+    ));
+
+    let err = store
+        .delete_profile(&entry2.id)
+        .await
+        .expect_err("symlink source yaml must be rejected on delete");
+    assert!(matches!(
+        err,
+        BackendError::Rejected {
+            code: Some(ref code),
+            ..
+        } if code == "symlink_rejected"
+    ));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn validator_handles_missing_binary_and_bom_yaml_with_empty_overrides() {
+    let dir = TestDir::new("validator-edge");
+    let missing_bin = dir.path().join("bin/does-not-exist-concord");
+    let store_missing = make_store(&dir, missing_bin);
+
+    let bom_yaml = format!("\u{feff}{}", sample_yaml());
+    let src_file = dir.write_file("input/bom.yaml", &bom_yaml);
+    let entry = store_missing
+        .import_local_file("BOM Profile", &src_file)
+        .await
+        .expect("import BOM yaml");
+
+    // 仅含注释的 overrides.yaml 视为无操作而非语法错误。
+    fs::write(dir.store_paths().overrides_path(), "# comment only\n")
+        .expect("write empty override");
+
+    let err = store_missing
+        .validate_profile(&entry.id)
+        .await
+        .expect_err("missing validator binary must fail");
+    assert!(matches!(err, BackendError::Internal { .. }));
+
+    // 验证空标准输出且退出码为 0 的 concord -t 视为无告警成功。
+    let silent_concord = dir.write_fake_concord("bin/silent-concord", "exit 0");
+    let store_ok = make_store(&dir, silent_concord);
+    let report = store_ok
+        .validate_profile(&entry.id)
+        .await
+        .expect("silent exit 0 should succeed");
+    assert!(!report.has_warnings());
+}
+
+#[test]
+fn permission_denied_error_maps_to_rejected_403() {
+    let err: BackendError = cordtui_profile_store::ProfileStoreError::PermissionDenied {
+        path: PathBuf::from("/etc/cordtui/active.yaml"),
+        message: "permission denied".into(),
+    }
+    .into();
+    assert!(matches!(
+        err,
+        BackendError::Rejected {
+            status: Some(403),
+            code: Some(ref code),
+            ..
+        } if code == "permission_denied"
+    ));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn validate_profile_creates_private_0600_temp_file_even_in_group_writable_sources() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = TestDir::new("validate-perm");
+    let checking_concord = dir.write_fake_concord(
+        "bin/check-perm-concord",
+        r#"
+mode=$(stat -c '%a' "$3")
+if [ "$mode" != "600" ]; then
+  echo "{\"error\":\"expected mode 600, got $mode\"}"
+  exit 1
+fi
+echo '{"warnings":[]}'
+exit 0
+"#,
+    );
+
+    let store = make_store(&dir, checking_concord);
+    let src_file = dir.write_file("input/base.yaml", sample_yaml());
+    let entry = store
+        .import_local_file("PermCheck", &src_file)
+        .await
+        .expect("import");
+
+    // 即使 sources 目录设为 2770，仅供当前 UID 校验的临时文件也必须严格保持 0600。
+    let sources_dir = dir.store_paths().sources_dir();
+    fs::set_permissions(&sources_dir, fs::Permissions::from_mode(0o2770)).expect("chmod 2770");
+
+    let report = store
+        .validate_profile(&entry.id)
+        .await
+        .expect("validate_profile must pass with 0600 temp file");
+    assert!(!report.has_warnings());
+    assert!(!has_tmp_files(&sources_dir));
+}
