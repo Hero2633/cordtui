@@ -1,23 +1,65 @@
 //! 终端交互界面层（ratatui + crossterm）。
 //! 严禁直接依赖具体后端实现或网络传输库，仅通过 `cordtui_domain` 定义的 Trait 交互。
-//! 具体实现计划见 `docs/roadmap.md`（Phase 1 T3~T5）与 `docs/keybindings.md`。
 
-use std::sync::Arc;
+pub mod action;
+pub mod effects;
+pub mod hit_map;
+pub mod input;
+pub mod state;
+pub mod theme;
+pub mod views;
+
+use std::io::{self, Stdout};
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Once};
+use std::time::{Duration, Instant};
 
 use cordtui_domain::{CoreBackend, ProfileStore};
+use crossterm::cursor::{Hide, Show};
+use crossterm::event::{DisableMouseCapture, EnableMouseCapture, Event, EventStream};
+use crossterm::execute;
+use crossterm::terminal::{
+    EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
+};
+use futures_util::{Stream, StreamExt};
+use ratatui::Terminal;
+use ratatui::backend::{Backend, CrosstermBackend};
 use thiserror::Error;
+use tokio::sync::mpsc;
+use tokio::time::Sleep;
+
+pub use action::{
+    Action, BackendEvent, CommandId, CommandSpec, ConfirmAction, Effect, ImportField, ModalState,
+    SettingsSection, Tab,
+};
+pub use effects::EffectExecutor;
+pub use hit_map::{DoubleClickTracker, HitMap, MouseTarget, ScrollRegion};
+pub use input::{map_key_event, map_mouse_event};
+pub use state::{AppState, ProxyPaneFocus, StatusMessage, StatusTone};
+pub use views::render;
+
+/// 重绘最小节流间隔：合并高频事件，保证空闲 CPU < 1%。
+pub const RENDER_THROTTLE: Duration = Duration::from_millis(50);
+
+/// 后端回流事件通道容量（有界背压，防止异常洪峰耗尽内存）。
+const BACKEND_EVENT_CHANNEL_CAPACITY: usize = 256;
+
+static TERMINAL_ACTIVE: AtomicBool = AtomicBool::new(false);
+static MOUSE_CAPTURED: AtomicBool = AtomicBool::new(false);
+static PANIC_HOOK_ONCE: Once = Once::new();
 
 #[derive(Debug, Error)]
 pub enum TuiError {
     #[error("terminal I/O error: {0}")]
-    Io(#[from] std::io::Error),
+    Io(#[from] io::Error),
 }
 
 /// TUI 启动配置。
 #[derive(Debug, Clone)]
 pub struct TuiConfig {
     pub mouse_enabled: bool,
-    /// 可配置的延迟探测 URL（可在 app.toml 中替换为自建探测端点或留空禁用默认外网探测）。
+    /// 可配置的延迟探测 URL（可在 app.toml 中替换为自建探测端点或留空使用占位端点）。
     pub delay_test_url: Option<String>,
     pub delay_test_timeout_ms: u32,
     pub delay_test_concurrency: usize,
@@ -36,11 +78,248 @@ impl Default for TuiConfig {
     }
 }
 
-/// 占位入口，将在 Phase 1 T3 接入完整事件循环与终端 RAII 守护。
+/// 幂等终端恢复函数：同时供 `TerminalGuard::drop` 与 `panic::set_hook` 调用，
+/// 防止任何异常路径损坏用户的 SSH 终端状态。
+pub fn restore_terminal_if_active() {
+    if !TERMINAL_ACTIVE.swap(false, Ordering::SeqCst) {
+        return;
+    }
+    let mouse = MOUSE_CAPTURED.swap(false, Ordering::SeqCst);
+    let mut stdout = io::stdout();
+    if mouse {
+        let _ = execute!(stdout, DisableMouseCapture);
+    }
+    let _ = execute!(stdout, LeaveAlternateScreen, Show);
+    let _ = disable_raw_mode();
+}
+
+fn install_panic_hook() {
+    PANIC_HOOK_ONCE.call_once(|| {
+        let prev_hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            restore_terminal_if_active();
+            prev_hook(info);
+        }));
+    });
+}
+
+/// 终端 RAII 守护：进入时开启 RawMode / AlternateScreen / 可选 MouseCapture，
+/// 离开作用域或发生 panic 时自动调用同一幂等恢复路径。
+pub struct TerminalGuard {
+    terminal: Terminal<CrosstermBackend<Stdout>>,
+}
+
+impl TerminalGuard {
+    pub fn enter(mouse_enabled: bool) -> Result<Self, TuiError> {
+        install_panic_hook();
+
+        enable_raw_mode()?;
+        TERMINAL_ACTIVE.store(true, Ordering::SeqCst);
+
+        let mut stdout = io::stdout();
+        if let Err(err) = execute!(stdout, EnterAlternateScreen, Hide) {
+            restore_terminal_if_active();
+            return Err(TuiError::Io(err));
+        }
+
+        if mouse_enabled {
+            if let Err(err) = execute!(stdout, EnableMouseCapture) {
+                restore_terminal_if_active();
+                return Err(TuiError::Io(err));
+            }
+            MOUSE_CAPTURED.store(true, Ordering::SeqCst);
+        }
+
+        let backend = CrosstermBackend::new(stdout);
+        let mut terminal = match Terminal::new(backend) {
+            Ok(t) => t,
+            Err(err) => {
+                restore_terminal_if_active();
+                return Err(TuiError::Io(err));
+            }
+        };
+        if let Err(err) = terminal.clear() {
+            restore_terminal_if_active();
+            return Err(TuiError::Io(err));
+        }
+
+        Ok(Self { terminal })
+    }
+
+    pub fn terminal_mut(&mut self) -> &mut Terminal<CrosstermBackend<Stdout>> {
+        &mut self.terminal
+    }
+}
+
+impl Drop for TerminalGuard {
+    fn drop(&mut self) {
+        restore_terminal_if_active();
+    }
+}
+
+/// 启动 `cordtui` 全功能终端界面（完整事件驱动主循环 + 信号安全退出）。
 pub async fn run(
-    _backend: Arc<dyn CoreBackend>,
-    _profiles: Option<Arc<dyn ProfileStore>>,
-    _config: TuiConfig,
+    backend: Arc<dyn CoreBackend>,
+    profiles: Option<Arc<dyn ProfileStore>>,
+    config: TuiConfig,
 ) -> Result<(), TuiError> {
+    let mut guard = TerminalGuard::enter(config.mouse_enabled)?;
+    let events = EventStream::new();
+    let _state = run_with_events(guard.terminal_mut(), backend, profiles, config, events).await?;
     Ok(())
+}
+
+/// 可注入任意 `ratatui::backend::Backend` 与事件流的核心事件循环（供 `TestBackend` 端到端测试复用）。
+pub async fn run_with_events<B, S>(
+    terminal: &mut Terminal<B>,
+    backend: Arc<dyn CoreBackend>,
+    profiles: Option<Arc<dyn ProfileStore>>,
+    config: TuiConfig,
+    mut term_events: S,
+) -> Result<AppState, TuiError>
+where
+    B: Backend,
+    S: Stream<Item = io::Result<Event>> + Unpin,
+{
+    let capabilities = backend.capabilities();
+    let mut state = AppState::new(&config, profiles.is_some(), capabilities);
+    if let Ok(size) = terminal.size() {
+        state.terminal_size = (size.width, size.height);
+    }
+
+    let (event_tx, mut event_rx) = mpsc::channel::<BackendEvent>(BACKEND_EVENT_CHANNEL_CAPACITY);
+    let executor = EffectExecutor::new(backend, profiles, config.clone(), event_tx);
+    executor.start_core_streams();
+    executor.dispatch(Effect::LoadInitialData);
+
+    let mut hit_map = HitMap::new();
+    let mut double_click = DoubleClickTracker::new();
+
+    // 渲染首帧以初始化画面与 HitMap。
+    draw_frame(terminal, &mut state, &mut hit_map)?;
+    let mut last_render = Instant::now();
+    let mut dirty = false;
+    let mut render_timer: Option<Pin<Box<Sleep>>> = None;
+
+    let mut sigterm = create_sigterm_listener();
+
+    while !state.should_quit {
+        // 仅在存在未渲染变更时才激活节流定时器，空闲状态零唤醒。
+        if dirty && render_timer.is_none() {
+            let elapsed = last_render.elapsed();
+            if elapsed >= RENDER_THROTTLE {
+                draw_frame(terminal, &mut state, &mut hit_map)?;
+                last_render = Instant::now();
+                dirty = false;
+            } else {
+                render_timer = Some(Box::pin(tokio::time::sleep(RENDER_THROTTLE - elapsed)));
+            }
+        }
+
+        tokio::select! {
+            biased;
+            _ = tokio::signal::ctrl_c() => {
+                state.should_quit = true;
+            }
+            _ = wait_sigterm(&mut sigterm) => {
+                state.should_quit = true;
+            }
+            maybe_event = term_events.next() => {
+                match maybe_event {
+                    Some(Ok(event)) => {
+                        let action = match event {
+                            Event::Key(key) => map_key_event(&state, key),
+                            Event::Mouse(mouse) if config.mouse_enabled => {
+                                map_mouse_event(&hit_map, &mut double_click, mouse, Instant::now())
+                            }
+                            Event::Resize(w, h) => Action::Resize(w, h),
+                            _ => Action::Noop,
+                        };
+                        if action != Action::Noop {
+                            let effects = state.reduce(action);
+                            executor.dispatch_all(effects);
+                            dirty = true;
+                        }
+                    }
+                    Some(Err(err)) => {
+                        executor.shutdown();
+                        return Err(TuiError::Io(err));
+                    }
+                    None => {
+                        // 输入流关闭（例如测试输入结束或 SSH 断开），安全退出。
+                        state.should_quit = true;
+                    }
+                }
+            }
+            Some(backend_event) = event_rx.recv() => {
+                let effects = state.apply_backend_event(backend_event);
+                executor.dispatch_all(effects);
+                dirty = true;
+                // 批量排空当前已就绪的后端事件，合并进同一次节流重绘。
+                while let Ok(next_ev) = event_rx.try_recv() {
+                    let follow_ups = state.apply_backend_event(next_ev);
+                    executor.dispatch_all(follow_ups);
+                }
+            }
+            _ = wait_optional_sleep(&mut render_timer) => {
+                render_timer = None;
+                if dirty {
+                    draw_frame(terminal, &mut state, &mut hit_map)?;
+                    last_render = Instant::now();
+                    dirty = false;
+                }
+            }
+        }
+    }
+
+    executor.shutdown();
+    Ok(state)
+}
+
+fn draw_frame<B: Backend>(
+    terminal: &mut Terminal<B>,
+    state: &mut AppState,
+    hit_map: &mut HitMap,
+) -> Result<(), TuiError> {
+    terminal.draw(|frame| {
+        views::render(frame, state, hit_map);
+    })?;
+    Ok(())
+}
+
+async fn wait_optional_sleep(timer: &mut Option<Pin<Box<Sleep>>>) {
+    match timer {
+        Some(sleep) => sleep.as_mut().await,
+        None => std::future::pending::<()>().await,
+    }
+}
+
+#[cfg(unix)]
+type SigtermHandle = Option<tokio::signal::unix::Signal>;
+#[cfg(not(unix))]
+type SigtermHandle = Option<()>;
+
+#[cfg(unix)]
+fn create_sigterm_listener() -> SigtermHandle {
+    tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok()
+}
+
+#[cfg(not(unix))]
+fn create_sigterm_listener() -> SigtermHandle {
+    None
+}
+
+#[cfg(unix)]
+async fn wait_sigterm(handle: &mut SigtermHandle) {
+    match handle {
+        Some(sig) => {
+            let _ = sig.recv().await;
+        }
+        None => std::future::pending::<()>().await,
+    }
+}
+
+#[cfg(not(unix))]
+async fn wait_sigterm(_handle: &mut SigtermHandle) {
+    std::future::pending::<()>().await
 }

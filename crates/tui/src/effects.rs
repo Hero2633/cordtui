@@ -1,0 +1,730 @@
+//! 异步副作用执行器（`EffectExecutor`）与按需流生命周期管理。
+//! 所有网络/子进程/订阅调用全部在后台 `tokio` 任务执行，主线程零阻塞。
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use cordtui_domain::{CoreBackend, LogLevel, ProfileStore, StreamEvent, StreamSubscription};
+use tokio::sync::{Semaphore, mpsc};
+use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
+use tracing::debug;
+
+use crate::TuiConfig;
+use crate::action::{BackendEvent, Effect, Tab};
+
+/// 当配置未提供自定义探测端点时使用的 RFC 2606 占位探测 URL。
+pub const FALLBACK_DELAY_TEST_URL: &str = "https://example.com/generate_204";
+
+struct ActiveStream {
+    stop: CancellationToken,
+    handle: JoinHandle<()>,
+}
+
+impl ActiveStream {
+    fn stop_now(self) -> JoinHandle<()> {
+        self.stop.cancel();
+        self.handle.abort();
+        self.handle
+    }
+}
+
+#[derive(Default)]
+struct StreamRegistry {
+    traffic: Option<ActiveStream>,
+    memory: Option<ActiveStream>,
+    connections: Option<ActiveStream>,
+    logs: Option<(LogLevel, ActiveStream)>,
+    group_delay_cancel: Option<CancellationToken>,
+}
+
+/// 驱动 `CoreBackend` 与可选 `ProfileStore` 执行副作用并通过有界通道回流 `BackendEvent`。
+pub struct EffectExecutor {
+    backend: Arc<dyn CoreBackend>,
+    profiles: Option<Arc<dyn ProfileStore>>,
+    config: TuiConfig,
+    event_tx: mpsc::Sender<BackendEvent>,
+    root_cancel: CancellationToken,
+    streams: Arc<Mutex<StreamRegistry>>,
+}
+
+impl EffectExecutor {
+    pub fn new(
+        backend: Arc<dyn CoreBackend>,
+        profiles: Option<Arc<dyn ProfileStore>>,
+        config: TuiConfig,
+        event_tx: mpsc::Sender<BackendEvent>,
+    ) -> Self {
+        Self {
+            backend,
+            profiles,
+            config,
+            event_tx,
+            root_cancel: CancellationToken::new(),
+            streams: Arc::new(Mutex::new(StreamRegistry::default())),
+        }
+    }
+
+    /// 启动常驻核心流（`/traffic` 与 `/memory`），供 Overview 实时展示。
+    pub fn start_core_streams(&self) {
+        let mut guard = self.streams.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.traffic.is_none() {
+            guard.traffic = Some(self.spawn_traffic_stream());
+        }
+        if guard.memory.is_none() {
+            guard.memory = Some(self.spawn_memory_stream());
+        }
+    }
+
+    /// 停止全部后台流与测速任务（退出 TUI 时调用）。
+    pub fn shutdown(&self) {
+        self.root_cancel.cancel();
+        let mut guard = self.streams.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(s) = guard.traffic.take() {
+            s.stop_now();
+        }
+        if let Some(s) = guard.memory.take() {
+            s.stop_now();
+        }
+        if let Some(s) = guard.connections.take() {
+            s.stop_now();
+        }
+        if let Some((_, s)) = guard.logs.take() {
+            s.stop_now();
+        }
+        if let Some(cancel) = guard.group_delay_cancel.take() {
+            cancel.cancel();
+        }
+    }
+
+    /// 非阻塞派发一批副作用指令。
+    pub fn dispatch_all(&self, effects: Vec<Effect>) {
+        for effect in effects {
+            self.dispatch(effect);
+        }
+    }
+
+    /// 同步处理流生命周期变更，其余 RPC 请求全部异步 spawn 执行。
+    pub fn dispatch(&self, effect: Effect) {
+        match effect {
+            Effect::LoadInitialData => {
+                self.spawn_version_load();
+                self.spawn_general_load();
+                self.spawn_proxies_load();
+                self.spawn_rules_load();
+                self.spawn_providers_load();
+                self.spawn_profiles_load();
+            }
+            Effect::RefreshTab(tab) => match tab {
+                Tab::Overview => {
+                    self.spawn_version_load();
+                    self.spawn_general_load();
+                }
+                Tab::Proxies => {
+                    self.spawn_proxies_load();
+                }
+                Tab::Profiles => {
+                    self.spawn_profiles_load();
+                }
+                Tab::Connections => {
+                    self.spawn_connections_snapshot();
+                }
+                Tab::Logs => {}
+                Tab::Settings => {
+                    self.spawn_general_load();
+                    self.spawn_rules_load();
+                    self.spawn_providers_load();
+                }
+            },
+            Effect::SyncStreams { tab, log_level } => {
+                self.sync_on_demand_streams(tab, log_level);
+            }
+            Effect::PatchGeneral(patch) => {
+                let backend = Arc::clone(&self.backend);
+                let tx = self.event_tx.clone();
+                tokio::spawn(async move {
+                    let result = backend.patch_general(patch.clone()).await;
+                    let _ = tx
+                        .send(BackendEvent::GeneralPatched { patch, result })
+                        .await;
+                });
+            }
+            Effect::SelectProxy { group, proxy } => {
+                let backend = Arc::clone(&self.backend);
+                let tx = self.event_tx.clone();
+                tokio::spawn(async move {
+                    let result = backend.select_proxy(&group, &proxy).await;
+                    let _ = tx
+                        .send(BackendEvent::ProxySelected {
+                            group,
+                            proxy,
+                            result,
+                        })
+                        .await;
+                });
+            }
+            Effect::UnfixProxy { group } => {
+                let backend = Arc::clone(&self.backend);
+                let tx = self.event_tx.clone();
+                tokio::spawn(async move {
+                    let result = backend.unfix_proxy(&group).await;
+                    let _ = tx.send(BackendEvent::ProxyUnfixed { group, result }).await;
+                });
+            }
+            Effect::TestProxyDelay { proxy } => {
+                let backend = Arc::clone(&self.backend);
+                let tx = self.event_tx.clone();
+                let url = self.delay_test_url();
+                let timeout_ms = self.config.delay_test_timeout_ms;
+                tokio::spawn(async move {
+                    let result = backend.test_proxy_delay(&proxy, &url, timeout_ms).await;
+                    let _ = tx
+                        .send(BackendEvent::ProxyDelayUpdated { proxy, result })
+                        .await;
+                });
+            }
+            Effect::TestGroupDelays { group, members } => {
+                self.spawn_group_delay_test(group, members);
+            }
+            Effect::ImportProfileUrl { name, url } => {
+                if let Some(store) = self.profiles.as_ref().map(Arc::clone) {
+                    let tx = self.event_tx.clone();
+                    tokio::spawn(async move {
+                        let result = store.import_url(&name, &url).await;
+                        let _ = tx.send(BackendEvent::ProfileImported(result)).await;
+                    });
+                }
+            }
+            Effect::ImportProfileFile { name, path } => {
+                if let Some(store) = self.profiles.as_ref().map(Arc::clone) {
+                    let tx = self.event_tx.clone();
+                    tokio::spawn(async move {
+                        let path_buf = PathBuf::from(path);
+                        let result = store.import_local_file(&name, &path_buf).await;
+                        let _ = tx.send(BackendEvent::ProfileImported(result)).await;
+                    });
+                }
+            }
+            Effect::UpdateProfile { id } => {
+                if let Some(store) = self.profiles.as_ref().map(Arc::clone) {
+                    let tx = self.event_tx.clone();
+                    tokio::spawn(async move {
+                        let result = store.update_profile(&id).await;
+                        let _ = tx.send(BackendEvent::ProfileUpdated(result)).await;
+                    });
+                }
+            }
+            Effect::UpdateAllRemoteProfiles { ids } => {
+                if let Some(store) = self.profiles.as_ref().map(Arc::clone) {
+                    let tx = self.event_tx.clone();
+                    tokio::spawn(async move {
+                        let mut updated = 0usize;
+                        let mut failed = 0usize;
+                        let mut last_error = None;
+                        for id in ids {
+                            match store.update_profile(&id).await {
+                                Ok(_) => updated += 1,
+                                Err(err) => {
+                                    failed += 1;
+                                    last_error = Some(err.to_string());
+                                }
+                            }
+                        }
+                        let profiles = store.list_profiles().await.ok();
+                        let _ = tx
+                            .send(BackendEvent::AllProfilesUpdated {
+                                updated,
+                                failed,
+                                last_error,
+                                profiles,
+                            })
+                            .await;
+                    });
+                }
+            }
+            Effect::DeleteProfile { id } => {
+                if let Some(store) = self.profiles.as_ref().map(Arc::clone) {
+                    let tx = self.event_tx.clone();
+                    tokio::spawn(async move {
+                        let result = store.delete_profile(&id).await;
+                        let _ = tx.send(BackendEvent::ProfileDeleted { id, result }).await;
+                    });
+                }
+            }
+            Effect::ValidateProfile { id, name } => {
+                if let Some(store) = self.profiles.as_ref().map(Arc::clone) {
+                    let tx = self.event_tx.clone();
+                    tokio::spawn(async move {
+                        let result = store.validate_profile(&id).await;
+                        let _ = tx
+                            .send(BackendEvent::ProfileValidated { name, result })
+                            .await;
+                    });
+                }
+            }
+            Effect::ActivateProfile { id, name } => {
+                if let Some(store) = self.profiles.as_ref().map(Arc::clone) {
+                    let backend = Arc::clone(&self.backend);
+                    let tx = self.event_tx.clone();
+                    tokio::spawn(async move {
+                        let result = async {
+                            let (source, report) = store.build_active_config(&id).await?;
+                            backend.reload_config(source.clone()).await?;
+                            let entries = store.list_profiles().await?;
+                            Ok((source, report, entries))
+                        }
+                        .await;
+                        let _ = tx
+                            .send(BackendEvent::ProfileActivated { name, result })
+                            .await;
+                    });
+                }
+            }
+            Effect::CloseConnection { id } => {
+                let backend = Arc::clone(&self.backend);
+                let tx = self.event_tx.clone();
+                tokio::spawn(async move {
+                    let result = backend.close_connection(&id).await;
+                    let _ = tx.send(BackendEvent::ConnectionClosed { id, result }).await;
+                });
+            }
+            Effect::CloseAllConnections => {
+                let backend = Arc::clone(&self.backend);
+                let tx = self.event_tx.clone();
+                tokio::spawn(async move {
+                    let result = backend.close_all_connections().await;
+                    let _ = tx.send(BackendEvent::AllConnectionsClosed(result)).await;
+                });
+            }
+            Effect::SetRulesDisabled(toggles) => {
+                let backend = Arc::clone(&self.backend);
+                let tx = self.event_tx.clone();
+                tokio::spawn(async move {
+                    let result = backend.set_rules_disabled(toggles.clone()).await;
+                    let _ = tx
+                        .send(BackendEvent::RulesDisabledUpdated { toggles, result })
+                        .await;
+                });
+            }
+            Effect::UpdateProxyProvider { name } => {
+                let backend = Arc::clone(&self.backend);
+                let tx = self.event_tx.clone();
+                tokio::spawn(async move {
+                    let result = backend.update_proxy_provider(&name).await;
+                    let _ = tx
+                        .send(BackendEvent::ProviderActionFinished {
+                            label: format!("Update proxy provider '{name}'"),
+                            result,
+                        })
+                        .await;
+                });
+            }
+            Effect::HealthcheckProxyProvider { name } => {
+                let backend = Arc::clone(&self.backend);
+                let tx = self.event_tx.clone();
+                tokio::spawn(async move {
+                    let result = backend.healthcheck_proxy_provider(&name).await;
+                    let _ = tx
+                        .send(BackendEvent::ProviderActionFinished {
+                            label: format!("Healthcheck '{name}'"),
+                            result,
+                        })
+                        .await;
+                });
+            }
+            Effect::UpdateRuleProvider { name } => {
+                let backend = Arc::clone(&self.backend);
+                let tx = self.event_tx.clone();
+                tokio::spawn(async move {
+                    let result = backend.update_rule_provider(&name).await;
+                    let _ = tx
+                        .send(BackendEvent::ProviderActionFinished {
+                            label: format!("Update rule provider '{name}'"),
+                            result,
+                        })
+                        .await;
+                });
+            }
+            Effect::FlushDnsCache => {
+                let backend = Arc::clone(&self.backend);
+                let tx = self.event_tx.clone();
+                tokio::spawn(async move {
+                    let result = backend.flush_dns_cache().await;
+                    let _ = tx
+                        .send(BackendEvent::CacheFlushed {
+                            kind: "DNS",
+                            result,
+                        })
+                        .await;
+                });
+            }
+            Effect::FlushFakeipCache => {
+                let backend = Arc::clone(&self.backend);
+                let tx = self.event_tx.clone();
+                tokio::spawn(async move {
+                    let result = backend.flush_fakeip_cache().await;
+                    let _ = tx
+                        .send(BackendEvent::CacheFlushed {
+                            kind: "Fake-IP",
+                            result,
+                        })
+                        .await;
+                });
+            }
+            Effect::FlushAllCaches => {
+                let backend = Arc::clone(&self.backend);
+                let tx = self.event_tx.clone();
+                tokio::spawn(async move {
+                    let result = async {
+                        backend.flush_dns_cache().await?;
+                        backend.flush_fakeip_cache().await?;
+                        Ok(())
+                    }
+                    .await;
+                    let _ = tx
+                        .send(BackendEvent::CacheFlushed {
+                            kind: "DNS & Fake-IP",
+                            result,
+                        })
+                        .await;
+                });
+            }
+            Effect::UpdateGeo => {
+                let backend = Arc::clone(&self.backend);
+                let tx = self.event_tx.clone();
+                tokio::spawn(async move {
+                    let result = backend.update_geo().await;
+                    let _ = tx.send(BackendEvent::GeoUpdated(result)).await;
+                });
+            }
+        }
+    }
+
+    fn delay_test_url(&self) -> String {
+        self.config
+            .delay_test_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|url| !url.is_empty())
+            .unwrap_or(FALLBACK_DELAY_TEST_URL)
+            .to_owned()
+    }
+
+    /// 严格按需管理 `/connections` 与 `/logs` 订阅：切入页面建立，切离页面立即取消并释放句柄。
+    fn sync_on_demand_streams(&self, tab: Tab, log_level: LogLevel) {
+        let mut guard = self.streams.lock().unwrap_or_else(|e| e.into_inner());
+
+        // Connections 流：仅 Tab::Connections 保持活跃
+        if tab == Tab::Connections {
+            if guard.connections.is_none() {
+                debug!("activating on-demand connections stream");
+                guard.connections = Some(self.spawn_connections_stream());
+            }
+        } else if let Some(stream) = guard.connections.take() {
+            debug!("cancelling on-demand connections stream");
+            stream.stop_now();
+        }
+
+        // Logs 流：仅 Tab::Logs 保持活跃，级别变更时先等旧连接彻底释放再建新订阅
+        if tab == Tab::Logs {
+            let need_restart = match &guard.logs {
+                Some((current_level, _)) => *current_level != log_level,
+                None => true,
+            };
+            if need_restart {
+                let prev_handle = guard.logs.take().map(|(_, old)| old.stop_now());
+                debug!(%log_level, "activating on-demand logs stream");
+                guard.logs = Some((log_level, self.spawn_logs_stream(log_level, prev_handle)));
+            }
+        } else if let Some((_, old)) = guard.logs.take() {
+            debug!("cancelling on-demand logs stream");
+            drop(old.stop_now());
+        }
+    }
+
+    fn spawn_group_delay_test(&self, group: String, members: Vec<String>) {
+        let cancel = {
+            let mut guard = self.streams.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(prev) = guard.group_delay_cancel.take() {
+                prev.cancel();
+            }
+            let child = self.root_cancel.child_token();
+            guard.group_delay_cancel = Some(child.clone());
+            child
+        };
+
+        let backend = Arc::clone(&self.backend);
+        let tx = self.event_tx.clone();
+        let url = self.delay_test_url();
+        let timeout_ms = self.config.delay_test_timeout_ms;
+        let concurrency = self.config.delay_test_concurrency.max(1);
+
+        tokio::spawn(async move {
+            let semaphore = Arc::new(Semaphore::new(concurrency));
+            let total = members.len();
+            let mut handles = Vec::with_capacity(total);
+
+            for member in members {
+                let sem = Arc::clone(&semaphore);
+                let backend = Arc::clone(&backend);
+                let tx = tx.clone();
+                let url = url.clone();
+                let cancel = cancel.clone();
+
+                handles.push(tokio::spawn(async move {
+                    let permit = tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => return false,
+                        acquired = sem.acquire_owned() => match acquired {
+                            Ok(p) => p,
+                            Err(_) => return false,
+                        },
+                    };
+                    let result = tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => return false,
+                        res = backend.test_proxy_delay(&member, &url, timeout_ms) => res,
+                    };
+                    drop(permit);
+                    let ok = result.is_ok();
+                    let _ = tx
+                        .send(BackendEvent::ProxyDelayUpdated {
+                            proxy: member,
+                            result,
+                        })
+                        .await;
+                    ok
+                }));
+            }
+
+            let mut succeeded = 0usize;
+            for handle in handles {
+                if let Ok(true) = handle.await {
+                    succeeded += 1;
+                }
+            }
+            if !cancel.is_cancelled() {
+                let _ = tx
+                    .send(BackendEvent::GroupDelayTestFinished {
+                        group,
+                        tested: total,
+                        succeeded,
+                    })
+                    .await;
+            }
+        });
+    }
+
+    fn spawn_version_load(&self) {
+        let backend = Arc::clone(&self.backend);
+        let tx = self.event_tx.clone();
+        tokio::spawn(async move {
+            let _ = tx
+                .send(BackendEvent::VersionLoaded(backend.version().await))
+                .await;
+        });
+    }
+
+    fn spawn_general_load(&self) {
+        let backend = Arc::clone(&self.backend);
+        let tx = self.event_tx.clone();
+        tokio::spawn(async move {
+            let _ = tx
+                .send(BackendEvent::GeneralLoaded(backend.general().await))
+                .await;
+        });
+    }
+
+    fn spawn_proxies_load(&self) {
+        let backend = Arc::clone(&self.backend);
+        let tx = self.event_tx.clone();
+        tokio::spawn(async move {
+            let _ = tx
+                .send(BackendEvent::ProxiesLoaded(backend.proxies().await))
+                .await;
+        });
+    }
+
+    fn spawn_profiles_load(&self) {
+        if let Some(store) = self.profiles.as_ref().map(Arc::clone) {
+            let tx = self.event_tx.clone();
+            tokio::spawn(async move {
+                let _ = tx
+                    .send(BackendEvent::ProfilesLoaded(store.list_profiles().await))
+                    .await;
+            });
+        }
+    }
+
+    fn spawn_connections_snapshot(&self) {
+        let backend = Arc::clone(&self.backend);
+        let tx = self.event_tx.clone();
+        tokio::spawn(async move {
+            let _ = tx
+                .send(BackendEvent::ConnectionsSnapshotLoaded(
+                    backend.connections_snapshot().await,
+                ))
+                .await;
+        });
+    }
+
+    fn spawn_rules_load(&self) {
+        let backend = Arc::clone(&self.backend);
+        let tx = self.event_tx.clone();
+        tokio::spawn(async move {
+            let _ = tx
+                .send(BackendEvent::RulesLoaded(backend.rules().await))
+                .await;
+        });
+    }
+
+    fn spawn_providers_load(&self) {
+        let backend = Arc::clone(&self.backend);
+        let tx = self.event_tx.clone();
+        tokio::spawn(async move {
+            let _ = tx
+                .send(BackendEvent::ProvidersLoaded(backend.providers().await))
+                .await;
+        });
+    }
+
+    fn spawn_traffic_stream(&self) -> ActiveStream {
+        let backend = Arc::clone(&self.backend);
+        let tx = self.event_tx.clone();
+        let stop = self.root_cancel.child_token();
+        let stop_clone = stop.clone();
+        let handle = tokio::spawn(async move {
+            let sub = tokio::select! {
+                biased;
+                _ = stop_clone.cancelled() => return,
+                res = backend.subscribe_traffic() => match res {
+                    Ok(sub) => sub,
+                    Err(err) => {
+                        let _ = tx.send(BackendEvent::TrafficStream(StreamEvent::Closed {
+                            error: Some(err.to_string()),
+                        })).await;
+                        return;
+                    }
+                }
+            };
+            forward_stream(sub, stop_clone, tx, BackendEvent::TrafficStream).await;
+        });
+        ActiveStream { stop, handle }
+    }
+
+    fn spawn_memory_stream(&self) -> ActiveStream {
+        let backend = Arc::clone(&self.backend);
+        let tx = self.event_tx.clone();
+        let stop = self.root_cancel.child_token();
+        let stop_clone = stop.clone();
+        let handle = tokio::spawn(async move {
+            let sub = tokio::select! {
+                biased;
+                _ = stop_clone.cancelled() => return,
+                res = backend.subscribe_memory() => match res {
+                    Ok(sub) => sub,
+                    Err(err) => {
+                        let _ = tx.send(BackendEvent::MemoryStream(StreamEvent::Closed {
+                            error: Some(err.to_string()),
+                        })).await;
+                        return;
+                    }
+                }
+            };
+            forward_stream(sub, stop_clone, tx, BackendEvent::MemoryStream).await;
+        });
+        ActiveStream { stop, handle }
+    }
+
+    fn spawn_connections_stream(&self) -> ActiveStream {
+        let backend = Arc::clone(&self.backend);
+        let tx = self.event_tx.clone();
+        let stop = self.root_cancel.child_token();
+        let stop_clone = stop.clone();
+        let handle = tokio::spawn(async move {
+            let sub = tokio::select! {
+                biased;
+                _ = stop_clone.cancelled() => return,
+                res = backend.subscribe_connections() => match res {
+                    Ok(sub) => sub,
+                    Err(err) => {
+                        let _ = tx.send(BackendEvent::ConnectionsStream(StreamEvent::Closed {
+                            error: Some(err.to_string()),
+                        })).await;
+                        return;
+                    }
+                }
+            };
+            forward_stream(sub, stop_clone, tx, BackendEvent::ConnectionsStream).await;
+        });
+        ActiveStream { stop, handle }
+    }
+
+    fn spawn_logs_stream(
+        &self,
+        level: LogLevel,
+        prev_handle: Option<JoinHandle<()>>,
+    ) -> ActiveStream {
+        let backend = Arc::clone(&self.backend);
+        let tx = self.event_tx.clone();
+        let stop = self.root_cancel.child_token();
+        let stop_clone = stop.clone();
+        let handle = tokio::spawn(async move {
+            if let Some(prev) = prev_handle {
+                let _ = prev.await;
+            }
+            let sub = tokio::select! {
+                biased;
+                _ = stop_clone.cancelled() => return,
+                res = backend.subscribe_logs(level) => match res {
+                    Ok(sub) => sub,
+                    Err(err) => {
+                        let _ = tx.send(BackendEvent::LogStream(StreamEvent::Closed {
+                            error: Some(err.to_string()),
+                        })).await;
+                        return;
+                    }
+                }
+            };
+            forward_stream(sub, stop_clone, tx, BackendEvent::LogStream).await;
+        });
+        ActiveStream { stop, handle }
+    }
+}
+
+impl Drop for EffectExecutor {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+async fn forward_stream<T, F>(
+    mut sub: StreamSubscription<T>,
+    stop: CancellationToken,
+    tx: mpsc::Sender<BackendEvent>,
+    wrap: F,
+) where
+    F: Fn(StreamEvent<T>) -> BackendEvent,
+{
+    loop {
+        tokio::select! {
+            biased;
+            _ = stop.cancelled() => {
+                // 显式取消订阅句柄，确保后端立即感知并回收连接。
+                sub.cancel();
+                break;
+            }
+            next = sub.recv() => {
+                match next {
+                    Some(event) => {
+                        if tx.send(wrap(event)).await.is_err() {
+                            sub.cancel();
+                            break;
+                        }
+                    }
+                    None => break,
+                }
+            }
+        }
+    }
+}
