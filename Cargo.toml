@@ -4,6 +4,7 @@ members = [
     "crates/domain",
     "crates/concord-ipc",
     "crates/backend-rest",
+    "crates/backend-daemon",
     "crates/profile-store",
     "crates/tui",
     "crates/app",
@@ -20,6 +21,7 @@ publish = false
 cordtui-domain = { path = "crates/domain" }
 cordtui-concord-ipc = { path = "crates/concord-ipc" }
 cordtui-backend-rest = { path = "crates/backend-rest" }
+cordtui-backend-daemon = { path = "crates/backend-daemon" }
 cordtui-profile-store = { path = "crates/profile-store" }
 cordtui-tui = { path = "crates/tui" }
 

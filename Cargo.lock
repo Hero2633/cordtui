@@ -243,6 +243,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "cordtui-backend-daemon",
  "cordtui-backend-rest",
  "cordtui-domain",
  "cordtui-profile-store",
@@ -251,6 +252,18 @@ dependencies = [
  "toml",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "cordtui-backend-daemon"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "cordtui-domain",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+ "tracing",
 ]
 
 [[package]]
