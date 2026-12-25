@@ -1131,3 +1131,60 @@ async fn proxies_filter_unfix_and_logs_controls_and_all_views_render() {
     }
     executor.shutdown();
 }
+
+#[test]
+fn terminal_guard_enter_rejects_non_tty_without_polluting_stdout() {
+    use std::io::IsTerminal;
+    use std::process::{Command, Stdio};
+
+    const CHILD_ENV: &str = "CORDTUI_TEST_NON_TTY_GUARD_CHILD";
+    if std::env::var_os(CHILD_ENV).is_some() {
+        assert!(
+            !std::io::stdin().is_terminal() && !std::io::stdout().is_terminal(),
+            "child test process must run with non-TTY stdin and stdout"
+        );
+
+        for mouse_enabled in [true, false] {
+            let err = match cordtui_tui::TerminalGuard::enter(mouse_enabled) {
+                Ok(_) => panic!("TerminalGuard::enter({mouse_enabled}) must fail without TTY"),
+                Err(err) => err,
+            };
+            match err {
+                cordtui_tui::TuiError::Io(io_err) => {
+                    assert_eq!(io_err.kind(), std::io::ErrorKind::Unsupported);
+                    assert!(
+                        io_err.to_string().contains("TTY"),
+                        "unexpected non-TTY error message: {io_err}"
+                    );
+                }
+            }
+        }
+        return;
+    }
+
+    // 通过子进程显式断开 stdin 并重定向 stdout/stderr 为管道，
+    // 保证即便开发者在带 /dev/tty 的交互式终端执行 cargo test，也能稳定验证非 TTY 守卫逻辑。
+    let exe = std::env::current_exe().expect("locate current test binary");
+    let output = Command::new(exe)
+        .env(CHILD_ENV, "1")
+        .stdin(Stdio::null())
+        .args([
+            "--exact",
+            "terminal_guard_enter_rejects_non_tty_without_polluting_stdout",
+            "--test-threads=1",
+            "--color=never",
+        ])
+        .output()
+        .expect("spawn non-TTY guard child test");
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "non-TTY guard child test failed:\nstdout={stdout}\nstderr={stderr}"
+    );
+    assert!(
+        !stdout.contains('\x1b'),
+        "TerminalGuard::enter must not emit escape sequences in non-TTY mode: {stdout:?}"
+    );
+}

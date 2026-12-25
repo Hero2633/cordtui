@@ -3,7 +3,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -741,9 +741,10 @@ fn interactive_mode_writes_logs_to_file_without_polluting_stdout_or_stderr() {
     let log_file = tmp.path().join("state").join("cordtui.log");
     let bin = env!("CARGO_BIN_EXE_cordtui");
 
-    // 交互模式在无 TTY 管道下，真 TUI 可能会因终端初始化失败返回非零退出码并在 stderr 打印终端错误；
-    // 因此不假设退出码为 0，而是验证文件日志正确落盘且 stdout/stderr 不含 tracing 日志与 secret。
+    // 显式关闭 stdin 并由 .output() 捕获 stdout/stderr 为管道，
+    // 确保无论测试进程是否挂接控制终端 /dev/tty，子进程都处于明确的非 TTY 状态并快速退出。
     let output = Command::new(bin)
+        .stdin(Stdio::null())
         .env("XDG_CONFIG_HOME", tmp.path().join("cfg"))
         .env("XDG_STATE_HOME", tmp.path().join("state-home"))
         .args([
@@ -759,8 +760,22 @@ fn interactive_mode_writes_logs_to_file_without_polluting_stdout_or_stderr() {
         .output()
         .expect("run interactive binary");
 
+    assert!(
+        !output.status.success(),
+        "interactive TUI must exit with error when stdin/stdout are not a TTY"
+    );
+
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert!(
+        !stdout.contains('\x1b'),
+        "stdout must not receive terminal escape sequences in non-TTY mode: {stdout:?}"
+    );
+    assert!(
+        stderr.contains("TTY"),
+        "stderr should report missing TTY clearly: {stderr}"
+    );
 
     assert!(
         !stdout.contains("starting cordtui interactive session")

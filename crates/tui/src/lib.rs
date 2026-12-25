@@ -9,7 +9,7 @@ pub mod state;
 pub mod theme;
 pub mod views;
 
-use std::io::{self, Stdout};
+use std::io::{self, IsTerminal, Stdout};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Once};
@@ -103,6 +103,16 @@ fn install_panic_hook() {
     });
 }
 
+fn ensure_interactive_tty(stdin_is_tty: bool, stdout_is_tty: bool) -> Result<(), TuiError> {
+    if !stdin_is_tty || !stdout_is_tty {
+        return Err(TuiError::Io(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "interactive TUI requires an attached TTY on stdin and stdout",
+        )));
+    }
+    Ok(())
+}
+
 /// 终端 RAII 守护：进入时开启 RawMode / AlternateScreen / 可选 MouseCapture，
 /// 离开作用域或发生 panic 时自动调用同一幂等恢复路径。
 pub struct TerminalGuard {
@@ -111,6 +121,10 @@ pub struct TerminalGuard {
 
 impl TerminalGuard {
     pub fn enter(mouse_enabled: bool) -> Result<Self, TuiError> {
+        // 必须在调用 crossterm 之前校验标准输入/输出为真实终端，
+        // 避免在非 TTY 管道环境下 crossterm 回退打开 /dev/tty 导致主循环永久阻塞或向管道写入控制序列。
+        ensure_interactive_tty(io::stdin().is_terminal(), io::stdout().is_terminal())?;
+
         install_panic_hook();
 
         enable_raw_mode()?;
@@ -322,4 +336,25 @@ async fn wait_sigterm(handle: &mut SigtermHandle) {
 #[cfg(not(unix))]
 async fn wait_sigterm(_handle: &mut SigtermHandle) {
     std::future::pending::<()>().await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ensure_interactive_tty_requires_both_stdin_and_stdout() {
+        assert!(ensure_interactive_tty(true, true).is_ok());
+
+        for (stdin_tty, stdout_tty) in [(false, false), (false, true), (true, false)] {
+            let err = ensure_interactive_tty(stdin_tty, stdout_tty)
+                .expect_err("non-TTY stdin or stdout must be rejected");
+            match err {
+                TuiError::Io(io_err) => {
+                    assert_eq!(io_err.kind(), io::ErrorKind::Unsupported);
+                    assert!(io_err.to_string().contains("TTY"));
+                }
+            }
+        }
+    }
 }
