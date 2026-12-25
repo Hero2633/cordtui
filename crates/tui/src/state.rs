@@ -1688,17 +1688,23 @@ impl AppState {
                     self.overview.push_traffic(sample);
                 }
                 StreamEvent::Reconnecting { attempt, reason } => {
-                    self.stream_notice = Some(match lang {
-                        UiLanguage::ZhCn => format!("流量流重连中 (#{attempt}): {reason}"),
-                        UiLanguage::EnUs => format!("Reconnecting traffic (#{attempt}): {reason}"),
-                    });
+                    self.stream_notice = Some(stream_reconnecting_notice(
+                        lang,
+                        t(lang, "流量", "traffic"),
+                        attempt,
+                        &reason,
+                    ));
                 }
                 StreamEvent::ResyncRequired => {
                     effects.push(Effect::RefreshTab(Tab::Overview));
                 }
                 StreamEvent::Closed { error } => {
                     if let Some(msg) = error {
-                        self.stream_notice = Some(format!("Traffic stream closed: {msg}"));
+                        self.stream_notice = Some(stream_closed_notice(
+                            lang,
+                            t(lang, "流量流", "Traffic stream"),
+                            &msg,
+                        ));
                     }
                 }
             },
@@ -1709,13 +1715,21 @@ impl AppState {
                     self.overview.app_memory_bytes = theme::read_self_rss_bytes();
                 }
                 StreamEvent::Reconnecting { attempt, reason } => {
-                    self.stream_notice =
-                        Some(format!("Reconnecting memory (#{attempt}): {reason}"));
+                    self.stream_notice = Some(stream_reconnecting_notice(
+                        lang,
+                        t(lang, "内存", "memory"),
+                        attempt,
+                        &reason,
+                    ));
                 }
                 StreamEvent::ResyncRequired => {}
                 StreamEvent::Closed { error } => {
                     if let Some(msg) = error {
-                        self.stream_notice = Some(format!("Memory stream closed: {msg}"));
+                        self.stream_notice = Some(stream_closed_notice(
+                            lang,
+                            t(lang, "内存流", "Memory stream"),
+                            &msg,
+                        ));
                     }
                 }
             },
@@ -1726,15 +1740,23 @@ impl AppState {
                     self.connections.apply_snapshot(snapshot, Instant::now());
                 }
                 StreamEvent::Reconnecting { attempt, reason } => {
-                    self.stream_notice =
-                        Some(format!("Reconnecting connections (#{attempt}): {reason}"));
+                    self.stream_notice = Some(stream_reconnecting_notice(
+                        lang,
+                        t(lang, "连接", "connections"),
+                        attempt,
+                        &reason,
+                    ));
                 }
                 StreamEvent::ResyncRequired => {
                     effects.push(Effect::RefreshTab(Tab::Connections));
                 }
                 StreamEvent::Closed { error } => {
                     if let Some(msg) = error {
-                        self.stream_notice = Some(format!("Connections stream closed: {msg}"));
+                        self.stream_notice = Some(stream_closed_notice(
+                            lang,
+                            t(lang, "连接流", "Connections stream"),
+                            &msg,
+                        ));
                     }
                 }
             },
@@ -1745,12 +1767,21 @@ impl AppState {
                     self.logs.push(entry);
                 }
                 StreamEvent::Reconnecting { attempt, reason } => {
-                    self.stream_notice = Some(format!("Reconnecting logs (#{attempt}): {reason}"));
+                    self.stream_notice = Some(stream_reconnecting_notice(
+                        lang,
+                        t(lang, "日志", "logs"),
+                        attempt,
+                        &reason,
+                    ));
                 }
                 StreamEvent::ResyncRequired => {}
                 StreamEvent::Closed { error } => {
                     if let Some(msg) = error {
-                        self.stream_notice = Some(format!("Log stream closed: {msg}"));
+                        self.stream_notice = Some(stream_closed_notice(
+                            lang,
+                            t(lang, "日志流", "Log stream"),
+                            &msg,
+                        ));
                     }
                 }
             },
@@ -2811,6 +2842,20 @@ fn subsequence_score(needle: &str, haystack: &str) -> Option<i32> {
         prev_pos = Some(pos);
     }
     Some(score - haystack.len() as i32)
+}
+
+fn stream_reconnecting_notice(lang: UiLanguage, kind: &str, attempt: u32, reason: &str) -> String {
+    match lang {
+        UiLanguage::ZhCn => format!("{kind}流重连中 (#{attempt}): {reason}"),
+        UiLanguage::EnUs => format!("Reconnecting {kind} (#{attempt}): {reason}"),
+    }
+}
+
+fn stream_closed_notice(lang: UiLanguage, kind: &str, msg: &str) -> String {
+    match lang {
+        UiLanguage::ZhCn => format!("{kind}已断开：{msg}"),
+        UiLanguage::EnUs => format!("{kind} closed: {msg}"),
+    }
 }
 
 #[cfg(test)]

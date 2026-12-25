@@ -402,6 +402,28 @@ pub fn truncate_display(text: &str, max_cols: usize) -> String {
     out
 }
 
+/// 按终端显示列宽左对齐填充空格，避免中文全角字符按 `char` 计数导致表头/列偏移。
+pub fn pad_left_display(text: &str, width: usize) -> String {
+    let clipped = truncate_display(text, width);
+    let pad = width.saturating_sub(display_width(&clipped));
+    if pad == 0 {
+        clipped
+    } else {
+        format!("{clipped}{}", " ".repeat(pad))
+    }
+}
+
+/// 按终端显示列宽右对齐填充空格（适用于速率/流量/数字列）。
+pub fn pad_right_display(text: &str, width: usize) -> String {
+    let clipped = truncate_display(text, width);
+    let pad = width.saturating_sub(display_width(&clipped));
+    if pad == 0 {
+        clipped
+    } else {
+        format!("{}{clipped}", " ".repeat(pad))
+    }
+}
+
 /// 脱敏展示订阅来源：仅保留 scheme + host（隐藏路径及查询中的敏感 token）。
 pub fn redact_source_url(url: &str) -> String {
     let trimmed = url.trim();
@@ -449,6 +471,9 @@ mod tests {
         assert_eq!(display_width("🇰🇷 203.0.113.42"), 15);
         assert_eq!(truncate_display("仪表盘测试名称", 7), "仪表盘…");
         assert_eq!(truncate_display("short", 10), "short");
+        assert_eq!(display_width(&pad_left_display("目标地址", 28)), 28);
+        assert_eq!(display_width(&pad_right_display("下载", 9)), 9);
+        assert_eq!(display_width(&pad_left_display("HOST", 28)), 28);
     }
 
     #[test]

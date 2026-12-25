@@ -424,10 +424,10 @@ fn render_rules(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map
         .map(|(abs_idx, rule)| {
             let status = if rule.disabled { "○ OFF" } else { "● ON " };
             let line = format!(
-                "#{:<4} {status}  {:<15} {:<28} → {}",
+                "#{:<4} {status}  {} {} → {}",
                 rule.index,
-                theme::truncate_display(&rule.rule_type, 15),
-                theme::truncate_display(&rule.payload, 28),
+                theme::pad_left_display(&rule.rule_type, 15),
+                theme::pad_left_display(&rule.payload, 28),
                 rule.proxy
             );
             (abs_idx, rule.disabled, line)
@@ -521,10 +521,11 @@ fn render_providers(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit
             let updated = row.item.updated_at_rfc3339.as_deref().unwrap_or("-");
             let behavior = row.item.behavior.as_deref().unwrap_or("-");
             let text = format!(
-                "[{kind}] {:<20} {:<8} {:<10} #{}  {updated}",
-                theme::truncate_display(&row.item.name, 20),
-                row.item.vehicle_type,
-                behavior,
+                "[{}] {} {} {} #{}  {updated}",
+                theme::pad_left_display(kind, 6),
+                theme::pad_left_display(&row.item.name, 20),
+                theme::pad_left_display(&row.item.vehicle_type, 8),
+                theme::pad_left_display(behavior, 10),
                 row.item.count
             );
             (abs_idx, text)

@@ -38,17 +38,17 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map: 
         return;
     }
 
-    // 无竖线清爽列头
+    // 无竖线清爽列头（按终端显示宽度补齐，确保中英文表头与数据列严丝合缝）
     let header_rect = Rect::new(inner.x, inner.y, inner.width, 1);
     let header = format!(
-        "  {:<28} {:<5} {:<15} {:<16} {:>9} {:>9} {:>10} {}",
-        t(lang, "目标地址", "HOST"),
-        t(lang, "协议", "NET"),
-        t(lang, "命中规则", "RULE"),
-        t(lang, "出口链", "CHAIN"),
-        t(lang, "下载", "DOWN"),
-        t(lang, "上传", "UP"),
-        t(lang, "速率", "RATE"),
+        "  {} {} {} {} {} {} {} {}",
+        theme::pad_left_display(t(lang, "目标地址", "HOST"), 28),
+        theme::pad_left_display(t(lang, "协议", "NET"), 5),
+        theme::pad_left_display(t(lang, "命中规则", "RULE"), 15),
+        theme::pad_left_display(t(lang, "出口链", "CHAIN"), 16),
+        theme::pad_right_display(t(lang, "下载", "DOWN"), 9),
+        theme::pad_right_display(t(lang, "上传", "UP"), 9),
+        theme::pad_right_display(t(lang, "速率", "RATE"), 10),
         t(lang, "进程", "PROCESS")
     );
     frame.render_widget(
@@ -93,14 +93,14 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map: 
             let rate = state.connections.rates.get(&conn.id).copied().unwrap_or(0);
             let proc_name = conn.process.as_deref().unwrap_or("-");
             let text = format!(
-                "{:<28} {:<5} {:<15} {:<16} {:>9} {:>9} {:>10} {}",
-                theme::truncate_display(&target, 28),
-                theme::truncate_display(&conn.network.to_ascii_uppercase(), 5),
-                theme::truncate_display(&conn.rule, 15),
-                theme::truncate_display(chain, 16),
-                theme::format_bytes(conn.download_bytes),
-                theme::format_bytes(conn.upload_bytes),
-                theme::format_rate(rate),
+                "{} {} {} {} {} {} {} {}",
+                theme::pad_left_display(&target, 28),
+                theme::pad_left_display(&conn.network.to_ascii_uppercase(), 5),
+                theme::pad_left_display(&conn.rule, 15),
+                theme::pad_left_display(chain, 16),
+                theme::pad_right_display(&theme::format_bytes(conn.download_bytes), 9),
+                theme::pad_right_display(&theme::format_bytes(conn.upload_bytes), 9),
+                theme::pad_right_display(&theme::format_rate(rate), 10),
                 proc_name
             );
             (abs_idx, text)
