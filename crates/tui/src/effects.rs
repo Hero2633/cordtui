@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use cordtui_domain::{
     BackendError, CoreBackend, LogLevel, ProfileStore, StreamEvent, StreamSubscription,
-    SystemProxyController,
+    SystemProxyController, TrafficRange,
 };
 use tokio::sync::{Semaphore, mpsc};
 use tokio::task::JoinHandle;
@@ -40,6 +40,9 @@ struct StreamRegistry {
     memory: Option<ActiveStream>,
     connections: Option<ActiveStream>,
     logs: Option<(LogLevel, ActiveStream)>,
+    dns: Option<ActiveStream>,
+    proxies: Option<ActiveStream>,
+    tailnet: Option<ActiveStream>,
     group_delay_cancel: Option<CancellationToken>,
 }
 
@@ -107,6 +110,15 @@ impl EffectExecutor {
         if let Some((_, s)) = guard.logs.take() {
             s.stop_now();
         }
+        if let Some(s) = guard.dns.take() {
+            s.stop_now();
+        }
+        if let Some(s) = guard.proxies.take() {
+            s.stop_now();
+        }
+        if let Some(s) = guard.tailnet.take() {
+            s.stop_now();
+        }
         if let Some(cancel) = guard.group_delay_cancel.take() {
             cancel.cancel();
         }
@@ -123,6 +135,7 @@ impl EffectExecutor {
     pub fn dispatch(&self, effect: Effect) {
         match effect {
             Effect::LoadInitialData => {
+                let caps = self.backend.capabilities();
                 self.spawn_version_load();
                 self.spawn_general_load();
                 self.spawn_proxies_load();
@@ -133,37 +146,79 @@ impl EffectExecutor {
                 self.spawn_connections_snapshot();
                 self.spawn_dashboard_probes();
                 self.spawn_sysproxy_load();
+                if caps.supports_core_uptime {
+                    self.spawn_runtime_info_load();
+                }
+                if caps.supports_mitm || caps.supports_incremental_streams {
+                    self.spawn_capture_overview_load();
+                }
+                if caps.supports_dns_watch {
+                    self.spawn_recent_dns_load(crate::state::MAX_DNS_RECORDS);
+                }
+                if caps.supports_persistent_traffic {
+                    self.spawn_traffic_report_load(TrafficRange::Day, 0);
+                }
+                if caps.supports_tailnet {
+                    self.spawn_tailnet_status_load();
+                }
+                if caps.supports_mitm {
+                    self.spawn_mitm_status_load();
+                }
             }
-            Effect::RefreshTab(tab) => match tab {
-                Tab::Dashboard => {
-                    self.spawn_version_load();
-                    self.spawn_general_load();
-                    self.spawn_proxies_load();
-                    self.spawn_profiles_load();
-                    self.spawn_connections_snapshot();
-                    self.spawn_dashboard_probes();
-                    self.spawn_sysproxy_load();
+            Effect::RefreshTab(tab) => {
+                let caps = self.backend.capabilities();
+                match tab {
+                    Tab::Dashboard => {
+                        self.spawn_version_load();
+                        self.spawn_general_load();
+                        self.spawn_proxies_load();
+                        self.spawn_profiles_load();
+                        self.spawn_connections_snapshot();
+                        self.spawn_dashboard_probes();
+                        self.spawn_sysproxy_load();
+                        if caps.supports_core_uptime {
+                            self.spawn_runtime_info_load();
+                        }
+                        if caps.supports_mitm || caps.supports_incremental_streams {
+                            self.spawn_capture_overview_load();
+                        }
+                        if caps.supports_dns_watch {
+                            self.spawn_recent_dns_load(crate::state::MAX_DNS_RECORDS);
+                        }
+                    }
+                    Tab::Proxies => {
+                        self.spawn_proxies_load();
+                    }
+                    Tab::Profiles => {
+                        self.spawn_profiles_load();
+                    }
+                    Tab::Requests => {
+                        self.spawn_connections_snapshot();
+                        if caps.supports_dns_watch {
+                            self.spawn_recent_dns_load(crate::state::MAX_DNS_RECORDS);
+                        }
+                        if caps.supports_mitm || caps.supports_incremental_streams {
+                            self.spawn_capture_overview_load();
+                        }
+                    }
+                    Tab::Traffic => {
+                        // 进入流量统计页时拉取一次轻量连接快照补充应用/域名/节点三榜，不开常驻 /connections WS。
+                        self.spawn_connections_snapshot();
+                    }
+                    Tab::Tools => {
+                        self.spawn_general_load();
+                        self.spawn_rules_load();
+                        self.spawn_providers_load();
+                        self.spawn_sysproxy_load();
+                        if caps.supports_tailnet {
+                            self.spawn_tailnet_status_load();
+                        }
+                        if caps.supports_mitm {
+                            self.spawn_mitm_status_load();
+                        }
+                    }
                 }
-                Tab::Proxies => {
-                    self.spawn_proxies_load();
-                }
-                Tab::Profiles => {
-                    self.spawn_profiles_load();
-                }
-                Tab::Requests => {
-                    self.spawn_connections_snapshot();
-                }
-                Tab::Traffic => {
-                    // 进入流量统计页时拉取一次轻量连接快照补充应用/域名/节点三榜，不开常驻 /connections WS。
-                    self.spawn_connections_snapshot();
-                }
-                Tab::Tools => {
-                    self.spawn_general_load();
-                    self.spawn_rules_load();
-                    self.spawn_providers_load();
-                    self.spawn_sysproxy_load();
-                }
-            },
+            }
             Effect::SyncStreams {
                 tab,
                 tools_subpage,
@@ -470,6 +525,55 @@ impl EffectExecutor {
                     let _ = tx.send(BackendEvent::GeoUpdated(result)).await;
                 });
             }
+            Effect::LoadRuntimeInfo => {
+                self.spawn_runtime_info_load();
+            }
+            Effect::LoadCaptureOverview => {
+                self.spawn_capture_overview_load();
+            }
+            Effect::LoadRecentDns { limit } => {
+                self.spawn_recent_dns_load(limit);
+            }
+            Effect::LoadTrafficReport {
+                range,
+                period_offset,
+            } => {
+                self.spawn_traffic_report_load(range, period_offset);
+            }
+            Effect::LoadTailnetStatus => {
+                self.spawn_tailnet_status_load();
+            }
+            Effect::SetTailnetExitNode(node) => {
+                let backend = Arc::clone(&self.backend);
+                let tx = self.event_tx.clone();
+                tokio::spawn(async move {
+                    let result = backend.set_tailnet_exit_node(node.as_deref()).await;
+                    let _ = tx
+                        .send(BackendEvent::TailnetExitNodeUpdated { node, result })
+                        .await;
+                });
+            }
+            Effect::LoadMitmStatus => {
+                self.spawn_mitm_status_load();
+            }
+            Effect::SetMitmCapture(enabled) => {
+                let backend = Arc::clone(&self.backend);
+                let tx = self.event_tx.clone();
+                tokio::spawn(async move {
+                    let result = backend.set_mitm_capture(enabled).await;
+                    let _ = tx
+                        .send(BackendEvent::MitmCaptureUpdated { enabled, result })
+                        .await;
+                });
+            }
+            Effect::GenerateMitmCa => {
+                let backend = Arc::clone(&self.backend);
+                let tx = self.event_tx.clone();
+                tokio::spawn(async move {
+                    let result = backend.mitm_generate_ca().await;
+                    let _ = tx.send(BackendEvent::MitmCaGenerated(result)).await;
+                });
+            }
         }
     }
 
@@ -553,10 +657,14 @@ impl EffectExecutor {
         });
     }
 
-    /// 严格按需管理 `/connections` 与 `/logs` 订阅：
-    /// - `/connections` 仅在 `Tab::Requests` 保持活跃；
-    /// - `/logs` 仅在 `Tab::Tools && tools_subpage == ToolsSubpage::Logs` 保持活跃。
+    /// 严格按需管理全部可选流订阅（全部基于 `BackendCapabilities` 门控，切离页面立即取消）：
+    /// - `connections`：仅在 `Tab::Requests` 保持活跃；
+    /// - `dns`：仅在 `Tab::Requests` 且 `supports_dns_watch` 时保持活跃；
+    /// - `proxies`：仅在 `Tab::Proxies` 或 `Tab::Dashboard` 且 `supports_incremental_streams` 时保持活跃；
+    /// - `logs`：仅在 `Tab::Tools && tools_subpage == ToolsSubpage::Logs` 保持活跃；
+    /// - `tailnet`：仅在 `Tab::Tools && tools_subpage == ToolsSubpage::Tailscale` 且 `supports_tailnet` 时保持活跃。
     fn sync_on_demand_streams(&self, tab: Tab, tools_subpage: ToolsSubpage, log_level: LogLevel) {
+        let caps = self.backend.capabilities();
         let mut guard = self.streams.lock().unwrap_or_else(|e| e.into_inner());
 
         if tab == Tab::Requests {
@@ -566,6 +674,29 @@ impl EffectExecutor {
             }
         } else if let Some(stream) = guard.connections.take() {
             debug!("cancelling on-demand connections stream");
+            stream.stop_now();
+        }
+
+        let dns_active = tab == Tab::Requests && caps.supports_dns_watch;
+        if dns_active {
+            if guard.dns.is_none() {
+                debug!("activating on-demand dns stream");
+                guard.dns = Some(self.spawn_dns_stream());
+            }
+        } else if let Some(stream) = guard.dns.take() {
+            debug!("cancelling on-demand dns stream");
+            stream.stop_now();
+        }
+
+        let proxies_active =
+            matches!(tab, Tab::Proxies | Tab::Dashboard) && caps.supports_incremental_streams;
+        if proxies_active {
+            if guard.proxies.is_none() {
+                debug!("activating on-demand proxies stream");
+                guard.proxies = Some(self.spawn_proxies_stream());
+            }
+        } else if let Some(stream) = guard.proxies.take() {
+            debug!("cancelling on-demand proxies stream");
             stream.stop_now();
         }
 
@@ -583,6 +714,18 @@ impl EffectExecutor {
         } else if let Some((_, old)) = guard.logs.take() {
             debug!("cancelling on-demand logs stream");
             drop(old.stop_now());
+        }
+
+        let tailnet_active =
+            tab == Tab::Tools && tools_subpage == ToolsSubpage::Tailscale && caps.supports_tailnet;
+        if tailnet_active {
+            if guard.tailnet.is_none() {
+                debug!("activating on-demand tailnet stream");
+                guard.tailnet = Some(self.spawn_tailnet_stream());
+            }
+        } else if let Some(stream) = guard.tailnet.take() {
+            debug!("cancelling on-demand tailnet stream");
+            stream.stop_now();
         }
     }
 
@@ -789,6 +932,79 @@ impl EffectExecutor {
         });
     }
 
+    fn spawn_runtime_info_load(&self) {
+        let backend = Arc::clone(&self.backend);
+        let tx = self.event_tx.clone();
+        tokio::spawn(async move {
+            let _ = tx
+                .send(BackendEvent::RuntimeInfoLoaded(
+                    backend.runtime_info().await,
+                ))
+                .await;
+        });
+    }
+
+    fn spawn_capture_overview_load(&self) {
+        let backend = Arc::clone(&self.backend);
+        let tx = self.event_tx.clone();
+        tokio::spawn(async move {
+            let _ = tx
+                .send(BackendEvent::CaptureOverviewLoaded(
+                    backend.capture_overview().await,
+                ))
+                .await;
+        });
+    }
+
+    fn spawn_recent_dns_load(&self, limit: usize) {
+        let backend = Arc::clone(&self.backend);
+        let tx = self.event_tx.clone();
+        tokio::spawn(async move {
+            let _ = tx
+                .send(BackendEvent::RecentDnsLoaded(
+                    backend.recent_dns_queries(limit).await,
+                ))
+                .await;
+        });
+    }
+
+    fn spawn_traffic_report_load(&self, range: TrafficRange, period_offset: i32) {
+        let backend = Arc::clone(&self.backend);
+        let tx = self.event_tx.clone();
+        tokio::spawn(async move {
+            let result = backend.traffic_report(range, period_offset).await;
+            let _ = tx
+                .send(BackendEvent::TrafficReportLoaded {
+                    range,
+                    period_offset,
+                    result,
+                })
+                .await;
+        });
+    }
+
+    fn spawn_tailnet_status_load(&self) {
+        let backend = Arc::clone(&self.backend);
+        let tx = self.event_tx.clone();
+        tokio::spawn(async move {
+            let _ = tx
+                .send(BackendEvent::TailnetStatusLoaded(
+                    backend.tailnet_status().await,
+                ))
+                .await;
+        });
+    }
+
+    fn spawn_mitm_status_load(&self) {
+        let backend = Arc::clone(&self.backend);
+        let tx = self.event_tx.clone();
+        tokio::spawn(async move {
+            let _ = tx
+                .send(BackendEvent::MitmStatusLoaded(backend.mitm_status().await))
+                .await;
+        });
+    }
+
     fn spawn_traffic_stream(&self) -> ActiveStream {
         let backend = Arc::clone(&self.backend);
         let tx = self.event_tx.clone();
@@ -888,6 +1104,78 @@ impl EffectExecutor {
                 }
             };
             forward_stream(sub, stop_clone, tx, BackendEvent::LogStream).await;
+        });
+        ActiveStream { stop, handle }
+    }
+
+    fn spawn_dns_stream(&self) -> ActiveStream {
+        let backend = Arc::clone(&self.backend);
+        let tx = self.event_tx.clone();
+        let stop = self.root_cancel.child_token();
+        let stop_clone = stop.clone();
+        let handle = tokio::spawn(async move {
+            let sub = tokio::select! {
+                biased;
+                _ = stop_clone.cancelled() => return,
+                res = backend.subscribe_dns() => match res {
+                    Ok(sub) => sub,
+                    Err(err) => {
+                        let _ = tx.send(BackendEvent::DnsStream(StreamEvent::Closed {
+                            error: Some(err.to_string()),
+                        })).await;
+                        return;
+                    }
+                }
+            };
+            forward_stream(sub, stop_clone, tx, BackendEvent::DnsStream).await;
+        });
+        ActiveStream { stop, handle }
+    }
+
+    fn spawn_proxies_stream(&self) -> ActiveStream {
+        let backend = Arc::clone(&self.backend);
+        let tx = self.event_tx.clone();
+        let stop = self.root_cancel.child_token();
+        let stop_clone = stop.clone();
+        let handle = tokio::spawn(async move {
+            let sub = tokio::select! {
+                biased;
+                _ = stop_clone.cancelled() => return,
+                res = backend.subscribe_proxies() => match res {
+                    Ok(sub) => sub,
+                    Err(err) => {
+                        let _ = tx.send(BackendEvent::ProxiesStream(StreamEvent::Closed {
+                            error: Some(err.to_string()),
+                        })).await;
+                        return;
+                    }
+                }
+            };
+            forward_stream(sub, stop_clone, tx, BackendEvent::ProxiesStream).await;
+        });
+        ActiveStream { stop, handle }
+    }
+
+    fn spawn_tailnet_stream(&self) -> ActiveStream {
+        let backend = Arc::clone(&self.backend);
+        let tx = self.event_tx.clone();
+        let stop = self.root_cancel.child_token();
+        let stop_clone = stop.clone();
+        let handle = tokio::spawn(async move {
+            let sub = tokio::select! {
+                biased;
+                _ = stop_clone.cancelled() => return,
+                res = backend.subscribe_tailnet() => match res {
+                    Ok(sub) => sub,
+                    Err(err) => {
+                        let _ = tx.send(BackendEvent::TailnetStream(StreamEvent::Closed {
+                            error: Some(err.to_string()),
+                        })).await;
+                        return;
+                    }
+                }
+            };
+            forward_stream(sub, stop_clone, tx, BackendEvent::TailnetStream).await;
         });
         ActiveStream { stop, handle }
     }

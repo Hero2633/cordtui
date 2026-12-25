@@ -1975,3 +1975,282 @@ async fn dashboard_and_tools_system_proxy_flow_and_unmounted_guard() {
 
     executor.shutdown();
 }
+
+#[tokio::test]
+async fn route2_daemon_capabilities_unlock_all_six_views_and_on_demand_streams() {
+    let backend = Arc::new(MockBackend::with_daemon_sample_data());
+    // 注入一条引擎告警，验证 Dashboard 精确内核时长与 faults 展示。
+    let mut rt = backend
+        .runtime_info()
+        .await
+        .expect("daemon runtime_info must be available");
+    rt.faults = vec!["tun init degraded".into()];
+    backend.set_runtime_info(Some(rt));
+
+    let config = TuiConfig {
+        language: UiLanguage::ZhCn,
+        ..TuiConfig::default()
+    };
+    let mut state = AppState::new(&config, true, backend.capabilities());
+    assert!(state.capabilities.supports_core_uptime);
+    assert!(state.capabilities.supports_dns_watch);
+    assert!(state.capabilities.supports_persistent_traffic);
+    assert!(state.capabilities.supports_tailnet);
+    assert!(state.capabilities.supports_mitm);
+
+    let (tx, mut rx) = mpsc::channel(256);
+    let executor = EffectExecutor::new(backend.clone(), None, config.clone(), tx);
+    executor.start_core_streams();
+    executor.dispatch(Effect::SyncStreams {
+        tab: state.active_tab,
+        tools_subpage: state.tools.subpage,
+        log_level: state.logs.min_level,
+    });
+    executor.dispatch(Effect::LoadInitialData);
+    drain_events(&mut state, &executor, &mut rx, 120).await;
+
+    let mut terminal = Terminal::new(TestBackend::new(140, 42)).expect("test terminal");
+    let mut hit_map = HitMap::new();
+    let mut dbl = DoubleClickTracker::new();
+    let t0 = Instant::now();
+
+    // 1) Dashboard：精确内核运行时长 + faults 提示 + 3 胶囊真实计数 + proxies 按需流已激活
+    assert_eq!(backend.active_proxies_subscriptions(), 1);
+    assert_eq!(backend.active_dns_subscriptions(), 0);
+    assert_eq!(backend.active_tailnet_subscriptions(), 0);
+
+    let dash_zh = render_test_frame(&mut terminal, &mut state, &mut hit_map);
+    assert!(
+        dash_zh.contains("内核"),
+        "Dashboard should show core uptime label:\n{dash_zh}"
+    );
+    assert!(
+        dash_zh.contains("1 异常"),
+        "Dashboard should surface engine fault badge:\n{dash_zh}"
+    );
+    assert!(
+        dash_zh.contains("20 最近请求"),
+        "Dashboard recent pill should reflect capture overview:\n{dash_zh}"
+    );
+    assert_buffer_has_zero_forbidden_chars(&terminal, "Route2/DashboardZh");
+
+    // 英文 Dashboard 断言
+    state.reduce(Action::SetLanguage(UiLanguage::EnUs));
+    let dash_en = render_test_frame(&mut terminal, &mut state, &mut hit_map);
+    assert!(
+        dash_en.contains("Core"),
+        "English dashboard should show Core uptime:\n{dash_en}"
+    );
+    assert_buffer_has_zero_forbidden_chars(&terminal, "Route2/DashboardEn");
+    state.reduce(Action::SetLanguage(UiLanguage::ZhCn));
+
+    // 2) Proxies：实时 proxy.watch 推流更新策略组
+    let effects = state.reduce(Action::SwitchTab(Tab::Proxies));
+    executor.dispatch_all(effects);
+    drain_events(&mut state, &executor, &mut rx, 80).await;
+    assert_eq!(backend.active_proxies_subscriptions(), 1);
+
+    let mut updated_catalog = backend.snapshot().proxies;
+    updated_catalog.groups[0].now = Some("JP-01".into());
+    backend.push_proxies(updated_catalog).await;
+    drain_events(&mut state, &executor, &mut rx, 80).await;
+    assert_eq!(
+        state.proxies.catalog.groups[0].now.as_deref(),
+        Some("JP-01")
+    );
+
+    // 3) Requests：按需激活 dns.watch + connections，展示真实抓包计数与实时 DNS 流；切离即取消
+    let effects = state.reduce(Action::SwitchTab(Tab::Requests));
+    executor.dispatch_all(effects);
+    drain_events(&mut state, &executor, &mut rx, 120).await;
+    assert_eq!(backend.active_proxies_subscriptions(), 0);
+    assert_eq!(backend.active_connections_subscriptions(), 1);
+    assert_eq!(backend.active_dns_subscriptions(), 1);
+
+    backend
+        .push_dns(cordtui_domain::DnsQueryRecord {
+            id: 202,
+            domain: "stream.example.com".into(),
+            record_type: "AAAA".into(),
+            answers: vec!["2001:db8::9".into()],
+            delay_ms: 9,
+            cached: false,
+            route_tag: "PROXY".into(),
+            timestamp_rfc3339: "2025-01-01T00:00:05Z".into(),
+        })
+        .await;
+    drain_events(&mut state, &executor, &mut rx, 80).await;
+
+    state.reduce(Action::SetRequestsLeftTab(RequestsLeftTab::Dns));
+    let req_zh = render_test_frame(&mut terminal, &mut state, &mut hit_map);
+    assert!(
+        req_zh.contains("实时流"),
+        "Requests DNS tab should show Live Stream badge:\n{req_zh}"
+    );
+    assert!(
+        req_zh.contains("stream.example.com"),
+        "Requests DNS tab should render live record:\n{req_zh}"
+    );
+    assert!(
+        req_zh.contains("失败 1"),
+        "Capture overview should show real failed count:\n{req_zh}"
+    );
+    assert!(
+        !req_zh.contains("路线 2 MITM"),
+        "Capture overview should no longer show Route 2 placeholder:\n{req_zh}"
+    );
+    assert_buffer_has_zero_forbidden_chars(&terminal, "Route2/RequestsDnsZh");
+
+    // 4) Traffic：切离 Requests 立刻取消 dns/connections 流；显示 24h 持久化徽章并按周期请求持久化报表
+    let effects = state.reduce(Action::SwitchTab(Tab::Traffic));
+    executor.dispatch_all(effects);
+    drain_events(&mut state, &executor, &mut rx, 120).await;
+    assert_eq!(backend.active_dns_subscriptions(), 0);
+    assert_eq!(backend.active_connections_subscriptions(), 0);
+
+    let traffic_zh = render_test_frame(&mut terminal, &mut state, &mut hit_map);
+    assert!(
+        traffic_zh.contains("24h 持久化"),
+        "Traffic header should show Persistent badge:\n{traffic_zh}"
+    );
+    assert!(
+        traffic_zh.contains("3.00 KB") || traffic_zh.contains("3.0 KB"),
+        "Traffic should display persisted total:\n{traffic_zh}"
+    );
+    assert_buffer_has_zero_forbidden_chars(&terminal, "Route2/TrafficZh");
+
+    let effects = state.reduce(Action::SetTrafficRange(cordtui_domain::TrafficRange::Week));
+    executor.dispatch_all(effects);
+    let effects = state.reduce(Action::TrafficPeriodPrev);
+    executor.dispatch_all(effects);
+    drain_events(&mut state, &executor, &mut rx, 80).await;
+    let calls = backend.recorded_calls();
+    assert!(calls.contains(&MockCall::TrafficReport(
+        cordtui_domain::TrafficRange::Week,
+        0
+    )));
+    assert!(calls.contains(&MockCall::TrafficReport(
+        cordtui_domain::TrafficRange::Week,
+        -1
+    )));
+
+    // 5) Tools -> Core -> Tailscale：按需订阅 mesh.watch，鼠标单击切换/清除 Exit Node，返回菜单立即取消订阅
+    let effects = state.reduce(Action::SwitchTab(Tab::Tools));
+    executor.dispatch_all(effects);
+    let effects = state.reduce(Action::OpenToolsSubpage(ToolsSubpage::Tailscale));
+    executor.dispatch_all(effects);
+    drain_events(&mut state, &executor, &mut rx, 120).await;
+    assert_eq!(backend.active_tailnet_subscriptions(), 1);
+
+    let ts_zh = render_test_frame(&mut terminal, &mut state, &mut hit_map);
+    assert!(
+        ts_zh.contains("cordtui-node"),
+        "Tailscale view should show own node:\n{ts_zh}"
+    );
+    assert!(
+        ts_zh.contains("exit-sg"),
+        "Tailscale view should list peers:\n{ts_zh}"
+    );
+    assert_buffer_has_zero_forbidden_chars(&terminal, "Route2/TailscaleZh");
+
+    // 鼠标单击 Peer 行切换为 Exit Node
+    let (peer_x, peer_y) = hit_map
+        .center_of(&MouseTarget::ToolsTailnetPeerRow(0))
+        .expect("ToolsTailnetPeerRow(0) must be registered");
+    let effects = state.reduce(map_mouse_event(
+        &hit_map,
+        &mut dbl,
+        mouse_click(peer_x, peer_y),
+        t0,
+    ));
+    executor.dispatch_all(effects);
+    drain_events(&mut state, &executor, &mut rx, 120).await;
+    assert_eq!(
+        state
+            .tailnet_status
+            .as_ref()
+            .and_then(|s| s.exit_node.as_deref()),
+        Some("peer-1")
+    );
+
+    // 重新渲染后点击 [ 清除出口 ] 清除 Exit Node
+    let ts_active = render_test_frame(&mut terminal, &mut state, &mut hit_map);
+    assert!(
+        ts_active.contains("[EXIT]"),
+        "Selected peer should show [EXIT] badge:\n{ts_active}"
+    );
+    let (clear_x, clear_y) = hit_map
+        .center_of(&MouseTarget::ToolsTailnetClearExitButton)
+        .expect("ToolsTailnetClearExitButton must be registered when exit_node is set");
+    let effects = state.reduce(map_mouse_event(
+        &hit_map,
+        &mut dbl,
+        mouse_click(clear_x, clear_y),
+        t0 + Duration::from_millis(400),
+    ));
+    executor.dispatch_all(effects);
+    drain_events(&mut state, &executor, &mut rx, 120).await;
+    assert_eq!(
+        state
+            .tailnet_status
+            .as_ref()
+            .and_then(|s| s.exit_node.as_deref()),
+        None
+    );
+
+    // 6) 切换至 Tools -> MITM：验证 Tailnet 流立即取消（0），MITM 视图渲染并支持开关抓包与生成 CA
+    let effects = state.reduce(Action::OpenToolsSubpage(ToolsSubpage::Mitm));
+    executor.dispatch_all(effects);
+    drain_events(&mut state, &executor, &mut rx, 120).await;
+    assert_eq!(backend.active_tailnet_subscriptions(), 0);
+
+    let mitm_zh = render_test_frame(&mut terminal, &mut state, &mut hit_map);
+    assert!(
+        mitm_zh.contains("MITM 抓包"),
+        "MITM view should show header:\n{mitm_zh}"
+    );
+    assert!(
+        mitm_zh.contains("example.com/health"),
+        "MITM view should show recent exchanges:\n{mitm_zh}"
+    );
+    assert_buffer_has_zero_forbidden_chars(&terminal, "Route2/MitmZh");
+
+    let (cap_x, cap_y) = hit_map
+        .center_of(&MouseTarget::ToolsMitmToggleCaptureButton)
+        .expect("ToolsMitmToggleCaptureButton must be registered");
+    let effects = state.reduce(map_mouse_event(
+        &hit_map,
+        &mut dbl,
+        mouse_click(cap_x, cap_y),
+        t0 + Duration::from_millis(800),
+    ));
+    executor.dispatch_all(effects);
+    drain_events(&mut state, &executor, &mut rx, 120).await;
+    assert!(
+        state
+            .mitm_status
+            .as_ref()
+            .is_some_and(|m| m.capture_enabled)
+    );
+
+    let (ca_x, ca_y) = hit_map
+        .center_of(&MouseTarget::ToolsMitmGenerateCaButton)
+        .expect("ToolsMitmGenerateCaButton must be registered");
+    let effects = state.reduce(map_mouse_event(
+        &hit_map,
+        &mut dbl,
+        mouse_click(ca_x, ca_y),
+        t0 + Duration::from_millis(1200),
+    ));
+    executor.dispatch_all(effects);
+    drain_events(&mut state, &executor, &mut rx, 120).await;
+    assert!(backend.recorded_calls().contains(&MockCall::MitmGenerateCa));
+
+    // 英文模式下再次校验 MITM 与 Tailscale 无违禁字符
+    state.reduce(Action::SetLanguage(UiLanguage::EnUs));
+    let mitm_en = render_test_frame(&mut terminal, &mut state, &mut hit_map);
+    assert!(mitm_en.contains("MITM Capture"));
+    assert_buffer_has_zero_forbidden_chars(&terminal, "Route2/MitmEn");
+
+    executor.shutdown();
+}

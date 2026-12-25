@@ -13,7 +13,7 @@ use ratatui::widgets::{Block, Paragraph};
 use crate::action::TrafficRankDimension;
 use crate::hit_map::{HitMap, MouseTarget};
 use crate::i18n::t;
-use crate::state::{AppState, now_unix_secs};
+use crate::state::AppState;
 use crate::theme::{self, icons};
 
 pub fn render(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map: &mut HitMap) {
@@ -21,11 +21,7 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map: 
         return;
     }
 
-    let report = state.traffic_ledger.report(
-        state.traffic_view.range,
-        state.traffic_view.period_offset,
-        now_unix_secs(),
-    );
+    let report = state.active_traffic_report();
 
     let rows = Layout::default()
         .direction(Direction::Vertical)

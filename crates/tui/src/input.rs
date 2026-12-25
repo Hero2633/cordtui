@@ -274,6 +274,16 @@ fn map_page_specific_key(state: &AppState, key: KeyEvent) -> Action {
                 KeyCode::Char('g') => Action::UpdateGeo,
                 _ => Action::Noop,
             },
+            ToolsSubpage::Tailscale => match key.code {
+                KeyCode::Char(' ') => Action::ToggleCurrentToolItem,
+                KeyCode::Char('c') => Action::ClearTailnetExitNode,
+                _ => Action::Noop,
+            },
+            ToolsSubpage::Mitm => match key.code {
+                KeyCode::Char(' ') => Action::ToggleMitmCapture,
+                KeyCode::Char('g') => Action::GenerateMitmCa,
+                _ => Action::Noop,
+            },
             _ => Action::Noop,
         },
     }
@@ -426,6 +436,16 @@ pub fn map_mouse_event(
                 MouseTarget::LogsPauseButton => Action::ToggleLogsPause,
                 MouseTarget::LogsSearchButton => Action::EnterSearch,
                 MouseTarget::LogsClearButton => Action::ClearLogs,
+
+                // Tools -> Tailscale & MITM（路线 2）
+                MouseTarget::ToolsTailnetPeerRow(index) => Action::SelectTailnetPeer {
+                    index: *index,
+                    toggle_exit_node: true,
+                },
+                MouseTarget::ToolsTailnetClearExitButton => Action::ClearTailnetExitNode,
+                MouseTarget::ToolsMitmToggleCaptureButton => Action::ToggleMitmCapture,
+                MouseTarget::ToolsMitmGenerateCaButton => Action::GenerateMitmCa,
+                MouseTarget::ToolsMitmExchangeRow(index) => Action::SelectMitmExchange(*index),
                 MouseTarget::ScrollArea(_) => Action::Noop,
             }
         }

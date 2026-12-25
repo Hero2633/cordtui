@@ -5,11 +5,12 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use cordtui_domain::{
-    BackendCapabilities, ConfigReloadSource, ConnectionItem, ConnectionSnapshot,
-    ConnectionSortField, CoreVersion, DnsQueryRecord, ExitIpInfo, GeneralConfig, GeneralPatch,
-    LogEntry, LogLevel, MemorySample, ProfileEntry, ProviderCatalog, ProviderItem, ProxyCatalog,
-    ProxyMemberView, ProxySortOrder, RuleItem, ServiceProbeResult, StreamEvent, SystemProxyStatus,
-    TrafficLedger, TrafficRange, TrafficSample, TunPatch, TunnelMode, UiLanguage,
+    BackendCapabilities, CaptureOverview, ConfigReloadSource, ConnectionItem, ConnectionSnapshot,
+    ConnectionSortField, CoreRuntimeInfo, CoreVersion, DnsQueryRecord, ExitIpInfo, GeneralConfig,
+    GeneralPatch, LogEntry, LogLevel, MemorySample, MitmStatus, ProfileEntry, ProviderCatalog,
+    ProviderItem, ProxyCatalog, ProxyMemberView, ProxySortOrder, RuleItem, ServiceProbeResult,
+    StreamEvent, SystemProxyStatus, TailnetStatus, TrafficLedger, TrafficRange, TrafficSample,
+    TrafficStatsReport, TunPatch, TunnelMode, UiLanguage,
 };
 
 use crate::TuiConfig;
@@ -413,6 +414,10 @@ pub struct ToolsState {
     pub providers: ProviderCatalog,
     pub provider_selected: usize,
     pub provider_scroll: usize,
+    pub tailnet_selected: usize,
+    pub tailnet_scroll: usize,
+    pub mitm_selected: usize,
+    pub mitm_scroll: usize,
     pub info_scroll: usize,
 }
 
@@ -479,6 +484,11 @@ pub struct AppState {
     pub next_dns_record_id: u64,
     pub traffic_ledger: TrafficLedger,
     pub traffic_view: TrafficViewState,
+    pub runtime_info: Option<CoreRuntimeInfo>,
+    pub capture_overview: Option<CaptureOverview>,
+    pub persisted_traffic_report: Option<TrafficStatsReport>,
+    pub tailnet_status: Option<TailnetStatus>,
+    pub mitm_status: Option<MitmStatus>,
     pub logs: LogsState,
     pub tools: ToolsState,
 }
@@ -523,6 +533,11 @@ impl AppState {
             next_dns_record_id: 1,
             traffic_ledger: TrafficLedger::new(),
             traffic_view: TrafficViewState::default(),
+            runtime_info: None,
+            capture_overview: None,
+            persisted_traffic_report: None,
+            tailnet_status: None,
+            mitm_status: None,
             logs: LogsState::new(config.log_buffer_capacity),
             tools: ToolsState::default(),
         }
@@ -532,6 +547,56 @@ impl AppState {
         self.connected_since
             .map(|since| since.elapsed().as_secs())
             .unwrap_or(0)
+    }
+
+    /// 路线 2 精确内核运行时长（秒）：仅当能力位开启且守护进程上报 `started_at_unix` 时返回。
+    pub fn core_uptime_secs(&self) -> Option<u64> {
+        if !self.capabilities.supports_core_uptime {
+            return None;
+        }
+        let started = self.runtime_info.as_ref()?.started_at_unix?;
+        Some(now_unix_secs().saturating_sub(started))
+    }
+
+    /// 返回当前流量统计报表：路线 2 持久化报表就绪且范围匹配时优先使用，否则平滑降级到本地 `TrafficLedger`。
+    pub fn active_traffic_report(&self) -> TrafficStatsReport {
+        if self.capabilities.supports_persistent_traffic {
+            if let Some(report) = &self.persisted_traffic_report {
+                if report.range == self.traffic_view.range {
+                    return report.clone();
+                }
+            }
+        }
+        self.traffic_ledger.report(
+            self.traffic_view.range,
+            self.traffic_view.period_offset,
+            now_unix_secs(),
+        )
+    }
+
+    fn push_dns_record(&mut self, record: DnsQueryRecord) {
+        if record.id != 0 {
+            if let Some(pos) = self.dns_records.iter().position(|r| r.id == record.id) {
+                self.dns_records.remove(pos);
+            }
+        }
+        self.dns_records.push_front(record);
+        while self.dns_records.len() > MAX_DNS_RECORDS {
+            self.dns_records.pop_back();
+        }
+    }
+
+    fn clamp_route2_selections(&mut self) {
+        let peer_len = self
+            .tailnet_status
+            .as_ref()
+            .map_or(0, |status| status.peers.len());
+        clamp_index(&mut self.tools.tailnet_selected, peer_len);
+        let exchange_len = self
+            .mitm_status
+            .as_ref()
+            .map_or(0, |status| status.recent_exchanges.len());
+        clamp_index(&mut self.tools.mitm_selected, exchange_len);
     }
 
     pub fn filtered_dns_records(&self) -> Vec<&DnsQueryRecord> {
@@ -763,6 +828,13 @@ impl AppState {
                         self.overview.service_probing = !self.overview.service_probes.is_empty();
                     }
                 }
+                if self.active_tab == Tab::Traffic && self.capabilities.supports_persistent_traffic
+                {
+                    effects.push(Effect::LoadTrafficReport {
+                        range: self.traffic_view.range,
+                        period_offset: self.traffic_view.period_offset,
+                    });
+                }
                 effects.push(Effect::RefreshTab(self.active_tab));
             }
             Action::RefreshProbes => {
@@ -919,8 +991,8 @@ impl AppState {
             Action::PageDown => self.move_cursor(10),
             Action::JumpTop => self.jump_cursor(true),
             Action::JumpBottom => self.jump_cursor(false),
-            Action::FocusLeft => self.handle_focus_horizontal(true),
-            Action::FocusRight => self.handle_focus_horizontal(false),
+            Action::FocusLeft => self.handle_focus_horizontal(true, &mut effects),
+            Action::FocusRight => self.handle_focus_horizontal(false, &mut effects),
             Action::Confirm => {
                 if self.modal.is_some() {
                     self.confirm_modal(&mut effects);
@@ -1171,17 +1243,21 @@ impl AppState {
             Action::SetTrafficRange(range) => {
                 self.traffic_view.range = range;
                 self.traffic_view.period_offset = 0;
+                self.request_traffic_report_if_supported(&mut effects);
             }
             Action::CycleTrafficRange => {
                 self.traffic_view.range = self.traffic_view.range.next();
                 self.traffic_view.period_offset = 0;
+                self.request_traffic_report_if_supported(&mut effects);
             }
             Action::TrafficPeriodPrev => {
                 self.traffic_view.period_offset = self.traffic_view.period_offset.saturating_sub(1);
+                self.request_traffic_report_if_supported(&mut effects);
             }
             Action::TrafficPeriodNext => {
                 if self.traffic_view.period_offset < 0 {
                     self.traffic_view.period_offset += 1;
+                    self.request_traffic_report_if_supported(&mut effects);
                 }
             }
             Action::OpenTrafficRankDetail(dimension) => {
@@ -1262,6 +1338,8 @@ impl AppState {
                     ResourcesTab::Rules => self.toggle_selected_rule(&mut effects),
                     ResourcesTab::Providers => self.update_selected_provider(&mut effects),
                 },
+                ToolsSubpage::Tailscale => self.toggle_selected_tailnet_exit_node(&mut effects),
+                ToolsSubpage::Mitm => self.toggle_mitm_capture(&mut effects),
                 _ => {}
             },
             Action::UpdateSelectedProvider => {
@@ -1330,11 +1408,156 @@ impl AppState {
                     "Log buffer cleared",
                 )));
             }
+            Action::SelectTailnetPeer {
+                index,
+                toggle_exit_node,
+            } => {
+                let len = self
+                    .tailnet_status
+                    .as_ref()
+                    .map_or(0, |status| status.peers.len());
+                if index < len {
+                    self.tools.tailnet_selected = index;
+                    if toggle_exit_node {
+                        self.toggle_selected_tailnet_exit_node(&mut effects);
+                    }
+                }
+            }
+            Action::ClearTailnetExitNode => {
+                self.clear_tailnet_exit_node(&mut effects);
+            }
+            Action::ToggleMitmCapture => {
+                self.toggle_mitm_capture(&mut effects);
+            }
+            Action::SetMitmCapture(enabled) => {
+                self.set_mitm_capture(enabled, &mut effects);
+            }
+            Action::GenerateMitmCa => {
+                self.generate_mitm_ca(&mut effects);
+            }
+            Action::SelectMitmExchange(index) => {
+                let len = self
+                    .mitm_status
+                    .as_ref()
+                    .map_or(0, |status| status.recent_exchanges.len());
+                if index < len {
+                    self.tools.mitm_selected = index;
+                }
+            }
             Action::Scroll { region, delta } => {
                 self.apply_scroll(region, delta);
             }
         }
         effects
+    }
+
+    fn request_traffic_report_if_supported(&self, effects: &mut Vec<Effect>) {
+        if self.capabilities.supports_persistent_traffic {
+            effects.push(Effect::LoadTrafficReport {
+                range: self.traffic_view.range,
+                period_offset: self.traffic_view.period_offset,
+            });
+        }
+    }
+
+    fn toggle_selected_tailnet_exit_node(&mut self, effects: &mut Vec<Effect>) {
+        let lang = self.language;
+        if !self.capabilities.supports_tailnet {
+            self.status = Some(StatusMessage::warning(t(
+                lang,
+                "当前后端不支持 Tailscale 组网控制",
+                "Active backend does not support Tailnet control",
+            )));
+            return;
+        }
+        let Some(status) = &self.tailnet_status else {
+            return;
+        };
+        let Some(peer) = status.peers.get(self.tools.tailnet_selected) else {
+            return;
+        };
+        if !peer.exit_node && !peer.exit_node_option {
+            let name = peer.name.clone();
+            self.status = Some(StatusMessage::warning(match lang {
+                UiLanguage::ZhCn => format!("节点 {name} 未开放 Exit Node 选项"),
+                UiLanguage::EnUs => format!("Peer {name} is not advertised as an exit node"),
+            }));
+            return;
+        }
+        let target = if peer.exit_node {
+            None
+        } else {
+            let id = if peer.id.is_empty() {
+                peer.name.clone()
+            } else {
+                peer.id.clone()
+            };
+            Some(id)
+        };
+        self.status = Some(StatusMessage::info(match (&target, lang) {
+            (Some(node), UiLanguage::ZhCn) => format!("正在切换 Tailscale Exit Node -> {node}..."),
+            (Some(node), UiLanguage::EnUs) => format!("Setting Tailscale exit node -> {node}..."),
+            (None, UiLanguage::ZhCn) => "正在清除 Tailscale Exit Node...".into(),
+            (None, UiLanguage::EnUs) => "Clearing Tailscale exit node...".into(),
+        }));
+        effects.push(Effect::SetTailnetExitNode(target));
+    }
+
+    fn clear_tailnet_exit_node(&mut self, effects: &mut Vec<Effect>) {
+        let lang = self.language;
+        if !self.capabilities.supports_tailnet {
+            return;
+        }
+        self.status = Some(StatusMessage::info(t(
+            lang,
+            "正在清除 Tailscale Exit Node...",
+            "Clearing Tailscale exit node...",
+        )));
+        effects.push(Effect::SetTailnetExitNode(None));
+    }
+
+    fn toggle_mitm_capture(&mut self, effects: &mut Vec<Effect>) {
+        let next = !self
+            .mitm_status
+            .as_ref()
+            .is_some_and(|status| status.capture_enabled);
+        self.set_mitm_capture(next, effects);
+    }
+
+    fn set_mitm_capture(&mut self, enabled: bool, effects: &mut Vec<Effect>) {
+        let lang = self.language;
+        if !self.capabilities.supports_mitm {
+            self.status = Some(StatusMessage::warning(t(
+                lang,
+                "当前后端不支持 MITM 抓包控制",
+                "Active backend does not support MITM capture",
+            )));
+            return;
+        }
+        self.status = Some(StatusMessage::info(if enabled {
+            t(lang, "正在开启 MITM 抓包...", "Enabling MITM capture...")
+        } else {
+            t(lang, "正在关闭 MITM 抓包...", "Disabling MITM capture...")
+        }));
+        effects.push(Effect::SetMitmCapture(enabled));
+    }
+
+    fn generate_mitm_ca(&mut self, effects: &mut Vec<Effect>) {
+        let lang = self.language;
+        if !self.capabilities.supports_mitm {
+            self.status = Some(StatusMessage::warning(t(
+                lang,
+                "当前后端不支持生成 MITM CA 证书",
+                "Active backend does not support MITM CA generation",
+            )));
+            return;
+        }
+        self.status = Some(StatusMessage::info(t(
+            lang,
+            "正在生成 MITM CA 证书...",
+            "Generating MITM CA certificate...",
+        )));
+        effects.push(Effect::GenerateMitmCa);
     }
 
     fn set_tools_subpage(&mut self, subpage: ToolsSubpage, effects: &mut Vec<Effect>) {
@@ -1346,8 +1569,17 @@ impl AppState {
             tools_subpage: subpage,
             log_level: self.logs.min_level,
         });
-        if matches!(subpage, ToolsSubpage::Resources | ToolsSubpage::Network) {
-            effects.push(Effect::RefreshTab(Tab::Tools));
+        match subpage {
+            ToolsSubpage::Resources | ToolsSubpage::Network => {
+                effects.push(Effect::RefreshTab(Tab::Tools));
+            }
+            ToolsSubpage::Tailscale if self.capabilities.supports_tailnet => {
+                effects.push(Effect::LoadTailnetStatus);
+            }
+            ToolsSubpage::Mitm if self.capabilities.supports_mitm => {
+                effects.push(Effect::LoadMitmStatus);
+            }
+            _ => {}
         }
     }
 
@@ -2180,6 +2412,198 @@ impl AppState {
                     }
                 }
             },
+            BackendEvent::DnsStream(stream_event) => match stream_event {
+                StreamEvent::Data(record) => {
+                    self.mark_connected();
+                    self.stream_notice = None;
+                    self.push_dns_record(record);
+                }
+                StreamEvent::Reconnecting { attempt, reason } => {
+                    self.stream_notice = Some(stream_reconnecting_notice(
+                        lang,
+                        t(lang, "DNS", "DNS"),
+                        attempt,
+                        &reason,
+                    ));
+                }
+                StreamEvent::ResyncRequired => {
+                    effects.push(Effect::LoadRecentDns {
+                        limit: MAX_DNS_RECORDS,
+                    });
+                }
+                StreamEvent::Closed { error } => {
+                    if let Some(msg) = error {
+                        self.stream_notice = Some(stream_closed_notice(
+                            lang,
+                            t(lang, "DNS 流", "DNS stream"),
+                            &msg,
+                        ));
+                    }
+                }
+            },
+            BackendEvent::ProxiesStream(stream_event) => match stream_event {
+                StreamEvent::Data(catalog) => {
+                    self.mark_connected();
+                    self.proxies.catalog = catalog;
+                    self.proxies.clamp_selection();
+                }
+                StreamEvent::Reconnecting { .. } => {}
+                StreamEvent::ResyncRequired => {
+                    effects.push(Effect::RefreshTab(Tab::Proxies));
+                }
+                StreamEvent::Closed { .. } => {}
+            },
+            BackendEvent::TailnetStream(stream_event) => match stream_event {
+                StreamEvent::Data(status) => {
+                    self.mark_connected();
+                    self.tailnet_status = Some(status);
+                    self.clamp_route2_selections();
+                }
+                StreamEvent::Reconnecting { attempt, reason } => {
+                    self.stream_notice = Some(stream_reconnecting_notice(
+                        lang, "Tailnet", attempt, &reason,
+                    ));
+                }
+                StreamEvent::ResyncRequired => {
+                    effects.push(Effect::LoadTailnetStatus);
+                }
+                StreamEvent::Closed { error } => {
+                    if let Some(msg) = error {
+                        self.stream_notice = Some(stream_closed_notice(
+                            lang,
+                            t(lang, "Tailnet 流", "Tailnet stream"),
+                            &msg,
+                        ));
+                    }
+                }
+            },
+            BackendEvent::RuntimeInfoLoaded(result) => {
+                if let Ok(info) = result {
+                    self.mark_connected();
+                    self.runtime_info = Some(info);
+                }
+            }
+            BackendEvent::CaptureOverviewLoaded(result) => {
+                if let Ok(overview) = result {
+                    self.capture_overview = Some(overview);
+                }
+            }
+            BackendEvent::RecentDnsLoaded(result) => {
+                if let Ok(records) = result {
+                    for rec in records.into_iter().rev() {
+                        self.push_dns_record(rec);
+                    }
+                }
+            }
+            BackendEvent::TrafficReportLoaded {
+                range,
+                period_offset,
+                result,
+            } => {
+                if range == self.traffic_view.range
+                    && period_offset == self.traffic_view.period_offset
+                {
+                    if let Ok(report) = result {
+                        self.persisted_traffic_report = Some(report);
+                    }
+                }
+            }
+            BackendEvent::TailnetStatusLoaded(result) => match result {
+                Ok(status) => {
+                    self.tailnet_status = Some(status);
+                    self.clamp_route2_selections();
+                }
+                Err(err) => {
+                    if self.active_tab == Tab::Tools
+                        && self.tools.subpage == ToolsSubpage::Tailscale
+                    {
+                        self.status = Some(StatusMessage::error(match lang {
+                            UiLanguage::ZhCn => format!("加载 Tailscale 状态失败：{err}"),
+                            UiLanguage::EnUs => format!("Failed to load Tailscale status: {err}"),
+                        }));
+                    }
+                }
+            },
+            BackendEvent::TailnetExitNodeUpdated { node, result } => match result {
+                Ok(()) => {
+                    self.status = Some(StatusMessage::success(match (&node, lang) {
+                        (Some(target), UiLanguage::ZhCn) => {
+                            format!("Tailscale Exit Node 已切换为 {target}")
+                        }
+                        (Some(target), UiLanguage::EnUs) => {
+                            format!("Tailscale exit node set to {target}")
+                        }
+                        (None, UiLanguage::ZhCn) => "已清除 Tailscale Exit Node".into(),
+                        (None, UiLanguage::EnUs) => "Tailscale exit node cleared".into(),
+                    }));
+                    effects.push(Effect::LoadTailnetStatus);
+                }
+                Err(err) => {
+                    self.status = Some(StatusMessage::error(match lang {
+                        UiLanguage::ZhCn => format!("切换 Tailscale Exit Node 失败：{err}"),
+                        UiLanguage::EnUs => format!("Failed to set Tailscale exit node: {err}"),
+                    }));
+                }
+            },
+            BackendEvent::MitmStatusLoaded(result) => match result {
+                Ok(status) => {
+                    if let Some(overview) = &mut self.capture_overview {
+                        overview.mitm_enabled = status.capture_enabled;
+                    }
+                    self.mitm_status = Some(status);
+                    self.clamp_route2_selections();
+                }
+                Err(err) => {
+                    if self.active_tab == Tab::Tools && self.tools.subpage == ToolsSubpage::Mitm {
+                        self.status = Some(StatusMessage::error(match lang {
+                            UiLanguage::ZhCn => format!("加载 MITM 状态失败：{err}"),
+                            UiLanguage::EnUs => format!("Failed to load MITM status: {err}"),
+                        }));
+                    }
+                }
+            },
+            BackendEvent::MitmCaptureUpdated { enabled, result } => match result {
+                Ok(()) => {
+                    if let Some(status) = &mut self.mitm_status {
+                        status.capture_enabled = enabled;
+                    }
+                    if let Some(overview) = &mut self.capture_overview {
+                        overview.mitm_enabled = enabled;
+                    }
+                    self.status = Some(StatusMessage::success(if enabled {
+                        t(lang, "MITM 抓包已开启", "MITM capture enabled")
+                    } else {
+                        t(lang, "MITM 抓包已关闭", "MITM capture disabled")
+                    }));
+                    effects.push(Effect::LoadMitmStatus);
+                    effects.push(Effect::LoadCaptureOverview);
+                }
+                Err(err) => {
+                    self.status = Some(StatusMessage::error(match lang {
+                        UiLanguage::ZhCn => format!("切换 MITM 抓包失败：{err}"),
+                        UiLanguage::EnUs => format!("Failed to toggle MITM capture: {err}"),
+                    }));
+                }
+            },
+            BackendEvent::MitmCaGenerated(result) => match result {
+                Ok(ca) => {
+                    if let Some(status) = &mut self.mitm_status {
+                        status.ca = Some(ca);
+                    }
+                    self.status = Some(StatusMessage::success(t(
+                        lang,
+                        "MITM CA 证书已生成",
+                        "MITM CA certificate generated",
+                    )));
+                    effects.push(Effect::LoadMitmStatus);
+                }
+                Err(err) => {
+                    self.status = Some(StatusMessage::error(match lang {
+                        UiLanguage::ZhCn => format!("生成 MITM CA 证书失败：{err}"),
+                        UiLanguage::EnUs => format!("Failed to generate MITM CA: {err}"),
+                    }));
+                }
+            },
         }
         effects
     }
@@ -2199,6 +2623,9 @@ impl AppState {
             tools_subpage: self.tools.subpage,
             log_level: self.logs.min_level,
         });
+        if target == Tab::Traffic {
+            self.request_traffic_report_if_supported(effects);
+        }
         effects.push(Effect::RefreshTab(target));
     }
 
@@ -2593,11 +3020,29 @@ impl AppState {
                     let len = self.dns_records.len();
                     shift_index(&mut self.requests.dns_selected, len, delta);
                 }
-                ToolsSubpage::Tailscale
-                | ToolsSubpage::Mitm
-                | ToolsSubpage::Theme
-                | ToolsSubpage::Keybindings
-                | ToolsSubpage::Backup => {
+                ToolsSubpage::Tailscale => {
+                    let len = self
+                        .tailnet_status
+                        .as_ref()
+                        .map_or(0, |status| status.peers.len());
+                    if len > 0 {
+                        shift_index(&mut self.tools.tailnet_selected, len, delta);
+                    } else {
+                        self.tools.info_scroll = shift_scroll(self.tools.info_scroll, 64, delta);
+                    }
+                }
+                ToolsSubpage::Mitm => {
+                    let len = self
+                        .mitm_status
+                        .as_ref()
+                        .map_or(0, |status| status.recent_exchanges.len());
+                    if len > 0 {
+                        shift_index(&mut self.tools.mitm_selected, len, delta);
+                    } else {
+                        self.tools.info_scroll = shift_scroll(self.tools.info_scroll, 64, delta);
+                    }
+                }
+                ToolsSubpage::Theme | ToolsSubpage::Keybindings | ToolsSubpage::Backup => {
                     self.tools.info_scroll = shift_scroll(self.tools.info_scroll, 64, delta);
                 }
             },
@@ -2689,7 +3134,7 @@ impl AppState {
         }
     }
 
-    fn handle_focus_horizontal(&mut self, left: bool) {
+    fn handle_focus_horizontal(&mut self, left: bool, effects: &mut Vec<Effect>) {
         if let Some(ModalState::Confirm { focus_confirm, .. }) = &mut self.modal {
             *focus_confirm = !left;
             return;
@@ -2715,8 +3160,10 @@ impl AppState {
                 if left {
                     self.traffic_view.period_offset =
                         self.traffic_view.period_offset.saturating_sub(1);
+                    self.request_traffic_report_if_supported(effects);
                 } else if self.traffic_view.period_offset < 0 {
                     self.traffic_view.period_offset += 1;
+                    self.request_traffic_report_if_supported(effects);
                 }
             }
             Tab::Tools if self.tools.subpage == ToolsSubpage::Resources => {
@@ -2791,6 +3238,20 @@ impl AppState {
                     self.logs.follow_tail = true;
                 }
             }
+            ScrollRegion::ToolsTailnetPeers => {
+                let len = self
+                    .tailnet_status
+                    .as_ref()
+                    .map_or(0, |status| status.peers.len());
+                shift_index(&mut self.tools.tailnet_selected, len, delta);
+            }
+            ScrollRegion::ToolsMitmExchanges => {
+                let len = self
+                    .mitm_status
+                    .as_ref()
+                    .map_or(0, |status| status.recent_exchanges.len());
+                shift_index(&mut self.tools.mitm_selected, len, delta);
+            }
             ScrollRegion::ToolsInfo => {
                 self.tools.info_scroll = shift_scroll(self.tools.info_scroll, 64, delta);
             }
@@ -2818,6 +3279,8 @@ impl AppState {
                     ResourcesTab::Rules => self.toggle_selected_rule(effects),
                     ResourcesTab::Providers => self.update_selected_provider(effects),
                 },
+                ToolsSubpage::Tailscale => self.toggle_selected_tailnet_exit_node(effects),
+                ToolsSubpage::Mitm => self.toggle_mitm_capture(effects),
                 _ => {}
             },
         }

@@ -11,7 +11,7 @@ use ratatui::widgets::{Block, Clear, Paragraph, Wrap};
 use crate::action::{DnsQueryField, ImportField, ModalState, TrafficRankDimension};
 use crate::hit_map::{HitMap, MouseTarget};
 use crate::i18n::{self, t};
-use crate::state::{AppState, now_unix_secs};
+use crate::state::AppState;
 use crate::theme::{self, icons};
 
 pub fn render(frame: &mut Frame<'_>, full_area: Rect, state: &AppState, hit_map: &mut HitMap) {
@@ -853,11 +853,7 @@ fn render_traffic_rank_detail_modal(
     hit_map: &mut HitMap,
 ) {
     let lang = state.language;
-    let report = state.traffic_ledger.report(
-        state.traffic_view.range,
-        state.traffic_view.period_offset,
-        now_unix_secs(),
-    );
+    let report = state.active_traffic_report();
     let (dim_title, items, total_count, accent) = match dimension {
         TrafficRankDimension::Apps => (
             t(lang, "应用流量排行明细", "App Traffic Ranking"),

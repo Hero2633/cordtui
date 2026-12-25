@@ -3,10 +3,11 @@
 use std::collections::HashMap;
 
 use cordtui_domain::{
-    BackendError, ConfigReloadSource, ConnectionSnapshot, CoreVersion, DnsQueryResult, ExitIpInfo,
-    GeneralConfig, GeneralPatch, LogEntry, LogLevel, MemorySample, ProfileEntry,
-    ProfileValidationReport, ProviderCatalog, ProxyCatalog, RuleItem, ServiceProbeResult,
-    StreamEvent, SystemProxyStatus, TrafficRange, TrafficSample, TunnelMode, UiLanguage,
+    BackendError, CaptureOverview, ConfigReloadSource, ConnectionSnapshot, CoreRuntimeInfo,
+    CoreVersion, DnsQueryRecord, DnsQueryResult, ExitIpInfo, GeneralConfig, GeneralPatch, LogEntry,
+    LogLevel, MemorySample, MitmCaInfo, MitmStatus, ProfileEntry, ProfileValidationReport,
+    ProviderCatalog, ProxyCatalog, RuleItem, ServiceProbeResult, StreamEvent, SystemProxyStatus,
+    TailnetStatus, TrafficRange, TrafficSample, TrafficStatsReport, TunnelMode, UiLanguage,
     ValidationWarning,
 };
 
@@ -440,7 +441,9 @@ pub enum Action {
     // Dashboard 快捷跳转与操作
     SetDashboardActivityTab(DashboardActivityTab),
     JumpToProxyGroup(String),
-    JumpToRequests { dns_tab: bool },
+    JumpToRequests {
+        dns_tab: bool,
+    },
     UpdateActiveProfile,
     ReloadActiveProfile,
 
@@ -468,10 +471,15 @@ pub enum Action {
     SelectDnsQueryField(DnsQueryField),
 
     // Proxies 专属
-    SelectProxyGroup { index: usize },
+    SelectProxyGroup {
+        index: usize,
+    },
     PrevProxyGroup,
     NextProxyGroup,
-    SelectProxyNode { index: usize, activate: bool },
+    SelectProxyNode {
+        index: usize,
+        activate: bool,
+    },
     LocateActiveProxy,
     TestSelectedProxyDelay,
     TestCurrentGroupDelays,
@@ -479,8 +487,13 @@ pub enum Action {
     CycleProxySort,
 
     // Profiles 专属
-    OpenImportProfileModal { prefer_local_file: bool },
-    SelectProfile { index: usize, activate: bool },
+    OpenImportProfileModal {
+        prefer_local_file: bool,
+    },
+    SelectProfile {
+        index: usize,
+        activate: bool,
+    },
     UpdateSelectedProfile,
     UpdateProfileByIndex(usize),
     UpdateAllProfiles,
@@ -491,8 +504,12 @@ pub enum Action {
 
     // Requests 专属
     SetRequestsLeftTab(RequestsLeftTab),
-    SelectConnection { index: usize },
-    SelectDnsRecord { index: usize },
+    SelectConnection {
+        index: usize,
+    },
+    SelectDnsRecord {
+        index: usize,
+    },
     SetHotHostsSortByTraffic(bool),
     OpenDnsQueryModal,
     CloseSelectedConnection,
@@ -510,11 +527,22 @@ pub enum Action {
     // Tools 分组菜单与二级子页
     OpenToolsSubpage(ToolsSubpage),
     ToolsBackToMenu,
-    SelectToolsMenuRow { index: usize, activate: bool },
+    SelectToolsMenuRow {
+        index: usize,
+        activate: bool,
+    },
     SetResourcesTab(ResourcesTab),
-    SelectNetworkRow { index: usize, activate: bool },
-    SelectRuleRow { index: usize, activate: bool },
-    SelectProviderRow { index: usize },
+    SelectNetworkRow {
+        index: usize,
+        activate: bool,
+    },
+    SelectRuleRow {
+        index: usize,
+        activate: bool,
+    },
+    SelectProviderRow {
+        index: usize,
+    },
     UpdateProviderByIndex(usize),
     HealthcheckProviderByIndex(usize),
     ToggleCurrentToolItem,
@@ -531,8 +559,24 @@ pub enum Action {
     SetLogMinLevel(LogLevel),
     ClearLogs,
 
+    // Tools -> Tailscale 专属（路线 2）
+    SelectTailnetPeer {
+        index: usize,
+        toggle_exit_node: bool,
+    },
+    ClearTailnetExitNode,
+
+    // Tools -> MITM 专属（路线 2）
+    ToggleMitmCapture,
+    SetMitmCapture(bool),
+    GenerateMitmCa,
+    SelectMitmExchange(usize),
+
     // 通用滚动与终端事件
-    Scroll { region: ScrollRegion, delta: isize },
+    Scroll {
+        region: ScrollRegion,
+        delta: isize,
+    },
     Resize(u16, u16),
     Noop,
 }
@@ -630,6 +674,28 @@ pub enum BackendEvent {
     MemoryStream(StreamEvent<MemorySample>),
     ConnectionsStream(StreamEvent<ConnectionSnapshot>),
     LogStream(StreamEvent<LogEntry>),
+    DnsStream(StreamEvent<DnsQueryRecord>),
+    ProxiesStream(StreamEvent<ProxyCatalog>),
+    TailnetStream(StreamEvent<TailnetStatus>),
+    RuntimeInfoLoaded(Result<CoreRuntimeInfo, BackendError>),
+    CaptureOverviewLoaded(Result<CaptureOverview, BackendError>),
+    RecentDnsLoaded(Result<Vec<DnsQueryRecord>, BackendError>),
+    TrafficReportLoaded {
+        range: TrafficRange,
+        period_offset: i32,
+        result: Result<TrafficStatsReport, BackendError>,
+    },
+    TailnetStatusLoaded(Result<TailnetStatus, BackendError>),
+    TailnetExitNodeUpdated {
+        node: Option<String>,
+        result: Result<(), BackendError>,
+    },
+    MitmStatusLoaded(Result<MitmStatus, BackendError>),
+    MitmCaptureUpdated {
+        enabled: bool,
+        result: Result<(), BackendError>,
+    },
+    MitmCaGenerated(Result<MitmCaInfo, BackendError>),
 }
 
 /// 状态机归约产生的异步副作用指令，由 `EffectExecutor` 在后台任务执行。
@@ -709,4 +775,18 @@ pub enum Effect {
     FlushFakeipCache,
     FlushAllCaches,
     UpdateGeo,
+    LoadRuntimeInfo,
+    LoadCaptureOverview,
+    LoadRecentDns {
+        limit: usize,
+    },
+    LoadTrafficReport {
+        range: TrafficRange,
+        period_offset: i32,
+    },
+    LoadTailnetStatus,
+    SetTailnetExitNode(Option<String>),
+    LoadMitmStatus,
+    SetMitmCapture(bool),
+    GenerateMitmCa,
 }

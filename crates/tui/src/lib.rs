@@ -225,6 +225,11 @@ where
     let executor =
         EffectExecutor::new(backend, profiles, config.clone(), event_tx).with_sysproxy(sysproxy);
     executor.start_core_streams();
+    executor.dispatch(Effect::SyncStreams {
+        tab: state.active_tab,
+        tools_subpage: state.tools.subpage,
+        log_level: state.logs.min_level,
+    });
     executor.dispatch(Effect::LoadInitialData);
 
     let mut hit_map = HitMap::new();

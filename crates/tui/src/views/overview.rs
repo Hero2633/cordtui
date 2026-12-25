@@ -239,30 +239,68 @@ fn render_status_card(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_m
             },
             theme::pill_subtle_style(),
         ));
+        if let Some(faults) = state
+            .runtime_info
+            .as_ref()
+            .map(|info| info.faults.len())
+            .filter(|&n| n > 0)
+        {
+            tags.push(Span::raw(" "));
+            tags.push(Span::styled(
+                match lang {
+                    crate::UiLanguage::ZhCn => format!(" ! {faults} 异常 "),
+                    crate::UiLanguage::EnUs => format!(" ! {faults} fault(s) "),
+                },
+                theme::pill_badge_style(theme::TEXT_ON_ACCENT, theme::WARNING),
+            ));
+        }
         frame.render_widget(
             Paragraph::new(Line::from(tags)).style(theme::card_style()),
             tag_row,
         );
     }
 
-    // 底部行：时长 HH:MM:SS + 组织
+    // 底部行：内核精确运行时长（路线 2）或会话时长（路线 1）+ 组织 / 引擎异常摘要
     if content_area.height >= 4 {
         let foot_y = content_area.y + content_area.height - 1;
         let foot_row = Rect::new(content_area.x, foot_y, content_area.width, 1);
-        let uptime = theme::format_duration_hms(state.session_uptime_secs());
-        let org = state
-            .overview
-            .exit_ip
+        let (label_up, uptime) = match state.core_uptime_secs() {
+            Some(secs) => (t(lang, "内核", "Core"), theme::format_duration_hms(secs)),
+            None => (
+                t(lang, "时长", "Session"),
+                theme::format_duration_hms(state.session_uptime_secs()),
+            ),
+        };
+        let fault_hint = state
+            .runtime_info
             .as_ref()
-            .and_then(|info| info.org.as_deref().or(info.country.as_deref()))
-            .unwrap_or("--");
-        let label_up = t(lang, "时长", "Session");
-        let label_org = t(lang, "组织", "Org");
-        let combined = format!("{label_up} {uptime}  {}  {label_org} {org}", icons::PIPE);
+            .and_then(|info| info.faults.first())
+            .map(String::as_str);
+        let combined = if let Some(fault) = fault_hint {
+            let label_fault = t(lang, "异常", "Fault");
+            format!(
+                "{label_up} {uptime}  {}  {label_fault}: {fault}",
+                icons::PIPE
+            )
+        } else {
+            let org = state
+                .overview
+                .exit_ip
+                .as_ref()
+                .and_then(|info| info.org.as_deref().or(info.country.as_deref()))
+                .unwrap_or("--");
+            let label_org = t(lang, "组织", "Org");
+            format!("{label_up} {uptime}  {}  {label_org} {org}", icons::PIPE)
+        };
+        let foot_style = if fault_hint.is_some() {
+            theme::status_warn_style()
+        } else {
+            theme::secondary_text_style()
+        };
         frame.render_widget(
             Paragraph::new(Span::styled(
                 theme::truncate_display(&combined, usize::from(content_area.width)),
-                theme::secondary_text_style(),
+                foot_style,
             ))
             .style(theme::card_style()),
             foot_row,
@@ -1154,6 +1192,14 @@ fn render_activity_preview_card(
         .count();
 
     // 顶部 3 段可点击胶囊：[ N 实时连接 ] [ N 最近请求 ] [ N DNS查询 ] + 右上 TCP/UDP
+    let recent_count = state
+        .capture_overview
+        .map(|ov| {
+            ov.http_requests
+                .saturating_add(ov.total_closed_connections)
+                .max(state.connections.recent_requests.len() as u64)
+        })
+        .unwrap_or(state.connections.recent_requests.len() as u64);
     let tabs = [
         (
             DashboardActivityTab::LiveConnections,
@@ -1161,11 +1207,7 @@ fn render_activity_preview_card(
         ),
         (
             DashboardActivityTab::RecentRequests,
-            format!(
-                "[ {} {} ]",
-                state.connections.recent_requests.len(),
-                t(lang, "最近请求", "Recent")
-            ),
+            format!("[ {} {} ]", recent_count, t(lang, "最近请求", "Recent")),
         ),
         (
             DashboardActivityTab::DnsQueries,

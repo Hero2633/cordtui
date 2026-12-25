@@ -350,12 +350,35 @@ fn render_left_dns(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_
         hit_map.register(btn_rect, MouseTarget::RequestsNewDnsQueryButton);
     }
     let records_count = state.dns_records.len();
-    let count_str = match lang {
-        crate::UiLanguage::ZhCn => format!("已记录 {records_count} 条"),
-        crate::UiLanguage::EnUs => format!("{records_count} record(s)"),
+    let count_line = if state.capabilities.supports_dns_watch {
+        Line::from(vec![
+            Span::styled(
+                match lang {
+                    crate::UiLanguage::ZhCn => format!("已记录 {records_count} 条 "),
+                    crate::UiLanguage::EnUs => format!("{records_count} record(s) "),
+                },
+                theme::muted_style(),
+            ),
+            Span::styled(
+                format!(
+                    " {} {} ",
+                    icons::DOT_SOLID,
+                    t(lang, "实时流", "Live Stream")
+                ),
+                Style::default().fg(theme::SUCCESS).bg(theme::BG_CARD_INNER),
+            ),
+        ])
+    } else {
+        Line::from(Span::styled(
+            match lang {
+                crate::UiLanguage::ZhCn => format!("已记录 {records_count} 条"),
+                crate::UiLanguage::EnUs => format!("{records_count} record(s)"),
+            },
+            theme::muted_style(),
+        ))
     };
     frame.render_widget(
-        Paragraph::new(Span::styled(count_str, theme::muted_style())).style(theme::card_style()),
+        Paragraph::new(count_line).style(theme::card_style()),
         Rect::new(
             top_row.x,
             top_row.y,
@@ -389,11 +412,19 @@ fn render_left_dns(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_
                 theme::muted_style(),
             )),
             Line::from(Span::styled(
-                t(
-                    lang,
-                    "按 n 或点击 [ + 查询 ] 发起实时解析（实时 DNS 流需路线 2）",
-                    "Press n or [ + Query ] to lookup (live DNS stream requires Route 2)",
-                ),
+                if state.capabilities.supports_dns_watch {
+                    t(
+                        lang,
+                        "等待实时 DNS 流，或按 n / [ + 查询 ] 主动解析",
+                        "Waiting for live DNS stream, or press n / [ + Query ]",
+                    )
+                } else {
+                    t(
+                        lang,
+                        "按 n 或点击 [ + 查询 ] 发起实时解析（实时 DNS 流需路线 2）",
+                        "Press n or [ + Query ] to lookup (live DNS stream requires Route 2)",
+                    )
+                },
                 theme::muted_style(),
             )),
         ];
@@ -545,23 +576,38 @@ fn render_capture_overview(frame: &mut Frame<'_>, area: Rect, state: &AppState) 
         return;
     }
 
-    let badge_text = if state.capabilities.supports_mitm {
-        format!(
-            " {} {} ",
-            icons::DOT_SOLID,
-            t(lang, "抓包就绪", "Capture Ready")
+    let mitm_active = state.capture_overview.is_some_and(|ov| ov.mitm_enabled)
+        || state
+            .mitm_status
+            .as_ref()
+            .is_some_and(|st| st.capture_enabled);
+    let (badge_text, badge_color) = if state.capabilities.supports_mitm && mitm_active {
+        (
+            format!(
+                " {} {} ",
+                icons::DOT_SOLID,
+                t(lang, "抓包运行中", "Capture Active")
+            ),
+            theme::SUCCESS,
+        )
+    } else if state.capabilities.supports_mitm {
+        (
+            format!(
+                " {} {} ",
+                icons::DOT_SOLID,
+                t(lang, "抓包就绪", "Capture Ready")
+            ),
+            theme::INFO,
         )
     } else {
-        format!(
-            " {} {} ",
-            icons::DOT_SOLID,
-            t(lang, "抓包已关闭 (路线 2)", "Capture Off (Route 2)")
+        (
+            format!(
+                " {} {} ",
+                icons::DOT_SOLID,
+                t(lang, "抓包已关闭 (路线 2)", "Capture Off (Route 2)")
+            ),
+            theme::TEXT_MUTED,
         )
-    };
-    let badge_color = if state.capabilities.supports_mitm {
-        theme::SUCCESS
-    } else {
-        theme::TEXT_MUTED
     };
     let title = t(lang, "抓包概览", "Capture Overview");
     let w = usize::from(inner.width);
@@ -609,7 +655,47 @@ fn render_capture_overview(frame: &mut Frame<'_>, area: Rect, state: &AppState) 
         .traffic_ledger
         .total_seen_connections()
         .max(active_count as u64);
-    let closed_count = state.traffic_ledger.closed_connections();
+    let closed_count = state
+        .capture_overview
+        .map(|ov| {
+            ov.total_closed_connections
+                .max(state.traffic_ledger.closed_connections())
+        })
+        .unwrap_or_else(|| state.traffic_ledger.closed_connections());
+
+    let (http_val, http_sub, http_color) = if (state.capabilities.supports_mitm
+        || state.capabilities.supports_incremental_streams)
+        && state.capture_overview.is_some()
+    {
+        let ov = state.capture_overview.unwrap_or_default();
+        let sub = match lang {
+            crate::UiLanguage::ZhCn => format!("失败 {}", ov.failed_requests),
+            crate::UiLanguage::EnUs => format!("Failed {}", ov.failed_requests),
+        };
+        let color = if ov.failed_requests > 0 {
+            theme::WARNING
+        } else {
+            theme::ACCENT
+        };
+        (ov.http_requests.to_string(), sub, color)
+    } else {
+        (
+            "--".to_owned(),
+            t(lang, "路线 2 MITM", "Route 2 MITM").to_owned(),
+            theme::TEXT_MUTED,
+        )
+    };
+
+    let dns_sub = if state.capabilities.supports_dns_watch {
+        t(lang, "实时流", "Live Stream")
+    } else {
+        t(lang, "交互查询", "Manual")
+    };
+    let closed_sub = if state.capabilities.supports_incremental_streams {
+        t(lang, "内核统计", "Core")
+    } else {
+        t(lang, "附着统计", "Session")
+    };
 
     let cards = [
         (
@@ -623,20 +709,20 @@ fn render_capture_overview(frame: &mut Frame<'_>, area: Rect, state: &AppState) 
         ),
         (
             t(lang, "HTTP 请求", "HTTP Reqs"),
-            "--".to_owned(),
-            t(lang, "路线 2 MITM", "Route 2 MITM").to_owned(),
-            theme::TEXT_MUTED,
+            http_val,
+            http_sub,
+            http_color,
         ),
         (
             t(lang, "DNS 查询", "DNS Queries"),
             state.dns_records.len().to_string(),
-            t(lang, "交互查询", "Manual").to_owned(),
+            dns_sub.to_owned(),
             theme::INFO,
         ),
         (
             t(lang, "已关闭连接", "Closed Conns"),
             closed_count.to_string(),
-            t(lang, "附着统计", "Session").to_owned(),
+            closed_sub.to_owned(),
             theme::SUCCESS,
         ),
     ];

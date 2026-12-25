@@ -3,7 +3,7 @@
 //! - 单击菜单行或按 `Enter` 进入对应二级子页，`Esc` 或点击顶部 `[ ‹ 返回工具 ]` 返回主菜单；
 //! - `核心 -> 运行日志` 严格按需订阅 `/logs`，进入开启、返回菜单或切离页面立即取消释放。
 
-use cordtui_domain::{LogLevel, TunnelMode, UiLanguage};
+use cordtui_domain::{LogLevel, TailnetState, TunnelMode, UiLanguage};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
@@ -35,8 +35,8 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map: 
         ToolsSubpage::Network => render_network(frame, area, state, hit_map),
         ToolsSubpage::Dns => render_dns(frame, area, state, hit_map),
         ToolsSubpage::Logs => render_logs(frame, area, state, hit_map),
-        ToolsSubpage::Tailscale => render_tailscale(frame, area, state),
-        ToolsSubpage::Mitm => render_mitm(frame, area, state),
+        ToolsSubpage::Tailscale => render_tailscale(frame, area, state, hit_map),
+        ToolsSubpage::Mitm => render_mitm(frame, area, state, hit_map),
         ToolsSubpage::Theme => render_theme_info(frame, area, state),
         ToolsSubpage::Keybindings => render_keybindings(frame, area, state, hit_map),
         ToolsSubpage::Backup => render_backup(frame, area, state, hit_map),
@@ -335,22 +335,39 @@ fn render_menu_item_row(
     match index {
         4 => {
             // Tailscale 状态
-            let txt = if state.capabilities.supports_tailnet {
-                format!("{} {}", t(lang, "已就绪", "Ready"), icons::CHEVRON_RIGHT)
+            let (txt, style) = if state.capabilities.supports_tailnet {
+                if let Some(status) = &state.tailnet_status {
+                    let st_label = tailnet_state_label(&status.state, lang);
+                    let peers = status.peers.len();
+                    let label = format!("{st_label} ({peers}) {}", icons::CHEVRON_RIGHT);
+                    let color = match status.state {
+                        TailnetState::Running => theme::SUCCESS,
+                        TailnetState::NeedsLogin | TailnetState::NeedsApproval => theme::WARNING,
+                        TailnetState::Failed => theme::DANGER,
+                        _ => theme::TEXT_SECONDARY,
+                    };
+                    (label, Style::default().fg(color).bg(bg))
+                } else {
+                    (
+                        format!("{} {}", t(lang, "已就绪", "Ready"), icons::CHEVRON_RIGHT),
+                        Style::default().fg(theme::SUCCESS).bg(bg),
+                    )
+                }
             } else {
-                format!("{} {}", t(lang, "路线 2", "Route 2"), icons::CHEVRON_RIGHT)
+                (
+                    format!("{} {}", t(lang, "路线 2", "Route 2"), icons::CHEVRON_RIGHT),
+                    Style::default().fg(theme::TEXT_MUTED).bg(bg),
+                )
             };
-            render_right_text(
-                frame,
-                row_rect,
-                right_edge,
-                &txt,
-                Style::default().fg(theme::TEXT_MUTED).bg(bg),
-            );
+            render_right_text(frame, row_rect, right_edge, &txt, style);
         }
         5 => {
             if state.capabilities.supports_mitm {
-                let pill = theme::toggle_pill_span(true);
+                let enabled = state
+                    .mitm_status
+                    .as_ref()
+                    .is_some_and(|st| st.capture_enabled);
+                let pill = theme::toggle_pill_span(enabled);
                 let pw = theme::display_width(pill.content.as_ref()) as u16;
                 if right_edge >= row_rect.x + pw {
                     frame.render_widget(
@@ -370,17 +387,47 @@ fn render_menu_item_row(
             }
         }
         6 => {
-            let txt = format!(
-                "{} {}",
-                t(lang, "未生成 / 路线 2", "None / Route 2"),
-                icons::CHEVRON_RIGHT
-            );
+            let (txt, color) = if state.capabilities.supports_mitm {
+                let installed = state
+                    .mitm_status
+                    .as_ref()
+                    .and_then(|st| st.ca.as_ref())
+                    .is_some_and(|ca| ca.installed);
+                if installed {
+                    (
+                        format!(
+                            "{} {}",
+                            t(lang, "已安装", "Installed"),
+                            icons::CHEVRON_RIGHT
+                        ),
+                        theme::SUCCESS,
+                    )
+                } else {
+                    (
+                        format!(
+                            "{} {}",
+                            t(lang, "未生成", "Not Generated"),
+                            icons::CHEVRON_RIGHT
+                        ),
+                        theme::WARNING,
+                    )
+                }
+            } else {
+                (
+                    format!(
+                        "{} {}",
+                        t(lang, "未生成 / 路线 2", "None / Route 2"),
+                        icons::CHEVRON_RIGHT
+                    ),
+                    theme::TEXT_MUTED,
+                )
+            };
             render_right_text(
                 frame,
                 row_rect,
                 right_edge,
                 &txt,
-                Style::default().fg(theme::TEXT_MUTED).bg(bg),
+                Style::default().fg(color).bg(bg),
             );
         }
         7..=9 => {
@@ -1252,31 +1299,36 @@ fn render_logs(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map:
     frame.render_widget(Paragraph::new(lines).style(theme::card_style()), inner);
 }
 
-/// 二级子页 5：核心 -> Tailscale（按 `supports_tailnet` 展示路线 2 能力说明）
-fn render_tailscale(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
-    let lang = state.language;
-    let block = theme::card_block();
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    if inner.height == 0 || inner.width == 0 {
-        return;
+fn tailnet_state_label(state: &TailnetState, lang: UiLanguage) -> &'static str {
+    match (state, lang) {
+        (TailnetState::Running, UiLanguage::ZhCn) => "运行中",
+        (TailnetState::Stopped, UiLanguage::ZhCn) => "已停止",
+        (TailnetState::Starting, UiLanguage::ZhCn) => "启动中",
+        (TailnetState::NeedsLogin, UiLanguage::ZhCn) => "需登录",
+        (TailnetState::NeedsApproval, UiLanguage::ZhCn) => "待审批",
+        (TailnetState::Failed, UiLanguage::ZhCn) => "异常",
+        (TailnetState::Unknown(_), UiLanguage::ZhCn) => "未知",
+        (TailnetState::Running, UiLanguage::EnUs) => "Running",
+        (TailnetState::Stopped, UiLanguage::EnUs) => "Stopped",
+        (TailnetState::Starting, UiLanguage::EnUs) => "Starting",
+        (TailnetState::NeedsLogin, UiLanguage::EnUs) => "Needs Login",
+        (TailnetState::NeedsApproval, UiLanguage::EnUs) => "Needs Approval",
+        (TailnetState::Failed, UiLanguage::EnUs) => "Failed",
+        (TailnetState::Unknown(_), UiLanguage::EnUs) => "Unknown",
     }
+}
 
-    let lines = if state.capabilities.supports_tailnet {
-        vec![
-            Line::from(Span::styled(
-                t(lang, "Tailscale 虚拟组网已就绪", "Tailscale Mesh Ready"),
-                theme::status_ok_style(),
-            )),
-            Line::from(""),
-            Line::from(t(
-                lang,
-                "当前后端已启用原生 mesh.watch 能力。",
-                "Native mesh.watch capability is enabled on this backend.",
-            )),
-        ]
-    } else {
-        vec![
+/// 二级子页 5：核心 -> Tailscale（路线 2 解锁完整组网面板与 Exit Node 切换，路线 1 展示能力说明）
+fn render_tailscale(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map: &mut HitMap) {
+    let lang = state.language;
+    if !state.capabilities.supports_tailnet {
+        let block = theme::card_block();
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        if inner.height == 0 || inner.width == 0 {
+            return;
+        }
+        let lines = vec![
             Line::from(Span::styled(
                 format!(
                     "{} {}",
@@ -1300,41 +1352,368 @@ fn render_tailscale(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
                 "升级至路线 2（cordd 守护进程 + 原生 JSON-RPC 2.0 IPC）后，本页将自动解锁 Tailnet 本机在线状态、Peer 列表与子网路由。",
                 "Upgrade to Route 2 (cordd + native JSON-RPC 2.0 IPC) to unlock Tailnet peer status and subnet routes.",
             )),
-        ]
-    };
-    frame.render_widget(
-        Paragraph::new(lines)
-            .style(theme::card_style())
-            .wrap(Wrap { trim: false }),
-        inner,
-    );
-}
-
-/// 二级子页 6：MITM 详情说明页（按 `supports_mitm` 展示路线 2 能力说明）
-fn render_mitm(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
-    let lang = state.language;
-    let block = theme::card_block();
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    if inner.height == 0 || inner.width == 0 {
+        ];
+        frame.render_widget(
+            Paragraph::new(lines)
+                .style(theme::card_style())
+                .wrap(Wrap { trim: false }),
+            inner,
+        );
         return;
     }
 
-    let lines = if state.capabilities.supports_mitm {
-        vec![
-            Line::from(Span::styled(
-                t(lang, "MITM 抓包能力已解锁", "MITM Inspection Enabled"),
-                theme::status_ok_style(),
-            )),
-            Line::from(""),
-            Line::from(t(
-                lang,
-                "可在此管理 HTTPS 解密、CA 证书、重写模块与目标主机名。",
-                "Manage HTTPS decryption, CA certificates, modules, and hostnames.",
-            )),
-        ]
-    } else {
-        vec![
+    let summary_h = if area.height >= 14 { 6 } else { 4 };
+    let sections = Layout::default()
+        .direction(Direction::Vertical)
+        .spacing(1)
+        .constraints([Constraint::Length(summary_h), Constraint::Min(3)])
+        .split(area);
+
+    // 上半区：网络状态、本机节点名/IP、当前 Exit Node、登录 URL/Error
+    let top_block = theme::card_block();
+    let top_inner = top_block.inner(sections[0]);
+    frame.render_widget(top_block, sections[0]);
+
+    let Some(status) = state.tailnet_status.clone() else {
+        if top_inner.height > 0 && top_inner.width > 0 {
+            frame.render_widget(
+                Paragraph::new(Span::styled(
+                    t(
+                        lang,
+                        "正在加载 Tailscale 组网状态...",
+                        "Loading Tailscale status...",
+                    ),
+                    theme::muted_style(),
+                ))
+                .style(theme::card_style()),
+                top_inner,
+            );
+        }
+        return;
+    };
+
+    if top_inner.height > 0 && top_inner.width > 0 {
+        let w = usize::from(top_inner.width);
+        let state_text = tailnet_state_label(&status.state, lang);
+        let (st_fg, st_bg) = match status.state {
+            TailnetState::Running => (theme::TEXT_ON_ACCENT, theme::SUCCESS),
+            TailnetState::NeedsLogin | TailnetState::NeedsApproval | TailnetState::Starting => {
+                (theme::TEXT_ON_ACCENT, theme::WARNING)
+            }
+            TailnetState::Failed => (theme::TEXT_ON_ACCENT, theme::DANGER),
+            _ => (theme::TEXT_SECONDARY, theme::BG_CARD_INNER),
+        };
+        let net_name = if status.network.is_empty() {
+            "tailscale"
+        } else {
+            status.network.as_str()
+        };
+        let clear_label = format!("[ {} ]", t(lang, "清除出口", "Clear Exit"));
+        let clear_w = (theme::display_width(&clear_label) as u16).min(top_inner.width);
+        let show_clear = status.exit_node.is_some() && top_inner.width > clear_w + 12;
+        if show_clear {
+            let btn_rect = Rect::new(
+                top_inner.x + top_inner.width - clear_w,
+                top_inner.y,
+                clear_w,
+                1,
+            );
+            frame.render_widget(
+                Paragraph::new(Span::styled(clear_label, theme::pill_subtle_style())),
+                btn_rect,
+            );
+            hit_map.register(btn_rect, MouseTarget::ToolsTailnetClearExitButton);
+        }
+        let header_line = Line::from(vec![
+            Span::styled(format!("{} ", net_name), theme::heading_style()),
+            Span::styled(
+                format!(" {} ", state_text),
+                theme::pill_badge_style(st_fg, st_bg),
+            ),
+        ]);
+        frame.render_widget(
+            Paragraph::new(header_line).style(theme::card_style()),
+            Rect::new(
+                top_inner.x,
+                top_inner.y,
+                top_inner
+                    .width
+                    .saturating_sub(if show_clear { clear_w + 1 } else { 0 }),
+                1,
+            ),
+        );
+
+        if top_inner.height >= 2 {
+            let node_name = status.name.as_deref().unwrap_or("--");
+            let own_ips = if status.own_ips.is_empty() {
+                "--".to_owned()
+            } else {
+                status.own_ips.join(", ")
+            };
+            let line2 = format!(
+                "{}: {}  {}  IP: {}",
+                t(lang, "本机节点", "Node"),
+                node_name,
+                icons::PIPE,
+                own_ips
+            );
+            frame.render_widget(
+                Paragraph::new(Span::styled(
+                    theme::truncate_display(&line2, w),
+                    theme::secondary_text_style(),
+                ))
+                .style(theme::card_style()),
+                Rect::new(top_inner.x, top_inner.y + 1, top_inner.width, 1),
+            );
+        }
+
+        if top_inner.height >= 3 {
+            let exit_display = status
+                .exit_node
+                .as_deref()
+                .unwrap_or_else(|| t(lang, "未使用", "None"));
+            let line3 = format!(
+                "Exit Node: {}  {}  Peers: {}",
+                exit_display,
+                icons::PIPE,
+                status.peers.len()
+            );
+            frame.render_widget(
+                Paragraph::new(Span::styled(
+                    theme::truncate_display(&line3, w),
+                    Style::default()
+                        .fg(if status.exit_node.is_some() {
+                            theme::ACCENT
+                        } else {
+                            theme::TEXT_SECONDARY
+                        })
+                        .bg(theme::BG_CARD),
+                ))
+                .style(theme::card_style()),
+                Rect::new(top_inner.x, top_inner.y + 2, top_inner.width, 1),
+            );
+        }
+
+        if top_inner.height >= 4 {
+            if let Some(err) = status.error.as_deref().filter(|s| !s.is_empty()) {
+                let err_line = format!("{}: {err}", t(lang, "错误", "Error"));
+                frame.render_widget(
+                    Paragraph::new(Span::styled(
+                        theme::truncate_display(&err_line, w),
+                        theme::status_error_style(),
+                    ))
+                    .style(theme::card_style()),
+                    Rect::new(top_inner.x, top_inner.y + 3, top_inner.width, 1),
+                );
+            } else if let Some(url) = status.login_url.as_deref().filter(|s| !s.is_empty()) {
+                let login_line = format!("{}: {url}", t(lang, "登录链接", "Login URL"));
+                frame.render_widget(
+                    Paragraph::new(Span::styled(
+                        theme::truncate_display(&login_line, w),
+                        theme::status_warn_style(),
+                    ))
+                    .style(theme::card_style()),
+                    Rect::new(top_inner.x, top_inner.y + 3, top_inner.width, 1),
+                );
+            }
+        }
+    }
+
+    // 下半区：Peer 列表（支持键盘 j/k + Enter/Space 或鼠标单击切换 Exit Node）
+    let peer_block = theme::card_block();
+    let peer_inner = peer_block.inner(sections[1]);
+    frame.render_widget(peer_block, sections[1]);
+    if peer_inner.height == 0 || peer_inner.width == 0 {
+        return;
+    }
+    hit_map.register(
+        peer_inner,
+        MouseTarget::ScrollArea(ScrollRegion::ToolsTailnetPeers),
+    );
+
+    let title = format!(
+        "{} ({})  {}  {}",
+        t(lang, "对端节点", "Peers"),
+        status.peers.len(),
+        icons::PIPE,
+        t(
+            lang,
+            "单击/Enter 切换 Exit Node",
+            "Click/Enter toggle Exit Node"
+        )
+    );
+    frame.render_widget(
+        Paragraph::new(Span::styled(
+            theme::truncate_display(&title, usize::from(peer_inner.width)),
+            theme::heading_style(),
+        ))
+        .style(theme::card_style()),
+        Rect::new(peer_inner.x, peer_inner.y, peer_inner.width, 1),
+    );
+
+    if peer_inner.height < 2 {
+        return;
+    }
+    let list_area = Rect::new(
+        peer_inner.x,
+        peer_inner.y + 1,
+        peer_inner.width,
+        peer_inner.height - 1,
+    );
+    if status.peers.is_empty() {
+        frame.render_widget(
+            Paragraph::new(Span::styled(
+                t(lang, "当前无可用 Peer 节点", "No peers discovered yet"),
+                theme::muted_style(),
+            ))
+            .style(theme::card_style()),
+            Rect::new(list_area.x, list_area.y, list_area.width, 1),
+        );
+        return;
+    }
+
+    let total = status.peers.len();
+    let row_h: u16 = if list_area.height >= 6 { 2 } else { 1 };
+    let visible = usize::from(list_area.height / row_h.max(1)).max(1);
+    let selected = state.tools.tailnet_selected.min(total - 1);
+    let scroll = compute_scroll_offset(selected, state.tools.tailnet_scroll, visible, total);
+    state.tools.tailnet_selected = selected;
+    state.tools.tailnet_scroll = scroll;
+
+    for (idx, peer) in status.peers.iter().enumerate().skip(scroll).take(visible) {
+        let y = list_area.y.saturating_add(((idx - scroll) as u16) * row_h);
+        if y >= list_area.y.saturating_add(list_area.height) {
+            break;
+        }
+        let actual_h = row_h.min(list_area.y + list_area.height - y);
+        let row_rect = Rect::new(list_area.x, y, list_area.width, actual_h);
+        let is_sel = idx == selected;
+        let bg = if is_sel {
+            theme::BG_ACTIVE_TINT
+        } else {
+            theme::BG_CARD_INNER
+        };
+        let bg_style = Style::default().fg(theme::TEXT_PRIMARY).bg(bg);
+        frame.render_widget(Block::default().style(bg_style), row_rect);
+        hit_map.register(row_rect, MouseTarget::ToolsTailnetPeerRow(idx));
+
+        if is_sel {
+            frame.render_widget(
+                Block::default().style(Style::default().bg(theme::ACCENT)),
+                Rect::new(row_rect.x, row_rect.y, 1, row_rect.height),
+            );
+        }
+
+        let cx = row_rect.x + 2;
+        let cw = row_rect.width.saturating_sub(3);
+        if cw == 0 {
+            continue;
+        }
+        let w = usize::from(cw);
+        let dot_color = if peer.online {
+            theme::SUCCESS
+        } else {
+            theme::TEXT_MUTED
+        };
+        let path_tag = if peer.direct {
+            t(lang, "直连", "Direct").to_owned()
+        } else if let Some(relay) = peer.relay.as_deref().filter(|s| !s.is_empty()) {
+            format!("Relay:{relay}")
+        } else {
+            t(lang, "离线", "Offline").to_owned()
+        };
+        let exit_badge = if peer.exit_node {
+            " [EXIT] "
+        } else if peer.exit_node_option {
+            t(lang, " [可选Exit] ", " [ExitOpt] ")
+        } else {
+            ""
+        };
+        let right_info = format!(
+            " {path_tag}  RX {} TX {}",
+            theme::format_bytes_compact(peer.rx_bytes),
+            theme::format_bytes_compact(peer.tx_bytes)
+        );
+        let name_budget = w.saturating_sub(
+            2 + theme::display_width(exit_badge) + theme::display_width(&right_info) + 1,
+        );
+        let display_name = if peer.name.is_empty() {
+            peer.id.as_str()
+        } else {
+            peer.name.as_str()
+        };
+        let name_str = theme::truncate_display(display_name, name_budget);
+        let used = 2
+            + theme::display_width(&name_str)
+            + theme::display_width(exit_badge)
+            + theme::display_width(&right_info);
+        let gap = w.saturating_sub(used);
+
+        let mut spans = vec![
+            Span::styled(
+                format!("{} ", icons::DOT_SOLID),
+                Style::default().fg(dot_color).bg(bg),
+            ),
+            Span::styled(
+                name_str,
+                Style::default()
+                    .fg(theme::TEXT_PRIMARY)
+                    .bg(bg)
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ];
+        if !exit_badge.is_empty() {
+            let badge_style = if peer.exit_node {
+                theme::pill_accent_style()
+            } else {
+                theme::pill_subtle_style()
+            };
+            spans.push(Span::styled(exit_badge, badge_style));
+        }
+        spans.push(Span::styled(" ".repeat(gap), bg_style));
+        spans.push(Span::styled(
+            right_info,
+            Style::default().fg(theme::TEXT_SECONDARY).bg(bg),
+        ));
+        frame.render_widget(
+            Paragraph::new(Line::from(spans)).style(bg_style),
+            Rect::new(cx, row_rect.y, cw, 1),
+        );
+
+        if actual_h >= 2 {
+            let ip_text = if peer.ips.is_empty() {
+                "--".to_owned()
+            } else {
+                peer.ips.join(", ")
+            };
+            let sub = if peer.dns_name.is_empty() {
+                ip_text
+            } else {
+                format!("{}  {}  {ip_text}", peer.dns_name, icons::PIPE)
+            };
+            frame.render_widget(
+                Paragraph::new(Span::styled(
+                    theme::truncate_display(&sub, w),
+                    Style::default().fg(theme::TEXT_MUTED).bg(bg),
+                ))
+                .style(bg_style),
+                Rect::new(cx, row_rect.y + 1, cw, 1),
+            );
+        }
+    }
+}
+
+/// 二级子页 6：MITM 抓包控制、CA 证书与近期 HTTP 会话（路线 2 解锁完整实视图，路线 1 展示能力说明）
+fn render_mitm(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map: &mut HitMap) {
+    let lang = state.language;
+    if !state.capabilities.supports_mitm {
+        let block = theme::card_block();
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        if inner.height == 0 || inner.width == 0 {
+            return;
+        }
+        let lines = vec![
             Line::from(Span::styled(
                 format!(
                     "{} {}",
@@ -1358,14 +1737,291 @@ fn render_mitm(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
                 "路线 1 下可通过「请求」页实时观察连接分流、热点主机与主动 DNS 解析，或通过「工具 -> 核心 -> 运行日志」排障。",
                 "In Route 1, use Requests for live connections/hot hosts/DNS queries and Tools -> Core -> Logs for diagnostics.",
             )),
-        ]
-    };
-    frame.render_widget(
-        Paragraph::new(lines)
-            .style(theme::card_style())
-            .wrap(Wrap { trim: false }),
-        inner,
+        ];
+        frame.render_widget(
+            Paragraph::new(lines)
+                .style(theme::card_style())
+                .wrap(Wrap { trim: false }),
+            inner,
+        );
+        return;
+    }
+
+    let top_h = if area.height >= 14 { 6 } else { 4 };
+    let sections = Layout::default()
+        .direction(Direction::Vertical)
+        .spacing(1)
+        .constraints([Constraint::Length(top_h), Constraint::Min(3)])
+        .split(area);
+
+    // 上半区：捕获开关 + 统计 + CA 证书状态与生成按钮
+    let top_block = theme::card_block();
+    let top_inner = top_block.inner(sections[0]);
+    frame.render_widget(top_block, sections[0]);
+
+    let status = state.mitm_status.clone().unwrap_or_default();
+    if top_inner.height > 0 && top_inner.width > 0 {
+        let w = usize::from(top_inner.width);
+
+        // 行 1：抓包开关按钮 + 总/失败统计
+        let toggle_pill = theme::toggle_pill_span(status.capture_enabled);
+        let toggle_w =
+            (theme::display_width(toggle_pill.content.as_ref()) as u16).min(top_inner.width);
+        if top_inner.width > toggle_w + 10 {
+            let toggle_rect = Rect::new(
+                top_inner.x + top_inner.width - toggle_w,
+                top_inner.y,
+                toggle_w,
+                1,
+            );
+            frame.render_widget(Paragraph::new(toggle_pill), toggle_rect);
+            hit_map.register(toggle_rect, MouseTarget::ToolsMitmToggleCaptureButton);
+        }
+        let stats_str = match lang {
+            UiLanguage::ZhCn => format!(
+                "MITM 抓包  {}  总计 {}  失败 {}",
+                icons::PIPE,
+                status.total_exchanges,
+                status.failed_exchanges
+            ),
+            UiLanguage::EnUs => format!(
+                "MITM Capture  {}  Total {}  Failed {}",
+                icons::PIPE,
+                status.total_exchanges,
+                status.failed_exchanges
+            ),
+        };
+        frame.render_widget(
+            Paragraph::new(Span::styled(
+                theme::truncate_display(&stats_str, w.saturating_sub(usize::from(toggle_w) + 1)),
+                theme::heading_style(),
+            ))
+            .style(theme::card_style()),
+            Rect::new(
+                top_inner.x,
+                top_inner.y,
+                top_inner.width.saturating_sub(toggle_w + 1),
+                1,
+            ),
+        );
+
+        // 行 2~4：CA 证书状态 + [ 生成 CA ] 按钮
+        if top_inner.height >= 2 {
+            let gen_label = format!("[ {} ]", t(lang, "生成 CA", "Generate CA"));
+            let gen_w = (theme::display_width(&gen_label) as u16).min(top_inner.width);
+            if top_inner.width > gen_w + 10 {
+                let gen_rect = Rect::new(
+                    top_inner.x + top_inner.width - gen_w,
+                    top_inner.y + 1,
+                    gen_w,
+                    1,
+                );
+                frame.render_widget(
+                    Paragraph::new(Span::styled(gen_label, theme::pill_accent_style())),
+                    gen_rect,
+                );
+                hit_map.register(gen_rect, MouseTarget::ToolsMitmGenerateCaButton);
+            }
+            let ca_summary = match &status.ca {
+                Some(ca) if ca.installed => format!(
+                    "CA: {}  {}  {}",
+                    t(lang, "已安装", "Installed"),
+                    icons::PIPE,
+                    ca.subject.as_deref().unwrap_or("--")
+                ),
+                Some(ca) => format!(
+                    "CA: {}  {}  {}",
+                    t(lang, "未安装", "Not Installed"),
+                    icons::PIPE,
+                    ca.subject.as_deref().unwrap_or("--")
+                ),
+                None => format!("CA: {}", t(lang, "未生成", "Not Generated")),
+            };
+            frame.render_widget(
+                Paragraph::new(Span::styled(
+                    theme::truncate_display(&ca_summary, w.saturating_sub(usize::from(gen_w) + 1)),
+                    theme::secondary_text_style(),
+                ))
+                .style(theme::card_style()),
+                Rect::new(
+                    top_inner.x,
+                    top_inner.y + 1,
+                    top_inner.width.saturating_sub(gen_w + 1),
+                    1,
+                ),
+            );
+        }
+
+        if top_inner.height >= 3 {
+            if let Some(ca) = &status.ca {
+                let fp = ca.fingerprint.as_deref().unwrap_or("--");
+                let exp = ca.not_after.as_deref().unwrap_or("--");
+                let detail = format!(
+                    "{}: {fp}  {}  {}: {exp}",
+                    t(lang, "指纹", "Fingerprint"),
+                    icons::PIPE,
+                    t(lang, "到期", "Expires")
+                );
+                frame.render_widget(
+                    Paragraph::new(Span::styled(
+                        theme::truncate_display(&detail, w),
+                        theme::muted_style(),
+                    ))
+                    .style(theme::card_style()),
+                    Rect::new(top_inner.x, top_inner.y + 2, top_inner.width, 1),
+                );
+            }
+        }
+    }
+
+    // 下半区：最近 HTTP 会话列表
+    let list_block = theme::card_block();
+    let list_inner = list_block.inner(sections[1]);
+    frame.render_widget(list_block, sections[1]);
+    if list_inner.height == 0 || list_inner.width == 0 {
+        return;
+    }
+    hit_map.register(
+        list_inner,
+        MouseTarget::ScrollArea(ScrollRegion::ToolsMitmExchanges),
     );
+
+    let list_title = format!(
+        "{} ({})",
+        t(lang, "最近 HTTP 会话", "Recent HTTP Exchanges"),
+        status.recent_exchanges.len()
+    );
+    frame.render_widget(
+        Paragraph::new(Span::styled(
+            theme::truncate_display(&list_title, usize::from(list_inner.width)),
+            theme::heading_style(),
+        ))
+        .style(theme::card_style()),
+        Rect::new(list_inner.x, list_inner.y, list_inner.width, 1),
+    );
+
+    if list_inner.height < 2 {
+        return;
+    }
+    let body = Rect::new(
+        list_inner.x,
+        list_inner.y + 1,
+        list_inner.width,
+        list_inner.height - 1,
+    );
+    if status.recent_exchanges.is_empty() {
+        frame.render_widget(
+            Paragraph::new(Span::styled(
+                t(
+                    lang,
+                    "暂无捕获到的 HTTP 会话（按 Space 或点击右上开关开启抓包）",
+                    "No HTTP exchanges captured yet (press Space or click toggle to capture)",
+                ),
+                theme::muted_style(),
+            ))
+            .style(theme::card_style()),
+            Rect::new(body.x, body.y, body.width, 1),
+        );
+        return;
+    }
+
+    let total = status.recent_exchanges.len();
+    let visible = usize::from(body.height).max(1);
+    let selected = state.tools.mitm_selected.min(total - 1);
+    let scroll = compute_scroll_offset(selected, state.tools.mitm_scroll, visible, total);
+    state.tools.mitm_selected = selected;
+    state.tools.mitm_scroll = scroll;
+
+    for (idx, ex) in status
+        .recent_exchanges
+        .iter()
+        .enumerate()
+        .skip(scroll)
+        .take(visible)
+    {
+        let y = body.y.saturating_add((idx - scroll) as u16);
+        if y >= body.y.saturating_add(body.height) {
+            break;
+        }
+        let row_rect = Rect::new(body.x, y, body.width, 1);
+        let is_sel = idx == selected;
+        let bg = if is_sel {
+            theme::BG_ACTIVE_TINT
+        } else {
+            theme::BG_CARD_INNER
+        };
+        let bg_style = Style::default().fg(theme::TEXT_PRIMARY).bg(bg);
+        frame.render_widget(Block::default().style(bg_style), row_rect);
+        hit_map.register(row_rect, MouseTarget::ToolsMitmExchangeRow(idx));
+
+        if is_sel {
+            frame.render_widget(
+                Block::default().style(Style::default().bg(theme::ACCENT)),
+                Rect::new(row_rect.x, row_rect.y, 1, 1),
+            );
+        }
+
+        let cx = row_rect.x + 2;
+        let cw = row_rect.width.saturating_sub(3);
+        if cw == 0 {
+            continue;
+        }
+        let w = usize::from(cw);
+        let method = format!(
+            "{:<6}",
+            if ex.method.is_empty() {
+                "HTTP"
+            } else {
+                &ex.method
+            }
+        );
+        let (status_str, status_color) = match (ex.status, ex.error.as_deref()) {
+            (Some(code), _) if code < 400 => (format!(" {code} "), theme::SUCCESS),
+            (Some(code), _) if code < 500 => (format!(" {code} "), theme::WARNING),
+            (Some(code), _) => (format!(" {code} "), theme::DANGER),
+            (None, Some(_)) => (" ERR ".to_owned(), theme::DANGER),
+            (None, None) => (" --- ".to_owned(), theme::TEXT_MUTED),
+        };
+        let right = match (ex.duration_ms, ex.error.as_deref()) {
+            (Some(ms), _) => format!(" {ms}ms"),
+            (None, Some(err)) => format!(" {}", theme::truncate_display(err, 18)),
+            (None, None) => String::new(),
+        };
+        let target_text = format!("{}{}", ex.host, ex.path);
+        let budget = w.saturating_sub(
+            theme::display_width(&method)
+                + theme::display_width(&status_str)
+                + theme::display_width(&right)
+                + 2,
+        );
+        let target_trunc = theme::truncate_display(&target_text, budget);
+        let gap = w.saturating_sub(
+            theme::display_width(&method)
+                + theme::display_width(&status_str)
+                + theme::display_width(&target_trunc)
+                + theme::display_width(&right)
+                + 2,
+        );
+        let line = Line::from(vec![
+            Span::styled(
+                method,
+                Style::default()
+                    .fg(theme::ACCENT)
+                    .bg(bg)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(" ", bg_style),
+            Span::styled(status_str, Style::default().fg(status_color).bg(bg)),
+            Span::styled(" ", bg_style),
+            Span::styled(target_trunc, bg_style),
+            Span::styled(" ".repeat(gap), bg_style),
+            Span::styled(right, Style::default().fg(theme::TEXT_MUTED).bg(bg)),
+        ]);
+        frame.render_widget(
+            Paragraph::new(line).style(bg_style),
+            Rect::new(cx, row_rect.y, cw, 1),
+        );
+    }
 }
 
 /// 二级子页 7：设置 -> 主题

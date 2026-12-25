@@ -27,6 +27,8 @@ pub enum ScrollRegion {
     ToolsRules,
     ToolsProviders,
     ToolsLogs,
+    ToolsTailnetPeers,
+    ToolsMitmExchanges,
     ToolsInfo,
     ModalList,
 }
@@ -136,6 +138,15 @@ pub enum MouseTarget {
     LogsPauseButton,
     LogsSearchButton,
     LogsClearButton,
+
+    /// Tools -> Core -> Tailscale（路线 2）交互目标。
+    ToolsTailnetPeerRow(usize),
+    ToolsTailnetClearExitButton,
+
+    /// Tools -> MITM（路线 2）交互目标。
+    ToolsMitmToggleCaptureButton,
+    ToolsMitmGenerateCaButton,
+    ToolsMitmExchangeRow(usize),
 }
 
 impl From<ImportField> for MouseTarget {
@@ -215,6 +226,12 @@ impl HitMap {
                 | MouseTarget::ToolsProviderUpdate(_)
                 | MouseTarget::ToolsProviderHealthcheck(_) => {
                     return Some(ScrollRegion::ToolsProviders);
+                }
+                MouseTarget::ToolsTailnetPeerRow(_) => {
+                    return Some(ScrollRegion::ToolsTailnetPeers);
+                }
+                MouseTarget::ToolsMitmExchangeRow(_) => {
+                    return Some(ScrollRegion::ToolsMitmExchanges);
                 }
                 _ => {}
             }

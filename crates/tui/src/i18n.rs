@@ -231,6 +231,12 @@ pub fn bottom_hint(tab: Tab, tools_subpage: ToolsSubpage, lang: UiLanguage) -> &
             "Esc 返回工具  h/l 规则与提供者  Enter/Space 切换  u 更新  t 检查  / 搜索  g Geo"
         }
         (Tab::Tools, ToolsSubpage::Dns, UiLanguage::ZhCn) => "Esc 返回工具  n DNS查询  f 清缓存",
+        (Tab::Tools, ToolsSubpage::Tailscale, UiLanguage::ZhCn) => {
+            "Esc 返回工具  j/k 选节点  Enter/Space 切换 Exit Node  c 清除出口  r 刷新"
+        }
+        (Tab::Tools, ToolsSubpage::Mitm, UiLanguage::ZhCn) => {
+            "Esc 返回工具  Enter/Space 开关抓包  g 生成 CA 证书  j/k 滚动会话  r 刷新"
+        }
         (Tab::Tools, _, UiLanguage::ZhCn) => "Esc 返回工具  Enter/Space 切换  f 清缓存  g 更新Geo",
 
         (Tab::Dashboard, _, UiLanguage::EnUs) => "1-6 Tab  m Mode  T/Space TUN  L LAN  r Refresh",
@@ -254,6 +260,12 @@ pub fn bottom_hint(tab: Tab, tools_subpage: ToolsSubpage, lang: UiLanguage) -> &
             "Esc Back  h/l Rules/Providers  Enter/Space Toggle  u Upd  t Check  / Filter  g Geo"
         }
         (Tab::Tools, ToolsSubpage::Dns, UiLanguage::EnUs) => "Esc Back  n DNS Query  f Flush Cache",
+        (Tab::Tools, ToolsSubpage::Tailscale, UiLanguage::EnUs) => {
+            "Esc Back  j/k Select Peer  Enter/Space Toggle Exit Node  c Clear Exit  r Refresh"
+        }
+        (Tab::Tools, ToolsSubpage::Mitm, UiLanguage::EnUs) => {
+            "Esc Back  Enter/Space Toggle Capture  g Generate CA  j/k Scroll  r Refresh"
+        }
         (Tab::Tools, _, UiLanguage::EnUs) => "Esc Back  Enter/Space Toggle  f Flush  g Geo",
     }
 }

@@ -299,14 +299,29 @@ fn render_sidebar(
         inner_w.saturating_sub(4),
     );
 
+    let has_faults = state
+        .runtime_info
+        .as_ref()
+        .is_some_and(|info| !info.faults.is_empty());
     let (dot, dot_color, status_text) = if state.connected {
         let label = t(state.language, "运行中", "Running");
         let text = if compact {
             label.to_owned()
+        } else if let Some(secs) = state.core_uptime_secs() {
+            format!(
+                "{} {}",
+                t(state.language, "内核", "Core"),
+                theme::format_duration_hms(secs)
+            )
         } else {
             format!("{label} {ver_str}")
         };
-        (icons::DOT_SOLID, theme::SUCCESS, text)
+        let color = if has_faults {
+            theme::WARNING
+        } else {
+            theme::SUCCESS
+        };
+        (icons::DOT_SOLID, color, text)
     } else {
         (
             icons::DOT_SOLID,
@@ -582,11 +597,25 @@ fn render_page_header(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_m
             x = x.saturating_add(rw).saturating_add(1);
         }
 
-        let badge = format!(" {} {} ", icons::DOT_SOLID, t(lang, "附着采样", "Session"));
+        let (badge, badge_style) = if state.capabilities.supports_persistent_traffic {
+            (
+                format!(
+                    " {} {} ",
+                    icons::DOT_SOLID,
+                    t(lang, "24h 持久化", "Persistent")
+                ),
+                Style::default().fg(theme::SUCCESS).bg(theme::BG_CARD_INNER),
+            )
+        } else {
+            (
+                format!(" {} {} ", icons::DOT_SOLID, t(lang, "附着采样", "Session")),
+                theme::muted_style(),
+            )
+        };
         let bw = theme::display_width(&badge) as u16;
         if x.saturating_add(bw + 1) <= max_x {
             frame.render_widget(
-                Paragraph::new(Span::styled(badge, theme::muted_style())),
+                Paragraph::new(Span::styled(badge, badge_style)),
                 Rect::new(x + 1, header_row.y, bw, 1),
             );
         }
