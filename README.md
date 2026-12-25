@@ -17,28 +17,55 @@
 
 `cordtui` 负责控制面交互与多订阅配置管理，数据面由上游 [Concord](https://github.com/concord-net/concord/releases) 内核在后台独立运行（退出 TUI 或断开 SSH 不中断代理）。
 
+### 一键安装（推荐）
+
+一键脚本会自动识别架构（`x86_64` / `aarch64`）、安装并校验上游 `concord` 内核（自动兼容新旧 glibc 环境，必要时拉取独立 Alpine musl 运行库零污染运行）、安装 `cordtui`、生成随机 `secret` 与安全默认配置（幂等不覆盖已有配置）并安装 `systemd` 服务单元：
+
 ```bash
-# 1. 安装上游 concord 内核至 /usr/local/bin/concord 并验证
-concord --version
+# 系统级一键安装（推荐无头 Linux Server，包含 systemd 服务）
+curl -fsSL https://raw.githubusercontent.com/Hero2633/cordtui/main/scripts/install.sh | sudo bash
 
-# 2. 从源码构建并安装 cordtui（需 Rust >= 1.85；旧 glibc 服务器可使用 musl 静态构建）
-cargo build --release -p cordtui-app
-sudo install -m 0755 target/release/cordtui /usr/local/bin/cordtui
+# 或在已克隆的仓库本地执行（离线/未发版环境可附加 --from-source）
+sudo ./scripts/install.sh
+sudo ./scripts/install.sh --from-source
 
-# 3. 准备 app.toml 后导入订阅、预校验并激活，随后启动后台 concord 与交互式 TUI
-cordtui profile import-url my-sub "https://example.com/subscribe?token=<your-token>"
-cordtui profile list
-cordtui profile validate <profile-id>
-cordtui profile activate <profile-id>
-cordtui status
+# 单用户模式安装（无需 root，安装至 $HOME/.local/bin 与 $XDG_CONFIG_HOME/cordtui）
+curl -fsSL https://raw.githubusercontent.com/Hero2633/cordtui/main/scripts/install.sh | bash -s -- --mode user
+```
+
+安装完成后，只需 3 步即可开始使用（以系统级 `systemd` 模式为例）：
+
+```bash
+# 1. 导入订阅
+sudo -u cordtui /usr/local/bin/cordtui --config /etc/cordtui/app.toml \
+  profile import-url my-sub "https://example.com/subscribe?token=<your-token>"
+
+# 2. 查看 ID 并激活配置（生成 /etc/cordtui/active.yaml）
+sudo -u cordtui /usr/local/bin/cordtui --config /etc/cordtui/app.toml profile list
+sudo -u cordtui /usr/local/bin/cordtui --config /etc/cordtui/app.toml profile activate <profile-id> || true
+
+# 3. 启动后台 concord 服务并进入交互式 TUI
+sudo systemctl enable --now concord.service
 cordtui
 ```
 
-完整的安装方式（含 `x86_64-unknown-linux-musl` 静态编译）、单用户与生产级 `systemd` 常驻部署、`app.toml` 全字段说明、TUI 交互与 CLI 子命令参考，请直接阅读 [**用户使用手册（docs/user-guide.md）**](docs/user-guide.md)。
+完整的安装方式（含一键脚本全部参数、手动构建与 `musl` 静态编译）、单用户与生产级 `systemd` 常驻部署、`app.toml` 全字段说明、TUI 交互与 CLI 子命令参考，请直接阅读 [**用户使用手册（docs/user-guide.md）**](docs/user-guide.md)。
 
 ## 卸载
 
-如需彻底移除 `cordtui`、`systemd` 服务、配置及状态数据（区分系统级与单用户两种部署模式），请参阅 [用户使用手册 · 完整卸载指南](docs/user-guide.md#8-完整卸载指南)。
+提供安全的一键卸载脚本（默认保留配置目录与订阅数据，防止误删；传入 `--purge` 可连同配置、订阅数据与系统用户一并清除）：
+
+```bash
+# 安全卸载（保留 /etc/cordtui 与 /var/lib/cordtui 配置数据）
+curl -fsSL https://raw.githubusercontent.com/Hero2633/cordtui/main/scripts/uninstall.sh | sudo bash
+# 或本地执行
+sudo ./scripts/uninstall.sh
+
+# 彻底卸载（含配置目录、订阅数据与 cordtui 系统用户；非交互管道需加 --yes）
+sudo ./scripts/uninstall.sh --purge
+```
+
+更多卸载选项（`--mode user`、`--keep-concord`、`--dry-run`）与手动卸载步骤，请参阅 [用户使用手册 · 完整卸载指南](docs/user-guide.md#8-完整卸载指南)。
 
 ## 文档索引
 

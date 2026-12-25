@@ -35,7 +35,59 @@
 
 ## 2. 安装指南
 
-### 2.1 安装上游 `concord` 内核
+### 2.1 一键安装（推荐）
+
+仓库内置了幂等、安全的生产级安装脚本 [scripts/install.sh](../scripts/install.sh)，可一次性完成以下工作：
+
+- 自动识别 Linux CPU 架构（`x86_64` / `aarch64`）与宿主机 glibc 版本；
+- 自动下载并校验上游 `concord` 内核（`SHA256SUMS`）：glibc `>= 2.39` 时优先安装 `gnu` 包并实测验证；旧 glibc 或运行校验失败时自动切换官方 `musl` 包，必要时从 Alpine v3.21 官方仓库拉取 `musl` / `libgcc` / `libstdc++` 至独立目录并生成 wrapper，**零系统库污染**；
+- 自动安装 `cordtui`（优先级：`--cordtui-bin` > `--from-source` > GitHub Release 预编译包并校验 `SHA256SUMS` > 本地仓库自动回退源码构建）；
+- 幂等初始化配置目录、`app.toml`（自动生成随机 `secret`，绝不覆盖已有文件）、`overrides.yaml`（默认 `tun.enable: false` 防止远程 SSH 断联）以及 `systemd` 服务单元（尚未导入订阅时不强行启动服务）。
+
+#### 远程一键安装
+
+```bash
+# 生产级系统部署（安装到 /usr/local/bin、/etc/cordtui、/var/lib/cordtui 与 systemd）
+curl -fsSL https://raw.githubusercontent.com/Hero2633/cordtui/main/scripts/install.sh | sudo bash
+
+# 单用户部署（无需 root，安装到 $HOME/.local/bin 与 $XDG_CONFIG_HOME/cordtui）
+curl -fsSL https://raw.githubusercontent.com/Hero2633/cordtui/main/scripts/install.sh | bash -s -- --mode user
+```
+
+#### 本地仓库安装与常用选项
+
+```bash
+# 在仓库根目录执行系统级安装
+sudo ./scripts/install.sh
+
+# 先演练查看将执行的操作（不修改系统文件）
+./scripts/install.sh --mode system --dry-run
+
+# 本地从源码编译安装（适用于未发版或自定义构建环境）
+sudo ./scripts/install.sh --from-source
+
+# 直接安装本地已有二进制且跳过上游 concord 安装
+./scripts/install.sh --mode user --skip-concord --cordtui-bin ./target/release/cordtui
+```
+
+#### 常用参数速查
+
+| 参数 | 说明 |
+| :--- | :--- |
+| `--mode system\|user` | 指定部署模式；默认在 root/`sudo` 下为 `system`，非 root 需使用 `sudo` 或 `--mode user` |
+| `--cordtui-version <tag>` | 指定 `cordtui` Release 版本号（默认查最新 Release；可用 `CORDTUI_REPO` 覆盖仓库） |
+| `--concord-version <tag>` | 指定 `concord` Release 版本号（默认查 `concord-net/concord` 最新 Release；可用 `CONCORD_REPO` 覆盖仓库） |
+| `--cordtui-bin <path>` | 直接安装本地已有 `cordtui` 二进制文件 |
+| `--from-source` | 在本地仓库执行 `cargo build --release -p cordtui-app` 构建安装 |
+| `--skip-concord` | 跳过上游 `concord` 内核安装 |
+| `--skip-systemd` | 跳过 `systemd` unit 文件安装（仅 `system` 模式生效） |
+| `--dry-run` | 演练模式，仅输出计划动作，不写入任何文件 |
+
+> **提示**：使用一键安装完成后，可直接跳至第 3 节中对应模式的「导入订阅 → 激活配置 → 启动服务与进入 TUI」步骤。
+
+---
+
+### 2.2 手动安装上游 `concord` 内核（进阶参考）
 
 `cordtui` 不内置代理内核，需先安装上游 `concord` 可执行文件：
 
@@ -55,7 +107,7 @@ concord --version
 
 ---
 
-### 2.2 安装 `cordtui`
+### 2.3 手动从源码构建安装 `cordtui`（进阶参考）
 
 从源码构建 `cordtui` 需要 Rust 工具链（`rust-version >= 1.85`，Rust Edition 2024）。
 
@@ -599,9 +651,34 @@ tail -f /tmp/cordtui-debug.log
 
 ## 8. 完整卸载指南
 
-请按你当初采用的部署模式执行对应清理步骤。
+### 8.1 一键卸载（推荐）
 
-### 8.1 卸载系统级 `systemd` 部署
+仓库提供安全的一键卸载脚本 [scripts/uninstall.sh](../scripts/uninstall.sh)。默认仅停止并移除 `systemd` 服务与程序二进制，**保留配置目录与订阅数据**以防误删；传入 `--purge` 后才会彻底清理配置、订阅与系统用户。
+
+```bash
+# 1. 安全卸载（自动识别部署模式，保留配置与订阅数据）
+curl -fsSL https://raw.githubusercontent.com/Hero2633/cordtui/main/scripts/uninstall.sh | sudo bash
+# 或在仓库本地执行
+sudo ./scripts/uninstall.sh
+
+# 2. 彻底卸载系统级部署（含 /etc/cordtui、/var/lib/cordtui 与 cordtui 系统用户）
+sudo ./scripts/uninstall.sh --mode system --purge
+
+# 3. 彻底卸载单用户部署（跳过交互式确认）
+./scripts/uninstall.sh --mode user --purge --yes
+
+# 4. 仅卸载 cordtui，保留上游 concord 内核
+sudo ./scripts/uninstall.sh --keep-concord
+
+# 5. 演练卸载步骤（不删除任何文件）
+./scripts/uninstall.sh --mode system --purge --yes --dry-run
+```
+
+> **提示**：通过 `curl ... | sudo bash -s -- --purge --yes` 在非交互管道中执行彻底卸载时，必须显式附加 `--yes` 确认。
+
+---
+
+### 8.2 手动卸载系统级 `systemd` 部署（参考）
 
 ```bash
 # 1. 停止并禁用定时任务与常驻服务
@@ -630,7 +707,7 @@ sudo userdel cordtui 2>/dev/null || true
 sudo groupdel cordtui 2>/dev/null || true
 ```
 
-### 8.2 卸载单用户部署
+### 8.3 手动卸载单用户部署（参考）
 
 ```bash
 # 1. 停止后台运行的 concord 进程
