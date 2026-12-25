@@ -83,7 +83,7 @@
 - [x] **UI-3 — 全页面视觉与交互统一重构及 `TestBackend` 集成测试**
   - 交付：`crates/tui` 全页面视觉与交互统一升级——Proxies 顶部策略组胶囊 + 多列节点卡片网格 + **鼠标单击直接切换**、Profiles 2 列订阅卡片带流量/到期进度条、Connections / Logs / Tools(Settings) / 悬浮命令面板与弹窗统一样式，并补齐覆盖新布局与鼠标交互的全套 `TestBackend` 集成测试。
   - DoD：键盘与鼠标操作完全对等，弹窗遮罩反向命中拦截验证通过，`cargo test -p cordtui-tui` 全绿。
-- [ ] **UI-4 — Workspace 门禁验收与远端 AMD Linux 实机全链路实测**
+- [x] **UI-4 — Workspace 门禁验收与远端 AMD Linux 实机全链路实测**
   - 交付：通过全 Workspace 格式化/静态检查/测试/脱敏门禁，并在远端 AMD Linux 虚拟机使用真实订阅完成全链路实测（验证新 FlClash UI 渲染、国旗/出口 IP/2×2 服务延迟探针、鼠标单击切节点、中英双语热切换及 T7 空闲 CPU < 1%、内存 < 15 MB 性能指标）。
   - DoD：全链路实测报告确认无回归，同步更新任务勾选状态与交接文档。
 
