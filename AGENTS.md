@@ -7,9 +7,9 @@
 - **项目名称**：`cordtui`（独立开源项目，`GPL-3.0-or-later`，与 Concord 及 FlClash 官方无隶属关系）。
 - **目标场景**：无头 Linux Server 终端代理客户端（Rust + `ratatui` + `crossterm` + `tokio`），驱动上游 Concord 内核，提供键盘快捷键 + 鼠标点击/滚轮 + 命令面板体验。
 - **双路线演进策略**：
-  - **路线 1（当前主线）**：`systemd` 托管 `concord run` + `cordtui` 直连本机 REST/WebSocket（无需中间层，快速交付 90% 高频能力）。
-  - **路线 2（平滑演进）**：`systemd` 托管 `cordd` + Concord 原生 IPC / JSON-RPC 2.0（解锁 DNS 流、MITM、Tailnet、增量连接流、纯 Unix Socket 隔离）。
-- **当前阶段**：**Phase 2.6（`FL-1`~`FL-4`）及 CLI `upgrade`/`uninstall` 自管理子命令已全部完成并通过远端 AMD Linux 真机 6 大页面全链路实测 → 下一断点为 Phase 3（路线 2 `cordd` + 原生 JSON-RPC 2.0，`T12` 起步）**（Phase 1 `T1`~`T7`、Phase 2 `T8`~`T11` 及 Phase 2.5 `UI-1`~`UI-4` 已全部完成验收）。断点交接请先核对 [docs/roadmap.md](docs/roadmap.md)（已完成记录与 `T12`~`T14` 队列）与 [docs/route1-gaps.md](docs/route1-gaps.md)（FlClash 六大页面精确能力边界及路线 2 补齐映射），再进入对应 Crate 开发。
+  - **路线 1（独立模式）**：`systemd` 托管 `concord run` + `cordtui` 直连本机 REST/WebSocket（无需中间层，轻量部署，默认向后兼容）。
+  - **路线 2（守护进程模式）**：`systemd` 托管 `cordd` + Concord 原生 IPC / JSON-RPC 2.0（解锁实时 DNS 流、24h 持久化流量账本、精确内核运行时长、原生探针、MITM、Tailnet、增量连接流与纯 Unix Socket 隔离）。
+- **当前阶段**：**Phase 3（路线 2 `T12`~`T14`：`concord-ipc` + `cordd` + `backend-daemon` + TUI 能力解锁与打包部署）已全部完成，并通过全 8-crate Workspace 门禁、代码审查修复及远端 Linux 真机全链路实测**（Phase 1 `T1`~`T7`、Phase 2 `T8`~`T11`、Phase 2.5 `UI-1`~`UI-4`、Phase 2.6 `FL-1`~`FL-4` 及 CLI `upgrade`/`uninstall`、`sysproxy` 均已完成验收）。后续维护请核对 [docs/roadmap.md](docs/roadmap.md)、[docs/concord-protocol.md](docs/concord-protocol.md) 与 [docs/route1-gaps.md](docs/route1-gaps.md)。
 
 ## 2. 新 Agent 按需阅读路径
 
@@ -26,11 +26,14 @@
 
 ```text
 crates/
-├── domain/          # 领域模型 + CoreBackend Trait + BackendCapabilities + BackendError
+├── domain/          # 领域模型 + CoreBackend/ProfileStore Trait + BackendCapabilities + daemon_proto + BackendError
+├── concord-ipc/     # 路线 2：concord-ipc/1 双向 HMAC 握手、JSON-RPC 2.0、$/credit 背压流与子进程托管
+├── cordd/           # 路线 2：常驻守护进程（二进制名：cordd），托管 concord、24h TrafficLedger 与 ctl.sock 服务
 ├── backend-rest/    # 路线 1：HTTP/WS 对接 concord external-controller
-├── profile-store/   # 多订阅存储、覆写合并、concord -t 校验、原子落盘
+├── backend-daemon/  # 路线 2：Unix Socket 客户端对接 cordd ctl.sock（CoreBackend + DaemonProfileStore）
+├── profile-store/   # 多订阅存储、覆写合并、宿主模式控制器剥离、concord -t 校验、原子落盘
 ├── tui/             # ratatui 渲染、TEA 状态机、HitMap 鼠标命中、快捷键与命令面板
-└── app/             # CLI 参数解析与依赖装配入口（二进制名：cordtui）
+└── app/             # CLI 参数解析与双后端依赖装配入口（二进制名：cordtui）
 ```
 
 **强制依赖边界（违规禁止合入）**：
@@ -38,10 +41,13 @@ crates/
 | Crate | 允许依赖的内部 Crate | 严禁依赖 |
 | :--- | :--- | :--- |
 | `domain` | 无 | 任何网络库（`reqwest`/`tungstenite`）、`ratatui`、`crossterm`、文件系统 I/O |
-| `backend-rest` | `domain` | `tui`、`profile-store`、Concord Rust crate |
-| `profile-store` | `domain` | `tui`、`backend-rest` |
-| `tui` | `domain` | `backend-rest`、`reqwest`、`tokio-tungstenite`、原始外部 JSON 结构体 |
-| `app` | 全部内部 Crate | 业务逻辑堆砌（仅做 CLI 解析、配置加载与依赖注入） |
+| `concord-ipc` | 无 | 任何其他内部 Crate、Concord Rust crate、`ratatui`、`reqwest` |
+| `cordd` | `domain`、`concord-ipc`、`profile-store` | `tui`、`backend-rest`、`backend-daemon`、Concord Rust crate |
+| `backend-rest` | `domain` | `tui`、`profile-store`、`concord-ipc`、`cordd`、`backend-daemon`、Concord Rust crate |
+| `backend-daemon` | `domain` | `tui`、`profile-store`、`backend-rest`、`concord-ipc`、`cordd`、Concord Rust crate |
+| `profile-store` | `domain` | `tui`、`backend-rest`、`backend-daemon`、`concord-ipc`、`cordd` |
+| `tui` | `domain` | `backend-rest`、`backend-daemon`、`concord-ipc`、`cordd`、`reqwest`、`tokio-tungstenite`、原始外部 JSON 结构体 |
+| `app` | `domain`、`backend-rest`、`backend-daemon`、`profile-store`、`tui` | `concord-ipc`、`cordd`、业务逻辑堆砌（仅做 CLI 解析、配置加载与依赖注入） |
 
 ## 4. 最高优先级工程红线
 
@@ -63,7 +69,7 @@ crates/
 ## 5. 代码与提交规范
 
 - **语言约定**：代码标识符与英文 README 使用英文；中文文档、复杂意图注释使用简体中文。注释只写“为什么”，不复述代码字面含义。
-- **错误处理**：库 crate（`domain`/`backend-rest`/`profile-store`/`tui`）使用 `thiserror` 明确错误类型；`app` 入口使用 `anyhow`；生产代码禁止未说明原因的 `unwrap()` / `expect()`。
+- **错误处理**：库 crate（`domain`/`concord-ipc`/`backend-rest`/`backend-daemon`/`profile-store`/`tui`）使用 `thiserror` 明确错误类型；二进制入口（`app`/`cordd`）使用 `anyhow`；生产代码禁止未说明原因的 `unwrap()` / `expect()`。
 - **分支与提交**：`main` 保持始终可编译通过；分支按 `feat/<name>`、`fix/<name>`、`docs/<name>` 命名；提交信息遵循 Conventional Commits（`<type>(<scope>): <summary>`）。
 - **任务进度勾选同步**：每完成一个 Roadmap 任务（如 `T1`、`T2`…）并通过验收后，必须在同一任务的收尾提交中立即将 [docs/roadmap.md](docs/roadmap.md) 对应条目勾选为 `- [x]`，并同步更新本文件第 1 节的「当前阶段」进度（以及必要时的 [README.md](README.md) 状态说明），确保文档与实际进度严格一致。
 - **作者提交签名（DCO `Signed-off-by`）**：所有提交必须附加作者个人 DCO 签名（统一使用 `git commit -s` 自动生成 `Signed-off-by: <Author Name> <<Author Email>>`）。

@@ -108,7 +108,7 @@
 
 ---
 
-### Phase 3：路线 2 原生守护进程演进（v0.3.0+）
-- [ ] **T12 — 新增 `crates/concord-ipc`**：实现 `concord-ipc/1` 双向 HMAC 握手、4 字节小端帧、JSON-RPC 2.0 请求/取消、`$/credit` 背压流与 `schema/api.json` 契约测试。
-- [ ] **T13 — 新增 `crates/cordd`**：守护进程托管 `concord` 子进程与 `profile-store`，实现 `seq` 状态同步、`source: replay` 快速恢复、按需引用计数流扇出与后台定时更新订阅。
-- [ ] **T14 — 新增 `crates/backend-daemon`**：实现 `CoreBackend` Trait 对接 `/run/cordtui/ctl.sock`，按 `BackendCapabilities` 解锁 `dns.watch`、出口探针、历史流量、MITM 与 Tailnet 视图。
+### Phase 3：路线 2 原生守护进程演进（v0.3.0+，已完成）
+- [x] **T12 — 新增 `crates/concord-ipc`**：实现 `concord-ipc/1` 双向 HMAC 握手、4 字节小端帧、JSON-RPC 2.0 请求/取消（`$/cancel`）、`$/credit` 背压流、44 个核心方法强类型 DTO 与上游 `schema/api.json` 契约测试。
+- [x] **T13 — 新增 `crates/cordd`**：守护进程托管 `concord` 子进程与 `profile-store`（宿主模式剥离外部控制器），实现 `seq` 四步状态同步与 `Resync` 自愈、`source: replay` 快速恢复、24h 持久化 `TrafficLedger`、按需引用计数流扇出、后台定时更新订阅与 `/run/cordtui/ctl.sock` 多客户端控制面。
+- [x] **T14 — 新增 `crates/backend-daemon` 与 TUI/CLI/部署收口**：实现 `CoreBackend` 与 `ProfileStore` 远程代理对接 `ctl.sock`，按 `BackendCapabilities` 解锁精确内核运行时长、`dns.watch` 实时流、24h 持久化流量报表、原生探针、MITM 与 Tailnet 视图，并补齐 `cordd.service`、`install.sh --backend daemon`、`release.yml` 与 `upgrade`/`uninstall` 支持。

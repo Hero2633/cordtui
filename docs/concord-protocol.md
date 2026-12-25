@@ -72,38 +72,46 @@
 
 ## 二、路线 2：宿主托管模式与原生 IPC / JSON-RPC 2.0 契约
 
-> 本节用于 Phase 3 开发 `crates/concord-ipc` 与 `crates/cordd`。
+> 本节为 `crates/concord-ipc` 与 `crates/cordd` 的已核实协议契约（对照上游 `schema/api.json` 及 `crates/ipc`、`crates/message`、`crates/proto` 源码）。
 
 ### 1. 进程启动与反向连接
-1. `cordd` 在 `0700` 私有目录监听 Unix Domain Socket（权限 `0600`），生成 32 位小写十六进制 `token`。
-2. `cordd` 启动 `concord <socket_path>`（唯一位置参数），向子进程 `stdin` 写入 `<token>\n` 后关闭 `stdin`。
+1. `cordd` 在 `0700` 私有目录监听 Unix Domain Socket（权限 `0600`），生成 32 字节小写十六进制 ASCII `token`（`[0-9a-f]{32}`）。
+2. `cordd` 启动 `concord <socket_path>`（唯一位置参数），向子进程 `stdin` 写入 `<token>\n`（上游行上限 34 字节）后立即关闭 `stdin`。
 3. `concord` 反向 `dial` 该 Socket，并作为发起方（Initiator）启动握手。
-4. **生命周期绑定**：当且仅当该条 IPC 连接断开（或收到 SIGTERM/SIGINT）时，`concord` 自动清理 TUN 路由并退出。
+4. **生命周期绑定**：当且仅当该条 IPC 连接断开（或收到 SIGTERM/SIGINT）时，`concord` 自动清理 TUN 路由并退出（清理超时 3s）。
 
 ### 2. `concord-ipc/1` 双向 HMAC-SHA256 握手
-- 常量：`LABEL = b"concord-ipc/1"`、`NONCE_LEN = 16`、`PROOF_LEN = 32`、`INITIATOR_ROLE = 1u8`、`RESPONDER_ROLE = 2u8`。
+- 常量：`LABEL = b"concord-ipc/1"`、`NONCE_LEN = 16`、`PROOF_LEN = 32`、`INITIATOR_ROLE = 1u8`（Core）、`RESPONDER_ROLE = 2u8`（Host）、`HANDSHAKE_TIMEOUT = 5s`。
+- **HMAC Key**：直接使用 `token` 的 **32 字节 UTF-8 ASCII 字节**（`token.as_bytes()`，而非 hex 解码后的 16 字节）。
 - `proof(role, init_nonce, resp_nonce) = HMAC-SHA256(key = token.as_bytes(), data = LABEL || role || init_nonce || resp_nonce)`。
-- 交互流程（均封装在长度前缀帧中）：
-  1. Core → Host：发送 16 字节随机 `init_nonce`。
-  2. Host → Core：生成 16 字节随机 `resp_nonce`，回复 `resp_nonce || proof(2, init_nonce, resp_nonce)`（共 48 字节）。
-  3. Core → Host：校验 Host proof 后，回复 `proof(1, init_nonce, resp_nonce)`（32 字节）。
-  4. Host 使用常量时间比较校验 Core proof，通过后进入 JSON-RPC 2.0 会话。
+- 交互流程（**每条握手消息均带 4 字节小端 `u32` 长度前缀**）：
+  1. Core → Host：`len=16 (u32 LE)` + 16 字节随机 `init_nonce`。
+  2. Host → Core：`len=48 (u32 LE)` + `resp_nonce[16] || proof(2, init_nonce, resp_nonce)[32]`。
+  3. Core → Host：校验 Host proof 后，回复 `len=32 (u32 LE)` + `proof(1, init_nonce, resp_nonce)[32]`。
+  4. Host 使用常量时间比较（`verify_slice`）校验 Core proof，通过后进入 JSON-RPC 2.0 会话。
 
-### 3. 帧格式与 JSON-RPC 2.0 会话
-- **帧格式**：4 字节小端无符号整数（payload 长度）+ UTF-8 JSON 字节流。
-- **协议版本**：`PROTOCOL_VERSION = 1`。
+### 3. 帧格式、协议限制与标准启动序列
+- **帧格式**：4 字节小端无符号整数 `u32`（payload 长度）+ UTF-8 JSON 字节流。
+- **协议版本与常量**：`PROTOCOL_VERSION = 1`、`MAX_MESSAGE = 64 MiB`（Host→Core）、`MAX_REPLY = 1 GiB`（Core→Host）、`MAX_BATCH_BYTES = 51_200`、`DEFAULT_CREDIT = 4`、`DEFAULT_BATCH_MS = 16`、`MAX_INFLIGHT = 200`、`WRITE_TIMEOUT = 10s`。
 - **标准启动序列**：
-  1. `core.hello`（协商协议版本、能力集与 `limits.maxMessage`）
-  2. `core.init`（传入工作目录 `home`）
-  3. `config.apply`（`source` 支持 `whole` 带路径与 `sha256`、`fallback`、或重启秒级恢复的 `replay`）
-  4. `engine.start`（打开监听端口与 TUN，并通过 `engine.state` 检查 `faults`）
+  1. `core.hello`（协商协议版本、能力集 `methods`/`features` 与 `limits.maxMessage`）
+  2. `core.init`（传入工作目录 `home`；`config.apply(whole)` 路径应保持位于 `home` 目录内以兼容特权模式校验）
+  3. `config.apply`（`source` 支持 `whole`、`fallback` 或重启秒级恢复的 `replay`；仅当 `hello.features.checksProfileSha256 == true` 时附带 `whole.sha256`，以同时兼容 `v0.1.1+3` 与最新 `main`）
+  4. `engine.start`（传入空对象 `{}` 双向兼容 `v0.1.1+3` 与 `main`，打开监听端口与 TUN，并通过 `engine.state` 持续跟踪运行状态与 `faults`）
 
-### 4. 原生流订阅、背压（`$/credit`）与 `seq` 同步
-- 订阅流开启后，消费端通过发送 `$/credit` 授予额度；无额度时内核不产生事件。
-- 各流策略：
+### 4. JSON-RPC 2.0 取消、背压（`$/credit`）、接口差异与 `seq` 同步
+- **请求与流取消**：统一使用通知方法 **`$/cancel`**（而非 `$/cancelRequest`），参数为 `{"id": <req_id>}`；取消流订阅同样发送 `$/cancel` 并携带开启该流时的请求 `id`。
+- **背压流（`$/credit`）**：订阅流开启后，消费端发送 `{"method":"$/credit","params":{"sub":<u64>,"n":<u64>}}` 授予额度（`n=0` 立即冲刷当前批处理窗口而不增额）；无额度时内核不产生事件。
+- **与 REST 端点的精确接口差异（实核纠偏）**：
+  - **内存与运行统计**：无 `memory.watch` 流；统一通过 unary 方法 **`core.stats`**（`{ view?: "summary" | "detail" }`）轮询获取 `rss`、`process` 等指标。
+  - **缓存清理**：无 `cache.*` 命名空间；对应方法为 **`dns.clearCache`** 与 **`dns.flushFakeIp`**。
+  - **规则管理**：原生 IPC `rule.*` 仅提供 **`rule.list`**，不提供 `rule.disable`（规则启禁用需通过 profile 覆写 + `config.apply` 或路线 1 REST 处理）。
+  - **Geo 更新**：`geo.update` 接收数据库名 `MMDB`、`ASN`、`GEOSITE`。
+  - **MITM 抓包控制**：通过 `mitm.certificate` / `mitm.generateCertificate` / `mitm.query` 查询与管理证书及会话，通过 `config.patch` 的 `options.mitmCapture` 开关捕获。
+- **各流策略**：
   - **`Latest`**（仅保留最新值）：`traffic.watch`、`proxy.watch`、`route.watch`、`engine.state`、`mesh.watch`
   - **`DropOldest`**（队列满丢弃最老条并上报丢弃计数）：`log.watch`、`dns.watch`
-  - **`Resync`**（溢出要求消费端重新拉取完整快照）：`connection.watch`、`events.watch`
+  - **`Resync`**（溢出要求消费端重新拉取完整快照）：`connection.watch`、`events.watch`、`delay.run`
 - **多端状态一致（`seq` 四步法）**：
   1. 打开 `events.watch (state: true)`；
   2. 调用 `config.general` 获取当前配置、节点选择及基准 `seq`；

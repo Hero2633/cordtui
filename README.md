@@ -2,16 +2,16 @@
 
 面向无头 Linux Server 的高性能终端代理客户端，基于 Rust (`ratatui`) 构建，用于驱动与控制 [Concord](https://github.com/concord-net/concord) 内核。
 
-> **当前状态（路线 1 全面完成：T1~T11 + Phase 2.5/2.6 FlClash 六大页面 1:1 对齐与零错位图标重塑全部真机验收通过）**：已交付无硬边框暖碳黑 + 琥珀橙 FlClash 六大主页面（仪表盘 / 代理 / 配置 / 请求 / 流量统计 / 工具）、纯单宽零错位图标体系、中英双语热切换、出口 IP/国旗与 2×2 服务探针、真实 DNS 查询与热点主机、日/周/月流量统计、多订阅管理、非交互 CLI、一键安装脚本以及内置 `upgrade` / `uninstall` 自管理子命令；路线 1 协议受限项见 [docs/route1-gaps.md](docs/route1-gaps.md)，后续按 [docs/roadmap.md](docs/roadmap.md) 推进 Phase 3（路线 2 `cordd` 与原生 JSON-RPC 2.0）。
+> **当前状态（Phase 1~3 全量完成：路线 1 REST 与路线 2 `cordd` 原生 IPC 双后端全部真机验收通过）**：已交付无硬边框暖碳黑 + 琥珀橙 FlClash 六大主页面（仪表盘 / 代理 / 配置 / 请求 / 流量统计 / 工具）、纯单宽零错位图标体系、中英双语热切换、多订阅管理、非交互 CLI、一键安装脚本以及内置 `upgrade` / `uninstall` / `sysproxy` 子命令；启用 **路线 2（`cordd` + 原生 JSON-RPC 2.0）** 后进一步解锁精确内核运行时长、`dns.watch` 全流量实时 DNS 流、24h 持久化流量账本（跨重启恢复）、内核原生探针、Tailscale 与 MITM 面板及纯 Unix Socket 隔离（详见 [docs/route1-gaps.md](docs/route1-gaps.md) 与 [docs/roadmap.md](docs/roadmap.md)）。
 >
 > 本项目为独立开源项目，采用 **GPL-3.0-or-later** 协议发布，与 Concord 及 FlClash 官方无隶属关系。
 
 ## 特性目标
 
-- **专为无头 Linux 设计**：脱离桌面与图形库依赖，后台由 `systemd` 托管内核，TUI 随时附着与退出不中断代理。
-- **现代终端交互**：支持键盘快捷键、鼠标点击/滚轮与命令面板，复刻桌面代理客户端核心功能（概览、节点切换与并发测速、多订阅配置管理、实时连接、实时日志、参数热修改）。
-- **低资源占用**：事件驱动差异渲染、按需流式订阅、异步并发测速。
-- **平滑演进架构**：当前路线 1 直连本机 REST/WebSocket，通过 `CoreBackend` 抽象层隔离底层协议，后续可无痛演进至路线 2（常驻守护进程 `cordd` + Concord 原生 JSON-RPC 2.0），且对上游内核零侵入。
+- **专为无头 Linux 设计**：脱离桌面与图形库依赖，后台由 `systemd` 托管 `concord.service`（路线 1）或 `cordd.service`（路线 2），TUI 随时附着与退出不中断代理。
+- **现代终端交互**：支持键盘快捷键、鼠标点击/滚轮与命令面板，复刻桌面代理客户端核心功能（概览、节点切换与并发测速、多订阅配置管理、实时连接与 DNS 流、24h 流量统计、实时日志、参数热修改、Tailscale 与 MITM）。
+- **低资源占用**：事件驱动差异渲染、按需流式订阅（退订自动 `$/cancel`）、异步并发测速。
+- **双后端无缝切换**：支持路线 1（直连本机 REST/WebSocket，默认向后兼容）与路线 2（常驻守护进程 `cordd` + Concord 原生 IPC / JSON-RPC 2.0，纯 Unix Socket 隔离无 HTTP 控制器暴露），通过 `CoreBackend` 能力协商动态解锁界面，对上游内核零侵入。
 
 ## 快速安装与上手
 
@@ -22,18 +22,40 @@
 一键脚本会自动识别架构（`x86_64` / `aarch64`）、安装并校验上游 `concord` 内核（自动兼容新旧 glibc 环境，必要时拉取独立 Alpine musl 运行库零污染运行）、安装 `cordtui`、生成随机 `secret` 与安全默认配置（幂等不覆盖已有配置）并安装 `systemd` 服务单元：
 
 ```bash
-# 系统级一键安装（推荐无头 Linux Server，包含 systemd 服务）
+# 系统级一键安装（路线 1 默认 REST 模式，包含 systemd 服务）
 curl -fsSL https://raw.githubusercontent.com/Hero2633/cordtui/main/scripts/install.sh | sudo bash
 
+# 系统级一键安装（路线 2 cordd 原生 IPC 守护进程模式，解锁全量高级特性）
+curl -fsSL https://raw.githubusercontent.com/Hero2633/cordtui/main/scripts/install.sh | sudo bash -s -- --backend daemon
+
 # 或在已克隆的仓库本地执行（离线/未发版环境可附加 --from-source）
-sudo ./scripts/install.sh
-sudo ./scripts/install.sh --from-source
+sudo ./scripts/install.sh --backend daemon --from-source
 
 # 单用户模式安装（无需 root，安装至 $HOME/.local/bin 与 $XDG_CONFIG_HOME/cordtui）
 curl -fsSL https://raw.githubusercontent.com/Hero2633/cordtui/main/scripts/install.sh | bash -s -- --mode user
 ```
 
-安装完成后，只需 3 步即可开始使用（以系统级 `systemd` 模式为例）：
+安装完成后，只需 3 步即可开始使用：
+
+**方式 A：路线 2 守护进程模式（`--backend daemon`，推荐）**
+
+```bash
+# 1. 启动后台 cordd 守护进程（托管 concord 子进程并暴露 /run/cordtui/ctl.sock）
+sudo systemctl enable --now cordd.service
+
+# 2. 导入订阅
+sudo -u cordtui /usr/local/bin/cordtui --config /etc/cordtui/app.toml \
+  profile import-url my-sub "https://example.com/subscribe?token=<your-token>"
+
+# 3. 激活配置（自动剥离 external-controller 并热生效）并进入交互式 TUI
+sudo -u cordtui /usr/local/bin/cordtui --config /etc/cordtui/app.toml profile list
+sudo -u cordtui /usr/local/bin/cordtui --config /etc/cordtui/app.toml profile activate <profile-id>
+cordtui
+# 也可通过命令行显式指定模式与 Socket：
+# cordtui --backend-mode daemon --socket /run/cordtui/ctl.sock status --json
+```
+
+**方式 B：路线 1 独立 REST 模式（默认）**
 
 ```bash
 # 1. 导入订阅

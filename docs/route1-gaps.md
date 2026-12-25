@@ -2,10 +2,11 @@
 
 本文档对照 FlClash 桌面端核心界面细节，系统记录 `cordtui` 在**路线 1（独立运行 `concord run` + 本机 REST/WebSocket 控制面）**下暂时无法原生实现或能力受限的项目，明确每一项的协议受限依据、路线 1 的工程降级/替代方案，以及在**路线 2（`cordd` 常驻守护进程 + Concord 原生 IPC / JSON-RPC 2.0）**下的补齐接口与路线图任务编号。
 
-> **依据基线**：
+> **依据基线与当前状态**：
 > - Concord 协议契约：[docs/concord-protocol.md](concord-protocol.md)（第一、二节）
 > - 后端能力协商定义：`BackendCapabilities`（`crates/domain/src/backend.rs`）
-> - 路线图任务队列：[docs/roadmap.md](roadmap.md)（Phase 2.5 `UI-1`~`UI-4`、Phase 2.6 `FL-1`~`FL-4` 与 Phase 3 `T12`~`T14`）
+> - 路线图任务队列：[docs/roadmap.md](roadmap.md)（Phase 2.5 `UI-1`~`UI-4`、Phase 2.6 `FL-1`~`FL-4` 与 Phase 3 `T12`~`T14` 均已验收完成）
+> - **路线 2 已落地**：启用 `cordd` + `--backend-mode daemon`（连接 `/run/cordtui/ctl.sock`）后，下表第 1~4、6~9 项受限能力均已按 `BackendCapabilities::daemon_native()` 自动解锁；唯独规则启禁用因上游原生 IPC 仅提供 `rule.list`（无 `rule.disable`），在 daemon 模式下返回明确的 `Unsupported("rule disable")` 提示。
 
 ---
 
@@ -203,4 +204,4 @@ Phase 2.6 按 FlClash 真实信息架构 1:1 复刻全部 6 大主页面。下�
 
 1. **禁止硬编码后端类型**：`crates/tui` 仅读取 `CoreBackend::capabilities()` 返回的 `BackendCapabilities`，严禁通过“是否 REST 后端”写分支逻辑。
 2. **保留 1:1 入口并如实标注降级语义**：对于路线 1 受限但属于 FlClash 六大主页架构的入口（「工具 → MITM」、「工具 → 核心 → Tailscale」），保留 1:1 导航入口并按 `BackendCapabilities` 展示路线 2 解锁提示；对于路线 1 降级采样数据（会话时长、客户端附着采样 `TrafficLedger`、活跃连接派生的抓包概览、公开 GeoIP 探测结果），文案必须准确反映数据来源，绝不在 UI 上伪装成内核原生持久化数据。
-3. **路线 2 增量解锁检查**：当 `T12`~`T14` 落地并切换 `BackendCapabilities::daemon_native()` 时，本文档第 1~9 项中对应的受限项将按能力位逐一解锁，并同步更新本文档与 [docs/roadmap.md](roadmap.md)。
+3. **路线 2 能力解锁状态**：Phase 3（`T12`~`T14`）已完整交付 `crates/concord-ipc`、`crates/cordd` 与 `crates/backend-daemon`，在切换至 `backend.mode = "daemon"`（或 `--backend-mode daemon --socket /run/cordtui/ctl.sock`）后，本文档第 1~4、6~9 项受限能力已按 `BackendCapabilities::daemon_native()` 全数解锁并通过远端真机验证；规则启禁用因上游原生 IPC 无 `rule.disable` 方法，在路线 1（REST）保持可用，在路线 2 返回明确 `Unsupported("rule disable")` 提示。
