@@ -1,0 +1,362 @@
+//! 上游 `concord-net/concord` 原生 IPC 协议契约测试。
+//!
+//! 测试夹具 `tests/fixtures/concord_api_schema.json` 取自上游仓库
+//! `https://github.com/concord-net/concord`（`GPL-3.0-or-later`）commit
+//! `7305c410cbba7d09e75aef7f9e74c8cf85f375c3` 的 `schema/api.json`。
+
+use std::collections::{BTreeMap, HashMap};
+
+use cordtui_concord_ipc::types::{
+    ApplyFallbackSource, ApplySource, ApplyWholeSource, ClientInfo, ConfigApplyParams,
+    ConfigApplyResult, ConfigPatchParams, ConnectionDelta, CoreEvent, EngineStartParams,
+    EngineState, EngineStatus, HelloParams, HelloResult, MeshLogin, MeshNetwork, MeshState,
+    MeshStatus, MitmCertificateInfo, MitmExchangeSummary, MitmQueryAnswer, Options, ProtocolRange,
+    ProxyDelta, ReplaySource, StateChangeKind, TunPatch, TunnelMode,
+};
+use cordtui_concord_ipc::{
+    DEFAULT_BATCH_MS, DEFAULT_CREDIT, MAX_BATCH_BYTES, MAX_MESSAGE, MAX_REPLY, PROTOCOL_VERSION,
+    RpcErrorData, SUPPORTED_METHODS,
+};
+use serde_json::Value;
+
+fn load_schema() -> Value {
+    let raw = include_str!("fixtures/concord_api_schema.json");
+    serde_json::from_str(raw).expect("upstream schema/api.json fixture must be valid JSON")
+}
+
+#[test]
+fn protocol_version_and_limits_match_upstream_schema() {
+    let schema = load_schema();
+    assert_eq!(
+        schema["version"].as_u64(),
+        Some(u64::from(PROTOCOL_VERSION))
+    );
+
+    let limits = &schema["limits"];
+    assert_eq!(limits["maxMessage"].as_u64(), Some(MAX_MESSAGE));
+    assert_eq!(limits["maxReply"].as_u64(), Some(MAX_REPLY));
+    assert_eq!(
+        limits["maxBatchBytes"].as_u64(),
+        Some(u64::from(MAX_BATCH_BYTES))
+    );
+    assert_eq!(
+        limits["defaultCredit"].as_u64(),
+        Some(u64::from(DEFAULT_CREDIT))
+    );
+    assert_eq!(
+        limits["defaultBatchMs"].as_u64(),
+        Some(u64::from(DEFAULT_BATCH_MS))
+    );
+}
+
+#[test]
+fn all_supported_methods_match_upstream_registry() {
+    let schema = load_schema();
+    let methods = schema["methods"]
+        .as_array()
+        .expect("schema.methods must be an array");
+
+    let by_name: HashMap<&str, &Value> = methods
+        .iter()
+        .filter_map(|entry| Some((entry["name"].as_str()?, entry)))
+        .collect();
+
+    assert!(
+        SUPPORTED_METHODS.len() >= 40,
+        "expected comprehensive Route 2 method coverage"
+    );
+
+    for desc in SUPPORTED_METHODS {
+        let entry = by_name
+            .get(desc.name)
+            .unwrap_or_else(|| panic!("method `{}` missing from upstream schema", desc.name));
+        assert_eq!(
+            entry["kind"].as_str(),
+            Some(desc.kind),
+            "kind mismatch for `{}`",
+            desc.name
+        );
+        let upstream_policy = entry
+            .get("stream")
+            .and_then(|stream| stream.get("policy"))
+            .and_then(Value::as_str);
+        assert_eq!(
+            upstream_policy, desc.policy,
+            "stream policy mismatch for `{}`",
+            desc.name
+        );
+    }
+}
+
+#[test]
+fn all_ten_rpc_error_kinds_and_codes_match_upstream_schema() {
+    let schema = load_schema();
+    let upstream_errors = schema["errors"]
+        .as_array()
+        .expect("schema.errors must be an array");
+
+    let samples: [RpcErrorData; 10] = [
+        RpcErrorData::InvalidParams {
+            path: Some("mode".to_string()),
+        },
+        RpcErrorData::Unsupported {
+            method: Some("foo.bar".to_string()),
+            capability: None,
+        },
+        RpcErrorData::NotFound {
+            entity: "proxy".to_string(),
+            name: "HK-01".to_string(),
+        },
+        RpcErrorData::Rejected {
+            issues: Vec::new(),
+            fell_back: Some(true),
+            reason: Some("profile_invalid".to_string()),
+        },
+        RpcErrorData::Conflict {
+            state: Some("hello_required".to_string()),
+        },
+        RpcErrorData::Cancelled,
+        RpcErrorData::Timeout { after: Some(5000) },
+        RpcErrorData::Unavailable {
+            target: Some("session".to_string()),
+        },
+        RpcErrorData::PayloadTooLarge { limit: MAX_MESSAGE },
+        RpcErrorData::Internal,
+    ];
+
+    assert_eq!(upstream_errors.len(), samples.len());
+
+    let upstream_map: HashMap<&str, i32> = upstream_errors
+        .iter()
+        .map(|item| {
+            (
+                item["kind"].as_str().expect("error kind"),
+                item["code"].as_i64().expect("error code") as i32,
+            )
+        })
+        .collect();
+
+    for sample in &samples {
+        let kind = sample.kind();
+        let expected_code = upstream_map
+            .get(kind)
+            .unwrap_or_else(|| panic!("error kind `{kind}` not found in schema.errors"));
+        assert_eq!(
+            sample.default_code(),
+            *expected_code,
+            "error code mismatch for kind `{kind}`"
+        );
+
+        let encoded = serde_json::to_value(sample).expect("serialize RpcErrorData");
+        assert_eq!(encoded["kind"].as_str(), Some(kind));
+        let decoded: RpcErrorData =
+            serde_json::from_value(encoded).expect("deserialize RpcErrorData");
+        assert_eq!(&decoded, sample);
+    }
+}
+
+#[test]
+fn core_dto_fields_align_with_schema_defs_and_support_dual_versions() {
+    let schema = load_schema();
+    let defs = schema["$defs"].as_object().expect("$defs object");
+
+    // 校验 HelloParams 必填字段
+    let hello_params = HelloParams {
+        protocol: ProtocolRange { min: 1, max: 1 },
+        client: ClientInfo {
+            name: "cordd".to_string(),
+            version: "0.1.0".to_string(),
+        },
+        capabilities: vec![],
+    };
+    let hello_json = serde_json::to_value(&hello_params).expect("serialize HelloParams");
+    for req in defs["HelloParams"]["required"].as_array().unwrap() {
+        let key = req.as_str().unwrap();
+        assert!(
+            hello_json.get(key).is_some(),
+            "HelloParams missing required key `{key}`"
+        );
+    }
+
+    // 校验 v0.1.1+3 风格 HelloResult（缺少 checksProfileSha256 字段）可正常反序列化
+    let legacy_hello_reply = serde_json::json!({
+        "protocol": 1,
+        "server": { "implementation": "concord", "version": "0.1.1", "build": "0.1.1" },
+        "platform": { "os": "linux", "privileged": false, "capabilities": [] },
+        "limits": { "maxMessage": 67108864, "maxBatchBytes": 51200 },
+        "methods": ["core.hello", "core.init"],
+        "features": { "mitm": true, "ech": true, "systemStack": false },
+        "engine": { "state": "created", "faults": [] }
+    });
+    let parsed_hello: HelloResult =
+        serde_json::from_value(legacy_hello_reply).expect("decode v0.1.1+3 HelloResult");
+    assert_eq!(parsed_hello.protocol, 1);
+    assert!(!parsed_hello.features.checks_profile_sha256);
+    assert_eq!(parsed_hello.engine.state, EngineState::Created);
+
+    // 校验 engine.start 默认空对象，兼容 v0.1.1+3（Empty）与 main（EngineStartParams）
+    let start_json = serde_json::to_value(EngineStartParams::default()).unwrap();
+    assert_eq!(start_json, serde_json::json!({}));
+
+    // 校验 config.apply 三种源格式与 v0.1.1+3 额外 compose 字段兼容性
+    let whole = ConfigApplyParams {
+        source: ApplySource::Whole(ApplyWholeSource {
+            path: "/var/lib/cordtui/active.yaml".to_string(),
+            sha256: Some("0123456789abcdef".to_string()),
+            selection: BTreeMap::from([("Proxy".to_string(), "Node-A".to_string())]),
+            options: Some(Options {
+                mitm_capture: true,
+                ..Options::default()
+            }),
+            ..ApplyWholeSource::default()
+        }),
+    };
+    let whole_json = serde_json::to_value(&whole).unwrap();
+    assert_eq!(
+        whole_json["source"]["whole"]["path"].as_str(),
+        Some("/var/lib/cordtui/active.yaml")
+    );
+    assert_eq!(
+        whole_json["source"]["whole"]["sha256"].as_str(),
+        Some("0123456789abcdef")
+    );
+
+    let fallback_json = serde_json::to_value(ConfigApplyParams {
+        source: ApplySource::Fallback(ApplyFallbackSource {
+            reason: "no active profile".to_string(),
+            ..ApplyFallbackSource::default()
+        }),
+    })
+    .unwrap();
+    assert_eq!(
+        fallback_json["source"]["fallback"]["reason"].as_str(),
+        Some("no active profile")
+    );
+
+    let replay_json = serde_json::to_value(ConfigApplyParams {
+        source: ApplySource::Replay(ReplaySource::default()),
+    })
+    .unwrap();
+    assert!(replay_json["source"]["replay"].is_object());
+
+    // v0.1.1+3 返回的 ConfigApplyResult 可能包含 compose 字段，不得报错
+    let legacy_apply_res: ConfigApplyResult = serde_json::from_value(serde_json::json!({
+        "warnings": [],
+        "compose": { "steps": 1 },
+        "digest": "abcd"
+    }))
+    .expect("decode v0.1.1+3 ConfigApplyResult with extra compose field");
+    assert_eq!(legacy_apply_res.digest.as_deref(), Some("abcd"));
+
+    // 校验 config.patch camelCase 字段映射
+    let patch_json = serde_json::to_value(ConfigPatchParams {
+        mode: Some(TunnelMode::Rule),
+        allow_lan: Some(false),
+        mixed_port: Some(7890),
+        tun: Some(TunPatch {
+            enable: true,
+            device: Some("utun0".to_string()),
+            auto_route: Some(true),
+        }),
+        ..ConfigPatchParams::default()
+    })
+    .unwrap();
+    let patch_props = defs["ConfigPatchParams"]["properties"].as_object().unwrap();
+    for key in patch_json.as_object().unwrap().keys() {
+        assert!(
+            patch_props.contains_key(key),
+            "ConfigPatchParams serialized unexpected key `{key}`"
+        );
+    }
+
+    // 校验 CoreEvent / StateChangeKind / MeshStatus / Mitm kebab-case 字段
+    let event: CoreEvent = serde_json::from_value(serde_json::json!({
+        "type": "stateChanged",
+        "seq": 42,
+        "origin": "host",
+        "change": { "type": "selected", "group": "Proxy", "proxy": "HK-01" }
+    }))
+    .expect("decode CoreEvent::StateChanged");
+    match event {
+        CoreEvent::StateChanged { seq, change, .. } => {
+            assert_eq!(seq, 42);
+            assert!(matches!(change, StateChangeKind::Selected { .. }));
+        }
+        other => panic!("unexpected event variant: {other:?}"),
+    }
+
+    let mesh: MeshStatus = serde_json::from_value(serde_json::json!({
+        "network": "tailscale",
+        "state": "needsLogin",
+        "login": { "state": "ready", "url": "https://example.com/login" },
+        "error": "",
+        "name": "node-1",
+        "own": null,
+        "exitNode": "",
+        "peers": []
+    }))
+    .expect("decode MeshStatus");
+    assert_eq!(mesh.network, MeshNetwork::Tailscale);
+    assert_eq!(mesh.state, MeshState::NeedsLogin);
+    assert!(matches!(mesh.login, MeshLogin::Ready { .. }));
+
+    // 校验 MITM kebab-case 字段严格匹配上游 schema
+    let cert_props = defs["MitmCertificateInfo"]["properties"]
+        .as_object()
+        .unwrap();
+    let cert_json = serde_json::to_value(MitmCertificateInfo {
+        pem: "-----BEGIN CERTIFICATE-----".to_string(),
+        fingerprint: "sha256:test".to_string(),
+        subject: "CN=test".to_string(),
+        not_before: "2026-01-01T00:00:00Z".to_string(),
+        not_after: "2027-01-01T00:00:00Z".to_string(),
+    })
+    .unwrap();
+    for key in cert_json.as_object().unwrap().keys() {
+        assert!(
+            cert_props.contains_key(key),
+            "MitmCertificateInfo key `{key}` not in upstream schema"
+        );
+    }
+
+    let summary_props = defs["MitmExchangeSummary"]["properties"]
+        .as_object()
+        .unwrap();
+    let summary_json = serde_json::to_value(MitmExchangeSummary::default()).unwrap();
+    for key in summary_json.as_object().unwrap().keys() {
+        assert!(
+            summary_props.contains_key(key),
+            "MitmExchangeSummary key `{key}` not in upstream schema"
+        );
+    }
+
+    let query_ans_props = defs["MitmQueryAnswer"]["properties"].as_object().unwrap();
+    let query_ans_json = serde_json::to_value(MitmQueryAnswer::default()).unwrap();
+    for key in query_ans_json.as_object().unwrap().keys() {
+        assert!(
+            query_ans_props.contains_key(key),
+            "MitmQueryAnswer key `{key}` not in upstream schema"
+        );
+    }
+
+    // 校验增量流 DTO
+    let _: ProxyDelta = serde_json::from_value(serde_json::json!({
+        "order": ["Proxy"],
+        "groups": [],
+        "nodes": [],
+        "removed": ["OldNode"]
+    }))
+    .expect("decode ProxyDelta");
+    let _: ConnectionDelta = serde_json::from_value(serde_json::json!({
+        "opened": [],
+        "closed": [1, 2],
+        "counters": [{ "id": 3, "upload": 100, "download": 200 }],
+        "ended": [{ "id": 1, "reason": "finished", "endedAt": 1700000000000i64, "message": "" }]
+    }))
+    .expect("decode ConnectionDelta");
+    let _: EngineStatus = serde_json::from_value(serde_json::json!({
+        "state": "running",
+        "faults": [{ "service": "tun", "reason": "permission_denied", "message": "denied" }]
+    }))
+    .expect("decode EngineStatus");
+}
