@@ -214,8 +214,19 @@ fn prepare_socket_parent(socket_path: &Path) -> Result<(), IpcError> {
     if parent.as_os_str().is_empty() {
         return Ok(());
     }
-    if !parent.exists() {
-        std::fs::create_dir_all(parent)?;
+    match std::fs::symlink_metadata(parent) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err(IpcError::Io(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    format!("refusing symlink socket parent {}", parent.display()),
+                )));
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::create_dir_all(parent)?;
+        }
+        Err(err) => return Err(IpcError::Io(err)),
     }
     // 避免修改系统共享目录（如 `/tmp`、`/var/tmp`、`/run`）权限；仅对私有子目录收紧为 0700。
     let is_shared_root = matches!(parent.to_str(), Some("/tmp" | "/var/tmp" | "/run" | "/"));
@@ -226,7 +237,8 @@ fn prepare_socket_parent(socket_path: &Path) -> Result<(), IpcError> {
 }
 
 fn cleanup_stale_socket(path: &Path) {
-    if path.exists() {
+    // 使用 `symlink_metadata` 兼容悬空符号链接残留，防止 `bind` 因 EADDRINUSE 失败。
+    if std::fs::symlink_metadata(path).is_ok() {
         let _ = std::fs::remove_file(path);
     }
 }

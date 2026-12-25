@@ -1,20 +1,20 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use cordtui_concord_ipc::{
     IpcClient, MAX_MESSAGE, MAX_REPLY, generate_session_token, handshake_initiator,
     handshake_responder, read_frame, write_frame,
 };
-use cordtui_cordd::cli::CorddPaths;
+use cordtui_cordd::cli::{CorddPaths, default_ctl_socket_with_runtime};
 use cordtui_cordd::hub::DaemonHub;
 use cordtui_cordd::ledger::PersistentLedger;
 use cordtui_cordd::server::{CtlServer, wire};
 use cordtui_domain::{
     CtlEnvelope, CtlMessage, CtlRequest, CtlResponse, CtlStreamEvent, CtlStreamFrame,
-    CtlStreamKind, LogLevel, TailnetState, TrafficRange,
+    CtlStreamKind, LogLevel, TailnetState, TrafficRange, TrafficSample,
 };
 use cordtui_profile_store::StorePaths;
 use serde_json::{Value, json};
@@ -27,6 +27,8 @@ struct MockCoreStats {
     hello_calls: AtomicUsize,
     init_calls: AtomicUsize,
     apply_calls: AtomicUsize,
+    last_applied_path: StdMutex<Option<String>>,
+    geo_updates: StdMutex<Vec<String>>,
     start_calls: AtomicUsize,
     events_sub_calls: AtomicUsize,
     log_watch_opened: AtomicUsize,
@@ -41,6 +43,8 @@ impl Default for MockCoreStats {
             hello_calls: AtomicUsize::new(0),
             init_calls: AtomicUsize::new(0),
             apply_calls: AtomicUsize::new(0),
+            last_applied_path: StdMutex::new(None),
+            geo_updates: StdMutex::new(Vec::new()),
             start_calls: AtomicUsize::new(0),
             events_sub_calls: AtomicUsize::new(0),
             log_watch_opened: AtomicUsize::new(0),
@@ -115,11 +119,20 @@ where
             }
             "config.apply" => {
                 stats.apply_calls.fetch_add(1, Ordering::SeqCst);
+                if let Some(p) = msg["params"]["source"]["whole"]["path"].as_str() {
+                    *stats.last_applied_path.lock().unwrap() = Some(p.to_string());
+                }
                 json!({
                     "jsonrpc": "2.0",
                     "id": id,
                     "result": { "warnings": [], "digest": "mock-digest-1" }
                 })
+            }
+            "geo.update" => {
+                if let Some(t) = msg["params"]["type"].as_str() {
+                    stats.geo_updates.lock().unwrap().push(t.to_string());
+                }
+                json!({ "jsonrpc": "2.0", "id": id, "result": {} })
             }
             "engine.start" => {
                 stats.start_calls.fetch_add(1, Ordering::SeqCst);
@@ -216,6 +229,7 @@ where
                             "name": "PROXY",
                             "type": "Selector",
                             "now": "HK-01",
+                            "fixed": "",
                             "all": ["HK-01", "DIRECT"],
                             "testUrl": "https://example.com",
                             "hidden": false,
@@ -357,7 +371,7 @@ where
                 continue;
             }
             "log.watch" => {
-                stats.log_watch_opened.fetch_add(1, Ordering::SeqCst);
+                let open_idx = stats.log_watch_opened.fetch_add(1, Ordering::SeqCst);
                 log_req_id = Some(id);
                 let sub = next_sub;
                 next_sub += 1;
@@ -365,18 +379,34 @@ where
                 write_frame(&mut io, &serde_json::to_vec(&open).unwrap(), MAX_REPLY)
                     .await
                     .unwrap();
+                let line = if open_idx == 0 {
+                    "mock log line"
+                } else {
+                    "mock log line after resync"
+                };
                 let ev = json!({
                     "jsonrpc": "2.0",
                     "method": "$/event",
                     "params": {
                         "sub": sub,
                         "seq": 1,
-                        "data": [{ "level": "info", "time": 1700000006000i64, "text": "mock log line" }]
+                        "data": [{ "level": "info", "time": 1700000006000i64, "text": line }]
                     }
                 });
                 write_frame(&mut io, &serde_json::to_vec(&ev).unwrap(), MAX_REPLY)
                     .await
                     .unwrap();
+                if open_idx == 0 {
+                    // 首次订阅后下发一次 Resync，验证按需 OnDemandSlot 自动重订阅自愈。
+                    let resync = json!({
+                        "jsonrpc": "2.0",
+                        "method": "$/event",
+                        "params": { "sub": sub, "seq": 2, "resync": true }
+                    });
+                    write_frame(&mut io, &serde_json::to_vec(&resync).unwrap(), MAX_REPLY)
+                        .await
+                        .unwrap();
+                }
                 continue;
             }
             "rule.list" => {
@@ -615,7 +645,23 @@ async fn end_to_end_handshake_bootstrap_resync_multiclient_streams_and_ledger_pe
         cordtui_domain::BackendError::Unsupported("rule disable")
     );
 
-    // 校验 ProfileStore 远程导入本地文件 + 激活（自动触发第 2 次 config.apply）
+    // 校验策略组空串 fixed 归一化为 None
+    let CtlResponse::Proxies(catalog) = send_rpc(&mut c1, 6, CtlRequest::Proxies).await else {
+        panic!("expected Proxies");
+    };
+    assert_eq!(catalog.groups[0].name, "PROXY");
+    assert_eq!(catalog.groups[0].fixed, None);
+
+    // 校验 UpdateGeo 使用大写 MMDB/ASN/GEOSITE
+    let CtlResponse::Ack = send_rpc(&mut c1, 7, CtlRequest::UpdateGeo).await else {
+        panic!("expected Ack for UpdateGeo");
+    };
+    assert_eq!(
+        *stats.geo_updates.lock().unwrap(),
+        vec!["MMDB", "ASN", "GEOSITE"]
+    );
+
+    // 校验 ProfileStore 远程导入本地文件 + 激活（纯落盘不重复 apply）+ ReloadConfig 单次 apply 且自动同步到 state_dir 内
     let sample_yaml = base_dir.join("sample.yaml");
     std::fs::write(
         &sample_yaml,
@@ -635,7 +681,7 @@ async fn end_to_end_handshake_bootstrap_resync_multiclient_streams_and_ledger_pe
         panic!("expected Profile entry");
     };
 
-    let CtlResponse::ActiveConfig { .. } = send_rpc(
+    let CtlResponse::ActiveConfig { source, .. } = send_rpc(
         &mut c2,
         11,
         CtlRequest::ProfileBuildActiveConfig {
@@ -646,13 +692,32 @@ async fn end_to_end_handshake_bootstrap_resync_multiclient_streams_and_ledger_pe
     else {
         panic!("expected ActiveConfig");
     };
+    // ProfileBuildActiveConfig 仅构建落盘，不触发双重 config.apply
+    assert_eq!(stats.apply_calls.load(Ordering::SeqCst), 1);
+
+    let CtlResponse::Ack = send_rpc(&mut c2, 110, CtlRequest::ReloadConfig { source }).await else {
+        panic!("expected Ack on ReloadConfig");
+    };
     assert_eq!(stats.apply_calls.load(Ordering::SeqCst), 2);
+    // 确认传递给上游 config.apply(whole) 的路径已被原子同步到 state_dir（core.init home）内部
+    let applied_path = stats
+        .last_applied_path
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("whole.path recorded");
+    let canon_state = std::fs::canonicalize(&state_dir).unwrap();
+    assert!(
+        Path::new(&applied_path).starts_with(&canon_state),
+        "expected applied path {applied_path} to be staged inside state_dir {}",
+        canon_state.display()
+    );
     // 确认宿主模式已自动剥离 external-controller 和 secret
     let active_content = std::fs::read_to_string(&paths.store.active_config_path).unwrap();
     assert!(!active_content.contains("external-controller"));
     assert!(!active_content.contains("leaked"));
 
-    // 4. 验证按需引用计数 log.watch：客户端 2 订阅 -> 收到日志 -> 退订后立即向内核发 $/cancel
+    // 4. 验证按需引用计数 log.watch：客户端 2 订阅 -> 收到首条日志 -> Resync 自愈重订阅 -> 收到次条日志 -> 退订发 $/cancel
     assert_eq!(stats.log_watch_opened.load(Ordering::SeqCst), 0);
     let CtlResponse::Subscribed { stream_id, .. } = send_rpc(
         &mut c2,
@@ -669,22 +734,46 @@ async fn end_to_end_handshake_bootstrap_resync_multiclient_streams_and_ledger_pe
     };
     assert_eq!(hub.active_log_subscribers(LogLevel::Info), 1);
 
-    // 收到至少一条流推送日志帧
-    let frame_env = tokio::time::timeout(Duration::from_secs(2), wire::read_envelope(&mut c2))
-        .await
-        .expect("log frame timeout")
-        .unwrap()
-        .unwrap();
-    match frame_env.message {
-        CtlMessage::Response(CtlResponse::StreamFrame {
-            stream_id: sid,
-            frame: CtlStreamFrame::Logs(CtlStreamEvent::Data { payload }),
-        }) => {
-            assert_eq!(sid, stream_id);
-            assert_eq!(payload.message, "mock log line");
+    // 依次消费：首条日志 -> ResyncRequired -> 自动重订阅后的第二条日志
+    let mut saw_first_log = false;
+    let mut saw_resync = false;
+    let mut saw_recovered_log = false;
+    for _ in 0..8 {
+        let frame_env = tokio::time::timeout(Duration::from_secs(2), wire::read_envelope(&mut c2))
+            .await
+            .expect("log frame timeout")
+            .unwrap()
+            .unwrap();
+        match frame_env.message {
+            CtlMessage::Response(CtlResponse::StreamFrame {
+                stream_id: sid,
+                frame: CtlStreamFrame::Logs(CtlStreamEvent::Data { payload }),
+            }) => {
+                assert_eq!(sid, stream_id);
+                if payload.message == "mock log line" {
+                    saw_first_log = true;
+                } else if payload.message == "mock log line after resync" {
+                    saw_recovered_log = true;
+                    break;
+                }
+            }
+            CtlMessage::Response(CtlResponse::StreamFrame {
+                stream_id: sid,
+                frame: CtlStreamFrame::Logs(CtlStreamEvent::ResyncRequired),
+            }) => {
+                assert_eq!(sid, stream_id);
+                saw_resync = true;
+            }
+            other => panic!("unexpected log frame: {other:?}"),
         }
-        other => panic!("unexpected log frame: {other:?}"),
     }
+    assert!(saw_first_log, "expected initial log line");
+    assert!(saw_resync, "expected ResyncRequired frame");
+    assert!(
+        saw_recovered_log,
+        "expected OnDemandSlot to auto-resubscribe and deliver logs after Resync"
+    );
+    assert!(stats.log_watch_opened.load(Ordering::SeqCst) >= 2);
 
     // 退订日志流：验证引用计数归零且上游 mock concord 收到 $/cancel
     let CtlResponse::Ack = send_rpc(&mut c2, 13, CtlRequest::Unsubscribe { stream_id }).await
@@ -973,6 +1062,23 @@ fn corrupted_ledger_falls_back_cleanly_and_cli_paths_resolve_system_layout() {
     );
     assert_eq!(resolved.ctl_socket, PathBuf::from("/run/cordtui/ctl.sock"));
 
+    // 验证单用户默认 ctl.sock 与 cordtui / scripts/install.sh 完全对齐：
+    // 优先 $XDG_RUNTIME_DIR/cordtui/ctl.sock，未设置时统一回退 <config_dir>/ctl.sock。
+    let user_cfg = PathBuf::from("/tmp/u-cfg");
+    let user_state = PathBuf::from("/tmp/u-state");
+    assert_eq!(
+        default_ctl_socket_with_runtime(
+            &user_cfg,
+            &user_state,
+            Some(std::ffi::OsStr::new("/run/user/1000"))
+        ),
+        PathBuf::from("/run/user/1000/cordtui/ctl.sock")
+    );
+    assert_eq!(
+        default_ctl_socket_with_runtime(&user_cfg, &user_state, None),
+        PathBuf::from("/tmp/u-cfg/ctl.sock")
+    );
+
     let ip = parse_exit_ip_body(
         r#"{"ip":"203.0.113.10","country_code":"JP","country":"Japan","city":"Tokyo","asn":64512,"organization":"ExampleNet"}"#,
     )
@@ -983,6 +1089,61 @@ fn corrupted_ledger_falls_back_cleanly_and_cli_paths_resolve_system_layout() {
 
     let plain = parse_exit_ip_body("198.51.100.42\n").expect("parse plain ip");
     assert_eq!(plain.ip, "198.51.100.42");
+
+    let _ = std::fs::remove_dir_all(&base_dir);
+}
+
+#[tokio::test]
+async fn ledger_rejects_symlink_and_handles_concurrent_flushes_safely() {
+    use std::os::unix::fs::symlink;
+
+    let unique = format!(
+        "cordd-ledger-sec-{}-{}",
+        std::process::id(),
+        generate_session_token()
+    );
+    let base_dir = std::env::temp_dir().join(unique);
+    std::fs::create_dir_all(&base_dir).unwrap();
+
+    // 1. 预置 symlink 目标，验证拒绝覆盖
+    let victim = base_dir.join("victim.txt");
+    std::fs::write(&victim, "untouched").unwrap();
+    let sym_ledger = base_dir.join("traffic_ledger.json");
+    symlink(&victim, &sym_ledger).unwrap();
+
+    let ledger_sym = PersistentLedger::load_or_new(sym_ledger);
+    ledger_sym.record_traffic_sample(
+        TrafficSample {
+            up_bytes_per_sec: 128,
+            down_bytes_per_sec: 256,
+        },
+        1_700_000_000,
+    );
+    let err = ledger_sym
+        .flush_now()
+        .await
+        .expect_err("must reject symlink target");
+    assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+    assert_eq!(std::fs::read_to_string(&victim).unwrap(), "untouched");
+
+    // 2. 并发 flush_if_dirty 与 flush_now 不发生临时文件冲突
+    let real_ledger_path = base_dir.join("real_ledger.json");
+    let ledger = PersistentLedger::load_or_new(real_ledger_path.clone());
+    ledger.record_traffic_sample(
+        TrafficSample {
+            up_bytes_per_sec: 512,
+            down_bytes_per_sec: 1024,
+        },
+        1_700_000_001,
+    );
+    let (r1, r2) = tokio::join!(ledger.flush_if_dirty(), ledger.flush_now());
+    r1.expect("concurrent flush_if_dirty");
+    r2.expect("concurrent flush_now");
+
+    let reloaded = PersistentLedger::load_or_new(real_ledger_path);
+    let report = reloaded.report_at(TrafficRange::Day, 0, 1_700_000_001);
+    assert_eq!(report.upload_bytes, 512);
+    assert_eq!(report.download_bytes, 1024);
 
     let _ = std::fs::remove_dir_all(&base_dir);
 }

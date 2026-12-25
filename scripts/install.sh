@@ -488,6 +488,8 @@ init_paths() {
   CORDD_ENTRY="${BIN_DIR}/cordd"
   if [[ "${MODE}" == "system" ]]; then
     DAEMON_SOCKET="/run/cordtui/ctl.sock"
+  elif [[ -n "${XDG_RUNTIME_DIR:-}" ]]; then
+    DAEMON_SOCKET="${XDG_RUNTIME_DIR}/cordtui/ctl.sock"
   else
     DAEMON_SOCKET="${CONFIG_DIR}/ctl.sock"
   fi
@@ -1250,17 +1252,23 @@ print_summary() {
 
   if [[ "${MODE}" == "system" ]]; then
     printf '\n后续 3 步开始使用（系统级 systemd 模式）：\n'
-    printf '  1. 导入订阅：\n'
-    printf '     sudo -u cordtui %s --config %s \\\n' "${CORDTUI_ENTRY}" "${APP_TOML}"
-    printf '       profile import-url my-sub "https://example.com/subscribe?token=<your-token>"\n'
-    printf '  2. 查看并激活配置（生成 %s/active.yaml）：\n' "${CONFIG_DIR}"
-    printf '     sudo -u cordtui %s --config %s profile list\n' "${CORDTUI_ENTRY}" "${APP_TOML}"
-    printf '     sudo -u cordtui %s --config %s profile activate <profile-id> || true\n' "${CORDTUI_ENTRY}" "${APP_TOML}"
     if [[ "${BACKEND_MODE}" == "daemon" ]]; then
-      printf '  3. 启动后台 cordd 守护进程（路线 2）并进入 TUI：\n'
+      printf '  1. 启动后台 cordd 守护进程（路线 2，提供 %s 控制面）：\n' "${DAEMON_SOCKET}"
       printf '     sudo systemctl enable --now cordd.service\n'
+      printf '  2. 导入订阅：\n'
+      printf '     sudo -u cordtui %s --config %s \\\n' "${CORDTUI_ENTRY}" "${APP_TOML}"
+      printf '       profile import-url my-sub "https://example.com/subscribe?token=<your-token>"\n'
+      printf '  3. 查看并激活配置（生成 %s/active.yaml 并热生效），随后进入 TUI：\n' "${CONFIG_DIR}"
+      printf '     sudo -u cordtui %s --config %s profile list\n' "${CORDTUI_ENTRY}" "${APP_TOML}"
+      printf '     sudo -u cordtui %s --config %s profile activate <profile-id>\n' "${CORDTUI_ENTRY}" "${APP_TOML}"
       printf '     cordtui\n'
     else
+      printf '  1. 导入订阅：\n'
+      printf '     sudo -u cordtui %s --config %s \\\n' "${CORDTUI_ENTRY}" "${APP_TOML}"
+      printf '       profile import-url my-sub "https://example.com/subscribe?token=<your-token>"\n'
+      printf '  2. 查看并激活配置（生成 %s/active.yaml）：\n' "${CONFIG_DIR}"
+      printf '     sudo -u cordtui %s --config %s profile list\n' "${CORDTUI_ENTRY}" "${APP_TOML}"
+      printf '     sudo -u cordtui %s --config %s profile activate <profile-id> || true\n' "${CORDTUI_ENTRY}" "${APP_TOML}"
       printf '  3. 启动后台 concord 服务并进入 TUI：\n'
       printf '     sudo systemctl enable --now concord.service\n'
       printf '     # （可选）启用每日定时自动更新订阅：\n'
@@ -1276,15 +1284,27 @@ print_summary() {
       printf '  [提示] 请先将 %s 加入 PATH：\n' "${BIN_DIR}"
       printf '         export PATH="%s:$PATH"\n\n' "${BIN_DIR}"
     fi
-    printf '  1. 导入订阅：\n'
-    printf '     %s profile import-url my-sub "https://example.com/subscribe?token=<your-token>"\n' "${CORDTUI_ENTRY}"
-    printf '  2. 查看并激活配置（生成 %s/runtime/active.yaml）：\n' "${CONFIG_DIR}"
-    printf '     %s profile list\n' "${CORDTUI_ENTRY}"
-    printf '     %s profile activate <profile-id> || true\n' "${CORDTUI_ENTRY}"
-    printf '  3. 启动后台 concord 内核并进入 TUI：\n'
-    printf '     nohup %s run -c "%s/runtime/active.yaml" -d "%s" > "%s/concord.log" 2>&1 &\n' \
-      "${CONCORD_ENTRY}" "${CONFIG_DIR}" "${STATE_DIR}" "${STATE_DIR}"
-    printf '     %s\n' "${CORDTUI_ENTRY}"
+    if [[ "${BACKEND_MODE}" == "daemon" ]]; then
+      printf '  1. 启动后台 cordd 守护进程（路线 2）：\n'
+      printf '     nohup %s --config-dir "%s" --state-dir "%s" --socket "%s" --concord-bin "%s" > "%s/cordd.log" 2>&1 &\n' \
+        "${CORDD_ENTRY}" "${CONFIG_DIR}" "${STATE_DIR}" "${DAEMON_SOCKET}" "${CONCORD_ENTRY}" "${STATE_DIR}"
+      printf '  2. 导入订阅：\n'
+      printf '     %s profile import-url my-sub "https://example.com/subscribe?token=<your-token>"\n' "${CORDTUI_ENTRY}"
+      printf '  3. 查看并激活配置并进入 TUI：\n'
+      printf '     %s profile list\n' "${CORDTUI_ENTRY}"
+      printf '     %s profile activate <profile-id>\n' "${CORDTUI_ENTRY}"
+      printf '     %s\n' "${CORDTUI_ENTRY}"
+    else
+      printf '  1. 导入订阅：\n'
+      printf '     %s profile import-url my-sub "https://example.com/subscribe?token=<your-token>"\n' "${CORDTUI_ENTRY}"
+      printf '  2. 查看并激活配置（生成 %s/runtime/active.yaml）：\n' "${CONFIG_DIR}"
+      printf '     %s profile list\n' "${CORDTUI_ENTRY}"
+      printf '     %s profile activate <profile-id> || true\n' "${CORDTUI_ENTRY}"
+      printf '  3. 启动后台 concord 内核并进入 TUI：\n'
+      printf '     nohup %s run -c "%s/runtime/active.yaml" -d "%s" > "%s/concord.log" 2>&1 &\n' \
+        "${CONCORD_ENTRY}" "${CONFIG_DIR}" "${STATE_DIR}" "${STATE_DIR}"
+      printf '     %s\n' "${CORDTUI_ENTRY}"
+    fi
   fi
 
   printf '\n代理模式说明：\n'

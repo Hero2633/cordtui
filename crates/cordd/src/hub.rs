@@ -5,12 +5,12 @@
 //! - 统一分发全部 `CtlRequest`（覆盖 `CoreBackend` 与 `ProfileStore`）。
 
 use std::collections::{HashMap, VecDeque};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use cordtui_concord_ipc::types as ipc;
-use cordtui_concord_ipc::{IpcClient, IpcError, IpcStreamItem};
+use cordtui_concord_ipc::{IpcClient, IpcError, IpcStreamItem, RpcErrorData};
 use cordtui_domain::{
     BackendCapabilities, BackendError, CaptureOverview, ConfigReloadSource, ConnectionSnapshot,
     CoreRuntimeInfo, CoreVersion, CtlRequest, CtlResponse, CtlStreamEvent, CtlStreamFrame,
@@ -30,12 +30,18 @@ use crate::convert::{
     mesh_status_to_tailnet, mitm_cert_to_ca_info, mitm_summary_from_ipc, patch_to_ipc,
     providers_from_ipc, rules_from_ipc, unix_now_secs,
 };
-use crate::ledger::PersistentLedger;
+use crate::ledger::{PersistentLedger, atomic_write_private_file};
 use crate::probe::{ProbeService, detect_local_intranet_ip};
 
 const RECENT_DNS_CAPACITY: usize = 500;
 const BROADCAST_CAPACITY: usize = 128;
 const CLIENT_STREAM_CAPACITY: usize = 128;
+const STREAM_RETRY_BACKOFFS: [Duration; 4] = [
+    Duration::from_millis(500),
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(5),
+];
 
 #[derive(Default)]
 struct CoreRuntimeMirror {
@@ -47,6 +53,7 @@ struct CoreRuntimeMirror {
     started_at_unix: Option<u64>,
     config_seq: u64,
     general: GeneralConfig,
+    options: ipc::Options,
     mitm_capture_enabled: bool,
     last_applied_sha256: Option<String>,
     proxies: ProxyCatalog,
@@ -519,10 +526,13 @@ impl DaemonHub {
         }
 
         if let Some((path, digest)) = active_opt {
+            let (staged_path, staged_digest) = self
+                .stage_config_into_state_dir(&path, Some(digest.clone()))
+                .await?;
             let whole = ipc::ApplyWholeSource {
-                path: path.to_string_lossy().to_string(),
+                path: staged_path.to_string_lossy().to_string(),
                 // 仅当内核声明 checksProfileSha256 时才携带 sha256，完全兼容远端 v0.1.1+3。
-                sha256: checks_sha256.then(|| digest.clone()),
+                sha256: checks_sha256.then(|| staged_digest.clone()).flatten(),
                 ..ipc::ApplyWholeSource::default()
             };
             match client
@@ -535,7 +545,7 @@ impl DaemonHub {
                     if !res.warnings.is_empty() {
                         debug!(count = res.warnings.len(), "config.apply returned warnings");
                     }
-                    return Ok(Some(res.digest.unwrap_or(digest)));
+                    return Ok(Some(res.digest.or(staged_digest).unwrap_or(digest)));
                 }
                 Err(err) => {
                     warn!(
@@ -592,6 +602,7 @@ impl DaemonHub {
         tokio::spawn(async move {
             let mut stream = initial_stream;
             let mut watermark_seq = base_seq;
+            let mut attempt: u32 = 0;
 
             loop {
                 let next_item = tokio::select! {
@@ -602,6 +613,7 @@ impl DaemonHub {
 
                 match next_item {
                     Ok(Some(IpcStreamItem::Batch { events, .. })) => {
+                        attempt = 0;
                         for ev in events {
                             if let ipc::CoreEvent::StateChanged { seq, change, .. } = ev {
                                 if seq <= watermark_seq {
@@ -614,21 +626,60 @@ impl DaemonHub {
                     }
                     Ok(Some(IpcStreamItem::Resync { .. })) => {
                         warn!("events.watch requested resync; re-running 4-step seq sync");
-                        match hub.open_events_and_sync_baseline(&client).await {
-                            Ok((fresh_stream, fresh_seq)) => {
-                                stream = fresh_stream;
-                                watermark_seq = fresh_seq;
-                            }
-                            Err(err) => {
-                                warn!(error = %err, "events.watch resync failed");
+                        attempt = 0;
+                        loop {
+                            if session.is_cancelled() || client.is_closed() {
                                 return;
+                            }
+                            match hub.open_events_and_sync_baseline(&client).await {
+                                Ok((fresh_stream, fresh_seq)) => {
+                                    stream = fresh_stream;
+                                    watermark_seq = fresh_seq;
+                                    break;
+                                }
+                                Err(err) => {
+                                    attempt = attempt.saturating_add(1);
+                                    warn!(attempt, error = %err, "events.watch resync failed; retrying");
+                                    if !sleep_stream_backoff(&session, attempt).await {
+                                        return;
+                                    }
+                                }
                             }
                         }
                     }
-                    Ok(None) => return,
+                    Ok(None) => {
+                        if session.is_cancelled() || client.is_closed() {
+                            return;
+                        }
+                        attempt = attempt.saturating_add(1);
+                        if !sleep_stream_backoff(&session, attempt).await {
+                            return;
+                        }
+                        if let Ok((fresh_stream, fresh_seq)) =
+                            hub.open_events_and_sync_baseline(&client).await
+                        {
+                            stream = fresh_stream;
+                            watermark_seq = fresh_seq;
+                            attempt = 0;
+                        }
+                    }
                     Err(err) => {
-                        debug!(error = %err, "events.watch ended");
-                        return;
+                        if is_unrecoverable_stream_error(&err) || client.is_closed() {
+                            debug!(error = %err, "events.watch ended");
+                            return;
+                        }
+                        attempt = attempt.saturating_add(1);
+                        warn!(attempt, error = %err, "events.watch error; retrying 4-step sync");
+                        if !sleep_stream_backoff(&session, attempt).await {
+                            return;
+                        }
+                        if let Ok((fresh_stream, fresh_seq)) =
+                            hub.open_events_and_sync_baseline(&client).await
+                        {
+                            stream = fresh_stream;
+                            watermark_seq = fresh_seq;
+                            attempt = 0;
+                        }
                     }
                 }
             }
@@ -716,28 +767,72 @@ impl DaemonHub {
     fn spawn_engine_state_loop(self: &Arc<Self>, client: IpcClient, session: CancellationToken) {
         let hub = Arc::clone(self);
         tokio::spawn(async move {
-            let Ok(mut stream) = client
-                .engine_state(&ipc::EngineStateParams::default())
-                .await
-            else {
-                return;
-            };
-            if let Some(snap) = stream.take_snapshot() {
-                hub.update_engine_status(snap).await;
-            }
+            let mut attempt: u32 = 0;
             loop {
-                let next_item = tokio::select! {
-                    biased;
-                    () = session.cancelled() => return,
-                    item = stream.next() => item,
+                if session.is_cancelled() || client.is_closed() {
+                    return;
+                }
+                let mut stream = match client
+                    .engine_state(&ipc::EngineStateParams::default())
+                    .await
+                {
+                    Ok(stream) => {
+                        attempt = 0;
+                        stream
+                    }
+                    Err(err) => {
+                        if is_unrecoverable_stream_error(&err) || client.is_closed() {
+                            return;
+                        }
+                        attempt = attempt.saturating_add(1);
+                        debug!(attempt, error = %err, "engine.state subscribe failed; retrying");
+                        if !sleep_stream_backoff(&session, attempt).await {
+                            return;
+                        }
+                        continue;
+                    }
                 };
-                match next_item {
-                    Ok(Some(IpcStreamItem::Batch { events, .. })) => {
-                        if let Some(last) = events.into_iter().last() {
-                            hub.update_engine_status(last).await;
+                if let Some(snap) = stream.take_snapshot() {
+                    hub.update_engine_status(snap).await;
+                }
+                loop {
+                    let next_item = tokio::select! {
+                        biased;
+                        () = session.cancelled() => return,
+                        item = stream.next() => item,
+                    };
+                    match next_item {
+                        Ok(Some(IpcStreamItem::Batch { events, .. })) => {
+                            if let Some(last) = events.into_iter().last() {
+                                hub.update_engine_status(last).await;
+                            }
+                        }
+                        Ok(Some(IpcStreamItem::Resync { .. })) => {
+                            attempt = 0;
+                            break;
+                        }
+                        Ok(None) => {
+                            if client.is_closed() {
+                                return;
+                            }
+                            attempt = attempt.saturating_add(1);
+                            if !sleep_stream_backoff(&session, attempt).await {
+                                return;
+                            }
+                            break;
+                        }
+                        Err(err) => {
+                            if is_unrecoverable_stream_error(&err) || client.is_closed() {
+                                return;
+                            }
+                            attempt = attempt.saturating_add(1);
+                            debug!(attempt, error = %err, "engine.state stream error; re-subscribing");
+                            if !sleep_stream_backoff(&session, attempt).await {
+                                return;
+                            }
+                            break;
                         }
                     }
-                    Ok(Some(IpcStreamItem::Resync { .. })) | Ok(None) | Err(_) => return,
                 }
             }
         });
@@ -752,31 +847,86 @@ impl DaemonHub {
     fn spawn_traffic_loop(self: &Arc<Self>, client: IpcClient, session: CancellationToken) {
         let hub = Arc::clone(self);
         tokio::spawn(async move {
-            let Ok(mut stream) = client
-                .traffic_watch(&ipc::TrafficWatchParams {
-                    interval_ms: Some(1_000),
-                    ..ipc::TrafficWatchParams::default()
-                })
-                .await
-            else {
-                return;
-            };
-            if let Some(snap) = stream.take_snapshot() {
-                hub.handle_traffic_sample(snap);
-            }
+            let mut attempt: u32 = 0;
             loop {
-                let next_item = tokio::select! {
-                    biased;
-                    () = session.cancelled() => return,
-                    item = stream.next() => item,
+                if session.is_cancelled() || client.is_closed() {
+                    return;
+                }
+                let mut stream = match client
+                    .traffic_watch(&ipc::TrafficWatchParams {
+                        interval_ms: Some(1_000),
+                        ..ipc::TrafficWatchParams::default()
+                    })
+                    .await
+                {
+                    Ok(stream) => {
+                        attempt = 0;
+                        stream
+                    }
+                    Err(err) => {
+                        if is_unrecoverable_stream_error(&err) || client.is_closed() {
+                            return;
+                        }
+                        attempt = attempt.saturating_add(1);
+                        let _ = hub.traffic_tx.send(CtlStreamEvent::Reconnecting {
+                            attempt,
+                            reason: err.to_string(),
+                        });
+                        if !sleep_stream_backoff(&session, attempt).await {
+                            return;
+                        }
+                        continue;
+                    }
                 };
-                match next_item {
-                    Ok(Some(IpcStreamItem::Batch { events, .. })) => {
-                        for sample in events {
-                            hub.handle_traffic_sample(sample);
+                if let Some(snap) = stream.take_snapshot() {
+                    hub.handle_traffic_sample(snap);
+                }
+                loop {
+                    let next_item = tokio::select! {
+                        biased;
+                        () = session.cancelled() => return,
+                        item = stream.next() => item,
+                    };
+                    match next_item {
+                        Ok(Some(IpcStreamItem::Batch { events, .. })) => {
+                            for sample in events {
+                                hub.handle_traffic_sample(sample);
+                            }
+                        }
+                        Ok(Some(IpcStreamItem::Resync { .. })) => {
+                            attempt = 0;
+                            let _ = hub.traffic_tx.send(CtlStreamEvent::ResyncRequired);
+                            break;
+                        }
+                        Ok(None) => {
+                            if client.is_closed() {
+                                return;
+                            }
+                            attempt = attempt.saturating_add(1);
+                            let _ = hub.traffic_tx.send(CtlStreamEvent::Reconnecting {
+                                attempt,
+                                reason: "traffic stream ended".to_string(),
+                            });
+                            if !sleep_stream_backoff(&session, attempt).await {
+                                return;
+                            }
+                            break;
+                        }
+                        Err(err) => {
+                            if is_unrecoverable_stream_error(&err) || client.is_closed() {
+                                return;
+                            }
+                            attempt = attempt.saturating_add(1);
+                            let _ = hub.traffic_tx.send(CtlStreamEvent::Reconnecting {
+                                attempt,
+                                reason: err.to_string(),
+                            });
+                            if !sleep_stream_backoff(&session, attempt).await {
+                                return;
+                            }
+                            break;
                         }
                     }
-                    Ok(Some(IpcStreamItem::Resync { .. })) | Ok(None) | Err(_) => return,
                 }
             }
         });
@@ -796,18 +946,36 @@ impl DaemonHub {
     fn spawn_connections_loop(self: &Arc<Self>, client: IpcClient, session: CancellationToken) {
         let hub = Arc::clone(self);
         tokio::spawn(async move {
+            let mut attempt: u32 = 0;
             loop {
-                if session.is_cancelled() {
+                if session.is_cancelled() || client.is_closed() {
                     return;
                 }
-                let Ok(mut stream) = client
+                let mut stream = match client
                     .connection_watch(&ipc::ConnectionWatchParams {
                         counters: Some(true),
                         watch: ipc::WatchOptions::default(),
                     })
                     .await
-                else {
-                    return;
+                {
+                    Ok(stream) => {
+                        attempt = 0;
+                        stream
+                    }
+                    Err(err) => {
+                        if is_unrecoverable_stream_error(&err) || client.is_closed() {
+                            return;
+                        }
+                        attempt = attempt.saturating_add(1);
+                        let _ = hub.connections_tx.send(CtlStreamEvent::Reconnecting {
+                            attempt,
+                            reason: err.to_string(),
+                        });
+                        if !sleep_stream_backoff(&session, attempt).await {
+                            return;
+                        }
+                        continue;
+                    }
                 };
 
                 if let Some(snap) = stream.take_snapshot() {
@@ -860,11 +1028,39 @@ impl DaemonHub {
                             }
                         }
                         Ok(Some(IpcStreamItem::Resync { .. })) => {
+                            attempt = 0;
                             let _ = hub.connections_tx.send(CtlStreamEvent::ResyncRequired);
                             // 立即跳出内层循环重新订阅以恢复完整快照
                             break;
                         }
-                        Ok(None) | Err(_) => return,
+                        Ok(None) => {
+                            if client.is_closed() {
+                                return;
+                            }
+                            attempt = attempt.saturating_add(1);
+                            let _ = hub.connections_tx.send(CtlStreamEvent::Reconnecting {
+                                attempt,
+                                reason: "connection stream ended".to_string(),
+                            });
+                            if !sleep_stream_backoff(&session, attempt).await {
+                                return;
+                            }
+                            break;
+                        }
+                        Err(err) => {
+                            if is_unrecoverable_stream_error(&err) || client.is_closed() {
+                                return;
+                            }
+                            attempt = attempt.saturating_add(1);
+                            let _ = hub.connections_tx.send(CtlStreamEvent::Reconnecting {
+                                attempt,
+                                reason: err.to_string(),
+                            });
+                            if !sleep_stream_backoff(&session, attempt).await {
+                                return;
+                            }
+                            break;
+                        }
                     }
                 }
             }
@@ -874,30 +1070,85 @@ impl DaemonHub {
     fn spawn_dns_loop(self: &Arc<Self>, client: IpcClient, session: CancellationToken) {
         let hub = Arc::clone(self);
         tokio::spawn(async move {
-            let Ok(mut stream) = client.dns_watch(&ipc::DnsWatchParams::default()).await else {
-                return;
-            };
+            let mut attempt: u32 = 0;
             loop {
-                let next_item = tokio::select! {
-                    biased;
-                    () = session.cancelled() => return,
-                    item = stream.next() => item,
+                if session.is_cancelled() || client.is_closed() {
+                    return;
+                }
+                let mut stream = match client.dns_watch(&ipc::DnsWatchParams::default()).await {
+                    Ok(stream) => {
+                        attempt = 0;
+                        stream
+                    }
+                    Err(err) => {
+                        if is_unrecoverable_stream_error(&err) || client.is_closed() {
+                            return;
+                        }
+                        attempt = attempt.saturating_add(1);
+                        let _ = hub.dns_tx.send(CtlStreamEvent::Reconnecting {
+                            attempt,
+                            reason: err.to_string(),
+                        });
+                        if !sleep_stream_backoff(&session, attempt).await {
+                            return;
+                        }
+                        continue;
+                    }
                 };
-                match next_item {
-                    Ok(Some(IpcStreamItem::Batch { events, .. })) => {
-                        for entry in events {
-                            let record = dns_entry_to_record(&entry);
-                            {
-                                let mut ring = hub.recent_dns.write().await;
-                                if ring.len() >= RECENT_DNS_CAPACITY {
-                                    ring.pop_back();
+                loop {
+                    let next_item = tokio::select! {
+                        biased;
+                        () = session.cancelled() => return,
+                        item = stream.next() => item,
+                    };
+                    match next_item {
+                        Ok(Some(IpcStreamItem::Batch { events, .. })) => {
+                            for entry in events {
+                                let record = dns_entry_to_record(&entry);
+                                {
+                                    let mut ring = hub.recent_dns.write().await;
+                                    if ring.len() >= RECENT_DNS_CAPACITY {
+                                        ring.pop_back();
+                                    }
+                                    ring.push_front(record.clone());
                                 }
-                                ring.push_front(record.clone());
+                                let _ = hub.dns_tx.send(CtlStreamEvent::Data { payload: record });
                             }
-                            let _ = hub.dns_tx.send(CtlStreamEvent::Data { payload: record });
+                        }
+                        Ok(Some(IpcStreamItem::Resync { .. })) => {
+                            attempt = 0;
+                            let _ = hub.dns_tx.send(CtlStreamEvent::ResyncRequired);
+                            break;
+                        }
+                        Ok(None) => {
+                            if client.is_closed() {
+                                return;
+                            }
+                            attempt = attempt.saturating_add(1);
+                            let _ = hub.dns_tx.send(CtlStreamEvent::Reconnecting {
+                                attempt,
+                                reason: "dns stream ended".to_string(),
+                            });
+                            if !sleep_stream_backoff(&session, attempt).await {
+                                return;
+                            }
+                            break;
+                        }
+                        Err(err) => {
+                            if is_unrecoverable_stream_error(&err) || client.is_closed() {
+                                return;
+                            }
+                            attempt = attempt.saturating_add(1);
+                            let _ = hub.dns_tx.send(CtlStreamEvent::Reconnecting {
+                                attempt,
+                                reason: err.to_string(),
+                            });
+                            if !sleep_stream_backoff(&session, attempt).await {
+                                return;
+                            }
+                            break;
                         }
                     }
-                    Ok(Some(IpcStreamItem::Resync { .. })) | Ok(None) | Err(_) => return,
                 }
             }
         });
@@ -969,40 +1220,97 @@ impl DaemonHub {
         let hub = Arc::clone(self);
         let slot = Arc::clone(&self.proxies_slot);
         tokio::spawn(async move {
-            let Ok(mut stream) = client.proxy_watch(&ipc::ProxyWatchParams::default()).await else {
-                return;
-            };
-            if let Some(snap) = stream.take_snapshot() {
-                let states = client
-                    .proxy_states(&ipc::ProxyStatesParams::default())
-                    .await
-                    .ok();
-                let catalog = catalog_from_ipc(&snap, states.as_ref());
-                hub.mirror.write().await.proxies = catalog.clone();
-                slot.send(CtlStreamEvent::Data { payload: catalog });
-            }
+            let mut attempt: u32 = 0;
             loop {
-                let next_item = tokio::select! {
-                    biased;
-                    () = cancel.cancelled() => return,
-                    item = stream.next() => item,
+                if cancel.is_cancelled() || client.is_closed() || slot.active_subscribers() == 0 {
+                    return;
+                }
+                let mut stream = match client.proxy_watch(&ipc::ProxyWatchParams::default()).await {
+                    Ok(stream) => {
+                        attempt = 0;
+                        stream
+                    }
+                    Err(err) => {
+                        if is_unrecoverable_stream_error(&err) || client.is_closed() {
+                            slot.send(CtlStreamEvent::Closed {
+                                error: Some(err.to_string()),
+                            });
+                            return;
+                        }
+                        attempt = attempt.saturating_add(1);
+                        slot.send(CtlStreamEvent::Reconnecting {
+                            attempt,
+                            reason: err.to_string(),
+                        });
+                        if !sleep_stream_backoff(&cancel, attempt).await {
+                            return;
+                        }
+                        continue;
+                    }
                 };
-                match next_item {
-                    Ok(Some(IpcStreamItem::Batch { events, .. })) => {
-                        let updated = {
-                            let mut m = hub.mirror.write().await;
-                            for delta in events {
-                                apply_proxy_delta(&mut m.proxies, &delta);
+                if let Some(snap) = stream.take_snapshot() {
+                    let states = client
+                        .proxy_states(&ipc::ProxyStatesParams::default())
+                        .await
+                        .ok();
+                    let catalog = catalog_from_ipc(&snap, states.as_ref());
+                    hub.mirror.write().await.proxies = catalog.clone();
+                    slot.send(CtlStreamEvent::Data { payload: catalog });
+                }
+                loop {
+                    let next_item = tokio::select! {
+                        biased;
+                        () = cancel.cancelled() => return,
+                        item = stream.next() => item,
+                    };
+                    match next_item {
+                        Ok(Some(IpcStreamItem::Batch { events, .. })) => {
+                            let updated = {
+                                let mut m = hub.mirror.write().await;
+                                for delta in events {
+                                    apply_proxy_delta(&mut m.proxies, &delta);
+                                }
+                                m.proxies.clone()
+                            };
+                            slot.send(CtlStreamEvent::Data { payload: updated });
+                        }
+                        Ok(Some(IpcStreamItem::Resync { .. })) => {
+                            attempt = 0;
+                            slot.send(CtlStreamEvent::ResyncRequired);
+                            break;
+                        }
+                        Ok(None) => {
+                            if client.is_closed() {
+                                return;
                             }
-                            m.proxies.clone()
-                        };
-                        slot.send(CtlStreamEvent::Data { payload: updated });
+                            attempt = attempt.saturating_add(1);
+                            slot.send(CtlStreamEvent::Reconnecting {
+                                attempt,
+                                reason: "proxy stream ended".to_string(),
+                            });
+                            if !sleep_stream_backoff(&cancel, attempt).await {
+                                return;
+                            }
+                            break;
+                        }
+                        Err(err) => {
+                            if is_unrecoverable_stream_error(&err) || client.is_closed() {
+                                slot.send(CtlStreamEvent::Closed {
+                                    error: Some(err.to_string()),
+                                });
+                                return;
+                            }
+                            attempt = attempt.saturating_add(1);
+                            slot.send(CtlStreamEvent::Reconnecting {
+                                attempt,
+                                reason: err.to_string(),
+                            });
+                            if !sleep_stream_backoff(&cancel, attempt).await {
+                                return;
+                            }
+                            break;
+                        }
                     }
-                    Ok(Some(IpcStreamItem::Resync { .. })) => {
-                        slot.send(CtlStreamEvent::ResyncRequired);
-                        return;
-                    }
-                    Ok(None) | Err(_) => return,
                 }
             }
         });
@@ -1012,35 +1320,96 @@ impl DaemonHub {
         let hub = Arc::clone(self);
         let slot = Arc::clone(&self.tailnet_slot);
         tokio::spawn(async move {
-            let Ok(mut stream) = client
-                .mesh_watch(&ipc::MeshWatchParams {
-                    network: ipc::MeshNetwork::Tailscale,
-                    watch: ipc::WatchOptions::default(),
-                })
-                .await
-            else {
-                return;
-            };
-            if let Some(snap) = stream.take_snapshot() {
-                let status = mesh_status_to_tailnet(&snap);
-                hub.mirror.write().await.tailnet = Some(status.clone());
-                slot.send(CtlStreamEvent::Data { payload: status });
-            }
+            let mut attempt: u32 = 0;
             loop {
-                let next_item = tokio::select! {
-                    biased;
-                    () = cancel.cancelled() => return,
-                    item = stream.next() => item,
+                if cancel.is_cancelled() || client.is_closed() || slot.active_subscribers() == 0 {
+                    return;
+                }
+                let mut stream = match client
+                    .mesh_watch(&ipc::MeshWatchParams {
+                        network: ipc::MeshNetwork::Tailscale,
+                        watch: ipc::WatchOptions::default(),
+                    })
+                    .await
+                {
+                    Ok(stream) => {
+                        attempt = 0;
+                        stream
+                    }
+                    Err(err) => {
+                        if is_unrecoverable_stream_error(&err) || client.is_closed() {
+                            slot.send(CtlStreamEvent::Closed {
+                                error: Some(err.to_string()),
+                            });
+                            return;
+                        }
+                        attempt = attempt.saturating_add(1);
+                        slot.send(CtlStreamEvent::Reconnecting {
+                            attempt,
+                            reason: err.to_string(),
+                        });
+                        if !sleep_stream_backoff(&cancel, attempt).await {
+                            return;
+                        }
+                        continue;
+                    }
                 };
-                match next_item {
-                    Ok(Some(IpcStreamItem::Batch { events, .. })) => {
-                        if let Some(last) = events.into_iter().last() {
-                            let status = mesh_status_to_tailnet(&last);
-                            hub.mirror.write().await.tailnet = Some(status.clone());
-                            slot.send(CtlStreamEvent::Data { payload: status });
+                if let Some(snap) = stream.take_snapshot() {
+                    let status = mesh_status_to_tailnet(&snap);
+                    hub.mirror.write().await.tailnet = Some(status.clone());
+                    slot.send(CtlStreamEvent::Data { payload: status });
+                }
+                loop {
+                    let next_item = tokio::select! {
+                        biased;
+                        () = cancel.cancelled() => return,
+                        item = stream.next() => item,
+                    };
+                    match next_item {
+                        Ok(Some(IpcStreamItem::Batch { events, .. })) => {
+                            if let Some(last) = events.into_iter().last() {
+                                let status = mesh_status_to_tailnet(&last);
+                                hub.mirror.write().await.tailnet = Some(status.clone());
+                                slot.send(CtlStreamEvent::Data { payload: status });
+                            }
+                        }
+                        Ok(Some(IpcStreamItem::Resync { .. })) => {
+                            attempt = 0;
+                            slot.send(CtlStreamEvent::ResyncRequired);
+                            break;
+                        }
+                        Ok(None) => {
+                            if client.is_closed() {
+                                return;
+                            }
+                            attempt = attempt.saturating_add(1);
+                            slot.send(CtlStreamEvent::Reconnecting {
+                                attempt,
+                                reason: "tailnet stream ended".to_string(),
+                            });
+                            if !sleep_stream_backoff(&cancel, attempt).await {
+                                return;
+                            }
+                            break;
+                        }
+                        Err(err) => {
+                            if is_unrecoverable_stream_error(&err) || client.is_closed() {
+                                slot.send(CtlStreamEvent::Closed {
+                                    error: Some(err.to_string()),
+                                });
+                                return;
+                            }
+                            attempt = attempt.saturating_add(1);
+                            slot.send(CtlStreamEvent::Reconnecting {
+                                attempt,
+                                reason: err.to_string(),
+                            });
+                            if !sleep_stream_backoff(&cancel, attempt).await {
+                                return;
+                            }
+                            break;
                         }
                     }
-                    Ok(Some(IpcStreamItem::Resync { .. })) | Ok(None) | Err(_) => return,
                 }
             }
         });
@@ -1054,31 +1423,92 @@ impl DaemonHub {
         cancel: CancellationToken,
     ) {
         tokio::spawn(async move {
-            let Ok(mut stream) = client
-                .log_watch(&ipc::LogWatchParams {
-                    level: Some(log_level_to_ipc(level)),
-                    ignore_log_level: true,
-                    watch: ipc::WatchOptions::default(),
-                })
-                .await
-            else {
-                return;
-            };
+            let mut attempt: u32 = 0;
             loop {
-                let next_item = tokio::select! {
-                    biased;
-                    () = cancel.cancelled() => return,
-                    item = stream.next() => item,
-                };
-                match next_item {
-                    Ok(Some(IpcStreamItem::Batch { events, .. })) => {
-                        for ev in events {
-                            slot.send(CtlStreamEvent::Data {
-                                payload: log_entry_from_ipc(&ev),
+                if cancel.is_cancelled() || client.is_closed() || slot.active_subscribers() == 0 {
+                    return;
+                }
+                let mut stream = match client
+                    .log_watch(&ipc::LogWatchParams {
+                        level: Some(log_level_to_ipc(level)),
+                        ignore_log_level: true,
+                        watch: ipc::WatchOptions::default(),
+                    })
+                    .await
+                {
+                    Ok(stream) => {
+                        attempt = 0;
+                        stream
+                    }
+                    Err(err) => {
+                        if is_unrecoverable_stream_error(&err) || client.is_closed() {
+                            slot.send(CtlStreamEvent::Closed {
+                                error: Some(err.to_string()),
                             });
+                            return;
+                        }
+                        attempt = attempt.saturating_add(1);
+                        slot.send(CtlStreamEvent::Reconnecting {
+                            attempt,
+                            reason: err.to_string(),
+                        });
+                        if !sleep_stream_backoff(&cancel, attempt).await {
+                            return;
+                        }
+                        continue;
+                    }
+                };
+                loop {
+                    let next_item = tokio::select! {
+                        biased;
+                        () = cancel.cancelled() => return,
+                        item = stream.next() => item,
+                    };
+                    match next_item {
+                        Ok(Some(IpcStreamItem::Batch { events, .. })) => {
+                            for ev in events {
+                                slot.send(CtlStreamEvent::Data {
+                                    payload: log_entry_from_ipc(&ev),
+                                });
+                            }
+                        }
+                        Ok(Some(IpcStreamItem::Resync { .. })) => {
+                            attempt = 0;
+                            slot.send(CtlStreamEvent::ResyncRequired);
+                            break;
+                        }
+                        Ok(None) => {
+                            if client.is_closed() {
+                                return;
+                            }
+                            attempt = attempt.saturating_add(1);
+                            slot.send(CtlStreamEvent::Reconnecting {
+                                attempt,
+                                reason: "log stream ended".to_string(),
+                            });
+                            if !sleep_stream_backoff(&cancel, attempt).await {
+                                return;
+                            }
+                            break;
+                        }
+                        Err(err) => {
+                            if is_unrecoverable_stream_error(&err) || client.is_closed() {
+                                slot.send(CtlStreamEvent::Closed {
+                                    error: Some(err.to_string()),
+                                });
+                                return;
+                            }
+                            attempt = attempt.saturating_add(1);
+                            slot.send(CtlStreamEvent::Reconnecting {
+                                attempt,
+                                reason: err.to_string(),
+                            });
+                            if !sleep_stream_backoff(&cancel, attempt).await {
+                                return;
+                            }
+                            break;
                         }
                     }
-                    Ok(Some(IpcStreamItem::Resync { .. })) | Ok(None) | Err(_) => return,
                 }
             }
         });
@@ -1236,6 +1666,55 @@ impl DaemonHub {
         }
     }
 
+    /// 确保传给 `config.apply(whole)` 的配置文件严格位于 `core.init` 的 `home`（即 `state_dir`）内：
+    /// 若源路径在 `state_dir` 外部，防符号链接读取并原子同步至 `<state_dir>/runtime/active.yaml`（权限 `0640`）。
+    async fn stage_config_into_state_dir(
+        &self,
+        source: &Path,
+        provided_sha256: Option<String>,
+    ) -> Result<(PathBuf, Option<String>), BackendError> {
+        let source_buf = source.to_path_buf();
+        let state_dir = self.paths.store.state_dir.clone();
+
+        let staged_path = tokio::task::spawn_blocking(move || -> std::io::Result<PathBuf> {
+            let meta = std::fs::symlink_metadata(&source_buf)?;
+            if meta.file_type().is_symlink() || !meta.is_file() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    format!(
+                        "refusing symlink or non-regular config source {}",
+                        source_buf.display()
+                    ),
+                ));
+            }
+            if !state_dir.exists() {
+                std::fs::create_dir_all(&state_dir)?;
+            }
+            let canon_source = std::fs::canonicalize(&source_buf)?;
+            let canon_state = std::fs::canonicalize(&state_dir)?;
+            if canon_source.starts_with(&canon_state) {
+                return Ok(canon_source);
+            }
+            let payload = std::fs::read(&canon_source)?;
+            let staged = canon_state.join("runtime").join("active.yaml");
+            atomic_write_private_file(&staged, &payload, 0o640)?;
+            Ok(staged)
+        })
+        .await
+        .map_err(|err| BackendError::Internal {
+            message: format!("stage active config task panicked: {err}"),
+        })?
+        .map_err(|err| BackendError::Internal {
+            message: format!("failed to stage active config into state_dir: {err}"),
+        })?;
+
+        let digest = match provided_sha256 {
+            Some(d) => Some(d),
+            None => compute_file_sha256_async(&staged_path).await.ok(),
+        };
+        Ok((staged_path, digest))
+    }
+
     /// 将指定路径配置文件通过 `config.apply` 热生效至内核。
     pub async fn apply_active_config_path(
         &self,
@@ -1244,12 +1723,9 @@ impl DaemonHub {
     ) -> Result<(), BackendError> {
         let client = self.require_client().await?;
         let checks_sha = self.mirror.read().await.checks_profile_sha256;
-        let digest = match sha256 {
-            Some(d) => Some(d),
-            None => compute_file_sha256_async(path).await.ok(),
-        };
+        let (staged_path, digest) = self.stage_config_into_state_dir(path, sha256).await?;
         let whole = ipc::ApplyWholeSource {
-            path: path.to_string_lossy().to_string(),
+            path: staged_path.to_string_lossy().to_string(),
             sha256: if checks_sha { digest.clone() } else { None },
             ..ipc::ApplyWholeSource::default()
         };
@@ -1335,15 +1811,17 @@ impl DaemonHub {
                         self.apply_active_config_path(&path, None).await?;
                     }
                     ConfigReloadSource::Payload(payload) => {
-                        // 原生 `config.apply` 要求文件位于内核可读路径，先原子写到 state_dir 临时文件再 apply。
-                        let target = self.paths.store.state_dir.join("transient-reload.yaml");
+                        // 原生 `config.apply` 要求文件位于内核可读路径，先以 0600 防 symlink 原子写到 `<state_dir>/runtime/` 再 apply。
+                        let target = self
+                            .paths
+                            .store
+                            .state_dir
+                            .join("runtime")
+                            .join("transient-reload.yaml");
                         let payload_bytes = payload.into_bytes();
                         let target_clone = target.clone();
                         tokio::task::spawn_blocking(move || {
-                            if let Some(parent) = target_clone.parent() {
-                                std::fs::create_dir_all(parent)?;
-                            }
-                            std::fs::write(&target_clone, payload_bytes)
+                            atomic_write_private_file(&target_clone, &payload_bytes, 0o600)
                         })
                         .await
                         .map_err(|err| BackendError::Internal {
@@ -1378,8 +1856,12 @@ impl DaemonHub {
                     let mut m = self.mirror.write().await;
                     m.config_seq = m.config_seq.max(res.seq);
                     if let Some(g) = m.proxies.groups.iter_mut().find(|g| g.name == group) {
-                        g.now = Some(proxy.clone());
-                        g.fixed = Some(proxy);
+                        if proxy.is_empty() {
+                            g.fixed = None;
+                        } else {
+                            g.now = Some(proxy.clone());
+                            g.fixed = Some(proxy);
+                        }
                     }
                 }
                 self.probes.invalidate().await;
@@ -1551,10 +2033,21 @@ impl DaemonHub {
             }
             CtlRequest::UpdateGeo => {
                 let client = self.require_client().await?;
-                for geo_type in ["geoip", "geosite", "mmdb", "asn"] {
-                    if let Err(err) = client.geo_update(geo_type).await {
-                        debug!(geo_type, error = %err, "geo.update item skipped or failed");
+                let mut succeeded = 0usize;
+                let mut last_err: Option<BackendError> = None;
+                for geo_type in ["MMDB", "ASN", "GEOSITE"] {
+                    match client.geo_update(geo_type).await {
+                        Ok(()) => succeeded += 1,
+                        Err(err) => {
+                            debug!(geo_type, error = %err, "geo.update item skipped or failed");
+                            last_err = Some(ipc_error_to_backend(err));
+                        }
                     }
+                }
+                if succeeded == 0
+                    && let Some(err) = last_err
+                {
+                    return Err(err);
                 }
                 Ok(CtlResponse::Ack)
             }
@@ -1725,12 +2218,12 @@ impl DaemonHub {
                     return Err(BackendError::Unsupported("mitm capture"));
                 }
                 let client = self.require_client().await?;
+                // 基于镜像缓存的 Options 增量更新，避免覆盖此前保留的 skipCertVerify / testUrl 等选项。
+                let mut next_options = self.mirror.read().await.options.clone();
+                next_options.mitm_capture = enabled;
                 let seq = client
                     .config_patch(&ipc::ConfigPatchParams {
-                        options: Some(ipc::Options {
-                            mitm_capture: enabled,
-                            ..ipc::Options::default()
-                        }),
+                        options: Some(next_options.clone()),
                         ..ipc::ConfigPatchParams::default()
                     })
                     .await
@@ -1738,6 +2231,7 @@ impl DaemonHub {
                 {
                     let mut m = self.mirror.write().await;
                     m.config_seq = m.config_seq.max(seq.seq);
+                    m.options = next_options;
                     m.mitm_capture_enabled = enabled;
                 }
                 Ok(CtlResponse::Ack)
@@ -1779,16 +2273,9 @@ impl DaemonHub {
                 self.profile_store.validate_profile(&id).await?,
             )),
             CtlRequest::ProfileBuildActiveConfig { id } => {
-                let (path, sha256, report) = self
-                    .profile_store
-                    .build_active_config_with_sha256(&id)
-                    .await?;
-                // 激活新配置后自动通过 `config.apply` 热生效至内核。
-                self.apply_active_config_path(&path, Some(sha256)).await?;
-                Ok(CtlResponse::ActiveConfig {
-                    source: ConfigReloadSource::Path(path),
-                    report,
-                })
+                // 保持纯构建落盘职责，由调用方随后的 `ReloadConfig` 统一执行一次 `config.apply`，避免双重热重载。
+                let (source, report) = self.profile_store.build_active_config(&id).await?;
+                Ok(CtlResponse::ActiveConfig { source, report })
             }
 
             // 流订阅/退订由连接层 `server.rs` 直接处理
@@ -1799,6 +2286,29 @@ impl DaemonHub {
                 })
             }
         }
+    }
+}
+
+fn is_unrecoverable_stream_error(err: &IpcError) -> bool {
+    matches!(
+        err,
+        IpcError::Closed
+            | IpcError::Rpc(cordtui_concord_ipc::RpcError {
+                data: Some(RpcErrorData::Unsupported { .. }),
+                ..
+            })
+    )
+}
+
+async fn sleep_stream_backoff(cancel: &CancellationToken, attempt: u32) -> bool {
+    let idx = usize::try_from(attempt.saturating_sub(1))
+        .unwrap_or(STREAM_RETRY_BACKOFFS.len() - 1)
+        .min(STREAM_RETRY_BACKOFFS.len() - 1);
+    let delay = STREAM_RETRY_BACKOFFS[idx];
+    tokio::select! {
+        biased;
+        () = cancel.cancelled() => false,
+        () = tokio::time::sleep(delay) => true,
     }
 }
 

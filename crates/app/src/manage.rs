@@ -297,7 +297,7 @@ fn run_upgrade(
     let mut summary: Vec<String> = Vec::new();
 
     if !args.concord_only {
-        let msg = upgrade_cordtui(args, ctx, arch, cordtui_repo, &current_exe, out)?;
+        let msg = upgrade_cordtui(args, ctx, arch, cordtui_repo, mode, &current_exe, out)?;
         summary.push(format!("cordtui: {msg}"));
     }
 
@@ -429,6 +429,7 @@ fn upgrade_cordtui(
     ctx: &ManageContext,
     arch: &str,
     repo: &str,
+    mode: TargetMode,
     current_exe: &Path,
     out: &mut dyn Write,
 ) -> Result<String> {
@@ -525,7 +526,11 @@ fn upgrade_cordtui(
         if let Some(bin_dir) = current_exe.parent() {
             let cordd_dest = bin_dir.join("cordd");
             let cordd_ver = atomic_replace_binary(&extracted_cordd, &cordd_dest, &["--version"])?;
-            let restarted = maybe_restart_unit("cordd.service", args.skip_restart, ctx, out);
+            let restarted = if mode == TargetMode::System {
+                maybe_restart_unit("cordd.service", args.skip_restart, ctx, out)
+            } else {
+                false
+            };
             cordd_note = if restarted {
                 format!(", cordd updated ({cordd_ver}, service restarted)")
             } else {

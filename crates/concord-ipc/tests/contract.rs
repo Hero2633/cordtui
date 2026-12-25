@@ -10,8 +10,8 @@ use cordtui_concord_ipc::types::{
     ApplyFallbackSource, ApplySource, ApplyWholeSource, ClientInfo, ConfigApplyParams,
     ConfigApplyResult, ConfigPatchParams, ConnectionDelta, CoreEvent, EngineStartParams,
     EngineState, EngineStatus, HelloParams, HelloResult, MeshLogin, MeshNetwork, MeshState,
-    MeshStatus, MitmCertificateInfo, MitmExchangeSummary, MitmQueryAnswer, Options, ProtocolRange,
-    ProxyDelta, ReplaySource, StateChangeKind, TunPatch, TunnelMode,
+    MeshStatus, MitmCertificateInfo, MitmExchangeSummary, MitmQueryAnswer, MitmRateBucket, Options,
+    ProtocolRange, ProxyDelta, ReplaySource, StateChangeKind, TunPatch, TunnelMode,
 };
 use cordtui_concord_ipc::{
     DEFAULT_BATCH_MS, DEFAULT_CREDIT, MAX_BATCH_BYTES, MAX_MESSAGE, MAX_REPLY, PROTOCOL_VERSION,
@@ -338,6 +338,36 @@ fn core_dto_fields_align_with_schema_defs_and_support_dual_versions() {
             "MitmQueryAnswer key `{key}` not in upstream schema"
         );
     }
+
+    let rate_bucket_props = defs["MitmRateBucket"]["properties"].as_object().unwrap();
+    let rate_bucket_json = serde_json::to_value(MitmRateBucket::default()).unwrap();
+    for key in rate_bucket_json.as_object().unwrap().keys() {
+        assert!(
+            rate_bucket_props.contains_key(key),
+            "MitmRateBucket key `{key}` not in upstream schema"
+        );
+    }
+    let decoded_query: MitmQueryAnswer = serde_json::from_value(serde_json::json!({
+        "capturing": true,
+        "version": 7,
+        "oldest": 1,
+        "held": 2,
+        "matched": 2,
+        "exchanges": [],
+        "rate": [{ "t": 1700000000000i64, "requests": 12, "errors": 2 }],
+        "median-duration": 35
+    }))
+    .expect("decode MitmQueryAnswer with MitmRateBucket rate");
+    let buckets = decoded_query.rate.expect("rate buckets present");
+    assert_eq!(
+        buckets,
+        vec![MitmRateBucket {
+            t: 1_700_000_000_000,
+            requests: 12,
+            errors: 2,
+        }]
+    );
+    assert_eq!(decoded_query.median_duration, Some(35));
 
     // 校验增量流 DTO
     let _: ProxyDelta = serde_json::from_value(serde_json::json!({

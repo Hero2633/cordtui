@@ -159,7 +159,7 @@ impl CtlServer {
         drop(self.listener);
         conn_tasks.abort_all();
         while conn_tasks.join_next().await.is_some() {}
-        if self.socket_path.exists() {
+        if std::fs::symlink_metadata(&self.socket_path).is_ok() {
             let _ = std::fs::remove_file(&self.socket_path);
         }
         info!(socket = %self.socket_path.display(), "cordd control socket closed");
@@ -317,7 +317,12 @@ fn spawn_stream_pusher(
                 break;
             };
             let env = CtlEnvelope::response(0, CtlResponse::StreamFrame { stream_id, frame });
-            if outbox.send(env).await.is_err() {
+            let send_res = tokio::select! {
+                biased;
+                () = cancel.cancelled() => break,
+                res = outbox.send(env) => res,
+            };
+            if send_res.is_err() {
                 break;
             }
         }
@@ -334,8 +339,22 @@ fn prepare_ctl_parent(socket_path: &Path) -> io::Result<()> {
     if parent.as_os_str().is_empty() {
         return Ok(());
     }
-    if !parent.exists() {
-        std::fs::create_dir_all(parent)?;
+    match std::fs::symlink_metadata(parent) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!(
+                        "refusing symlink or non-directory ctl socket parent {}",
+                        parent.display()
+                    ),
+                ));
+            }
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            std::fs::create_dir_all(parent)?;
+        }
+        Err(err) => return Err(err),
     }
     #[cfg(unix)]
     {
@@ -348,8 +367,20 @@ fn prepare_ctl_parent(socket_path: &Path) -> io::Result<()> {
 }
 
 async fn ensure_stale_socket_removed(socket_path: &Path) -> io::Result<()> {
-    if !socket_path.exists() {
-        return Ok(());
+    // 使用 `symlink_metadata` 兼容悬空符号链接残留（`Path::exists` 对悬空 symlink 返回 false）。
+    let meta = match std::fs::symlink_metadata(socket_path) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err),
+    };
+    if meta.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!("ctl socket path is a directory: {}", socket_path.display()),
+        ));
+    }
+    if meta.file_type().is_symlink() {
+        return std::fs::remove_file(socket_path);
     }
     // 先探测该路径是否已有活跃守护进程在监听，防止误删正在服务的 socket。
     match UnixStream::connect(socket_path).await {

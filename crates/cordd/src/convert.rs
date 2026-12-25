@@ -279,8 +279,8 @@ fn group_from_ipc(g: &ipc::GroupInfo) -> ProxyGroup {
     ProxyGroup {
         name: g.name.clone(),
         group_type: ProxyGroupType::from_raw(&g.group_type),
-        now: g.now.clone(),
-        fixed: g.fixed.clone(),
+        now: g.now.clone().filter(|s| !s.is_empty()),
+        fixed: g.fixed.clone().filter(|s| !s.is_empty()),
         members: g.all.clone().unwrap_or_default(),
     }
 }

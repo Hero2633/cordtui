@@ -1572,6 +1572,14 @@ pub struct MitmFacets {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
+pub struct MitmRateBucket {
+    pub t: i64,
+    pub requests: u64,
+    pub errors: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct MitmQueryAnswer {
     pub capturing: bool,
     pub since: Option<String>,
@@ -1583,7 +1591,7 @@ pub struct MitmQueryAnswer {
     pub next: Option<i64>,
     pub unmatched: Vec<i64>,
     pub facets: Option<MitmFacets>,
-    pub rate: Option<Vec<u64>>,
+    pub rate: Option<Vec<MitmRateBucket>>,
     #[serde(rename = "median-duration")]
     pub median_duration: Option<i64>,
 }

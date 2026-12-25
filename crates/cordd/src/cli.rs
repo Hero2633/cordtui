@@ -77,7 +77,7 @@ impl CorddPaths {
         };
 
         let store = StorePaths {
-            config_dir,
+            config_dir: config_dir.clone(),
             state_dir: state_dir.clone(),
             active_config_path,
         };
@@ -85,7 +85,7 @@ impl CorddPaths {
         let ctl_socket = cli
             .socket
             .clone()
-            .unwrap_or_else(|| default_ctl_socket(&state_dir));
+            .unwrap_or_else(|| default_ctl_socket(&config_dir, &state_dir));
         let core_socket = cli
             .core_socket
             .clone()
@@ -103,12 +103,26 @@ impl CorddPaths {
     }
 }
 
-fn default_ctl_socket(state_dir: &std::path::Path) -> PathBuf {
-    if state_dir == std::path::Path::new("/var/lib/cordtui") {
+/// 统一单用户/系统级默认 `ctl.sock` 推导规则（与 `cordtui` 和 `scripts/install.sh` 严格对齐）：
+/// - 系统级（`/etc/cordtui` 或 `/var/lib/cordtui`）→ `/run/cordtui/ctl.sock`；
+/// - 单用户优先 `$XDG_RUNTIME_DIR/cordtui/ctl.sock`，未设置时回退 `<config_dir>/ctl.sock`。
+pub fn default_ctl_socket_with_runtime(
+    config_dir: &std::path::Path,
+    state_dir: &std::path::Path,
+    xdg_runtime_dir: Option<&std::ffi::OsStr>,
+) -> PathBuf {
+    if state_dir == std::path::Path::new("/var/lib/cordtui")
+        || config_dir == std::path::Path::new("/etc/cordtui")
+    {
         return PathBuf::from("/run/cordtui/ctl.sock");
     }
-    if let Some(runtime_dir) = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
+    if let Some(runtime_dir) = xdg_runtime_dir.filter(|v| !v.is_empty()) {
         return PathBuf::from(runtime_dir).join("cordtui").join("ctl.sock");
     }
-    state_dir.join("ctl.sock")
+    config_dir.join("ctl.sock")
+}
+
+fn default_ctl_socket(config_dir: &std::path::Path, state_dir: &std::path::Path) -> PathBuf {
+    let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR");
+    default_ctl_socket_with_runtime(config_dir, state_dir, runtime_dir.as_deref())
 }
