@@ -21,6 +21,7 @@
 | 编写具体 Crate / 状态机 / 测试 | [docs/implementation.md](docs/implementation.md) |
 | 对接 Concord REST/WS 或原生 IPC | [docs/concord-protocol.md](docs/concord-protocol.md) |
 | 实现 TUI 页面 / 快捷键 / 鼠标交互 | [docs/keybindings.md](docs/keybindings.md) |
+| 安装部署 / CLI 子命令 / FAQ | [docs/user-guide.md](docs/user-guide.md) |
 
 ## 3. Workspace 目录与依赖禁区矩阵
 
@@ -58,7 +59,7 @@ crates/
 ### 4.2 TUI 性能与交互红线
 - **事件驱动重绘**：禁止固定高帧率空转循环；仅在键盘/鼠标输入或后台状态变更（合并节流 50~100ms）时重绘，空闲 CPU < 1%。
 - **主线程零阻塞**：所有 HTTP 请求、批量测速（Semaphore 限流，默认 16）、订阅下载与 `concord -t` 子进程调用必须在后台 `tokio` 任务执行，通过有界 `mpsc` 通道回流结果。
-- **按需订阅与有界缓存**：`/connections` 与 `/logs` 仅在对应页面激活时订阅，切离页面立即取消；日志缓冲使用固定容量 `VecDeque`（默认 2000 条）。
+- **按需订阅与有界缓存**：连接流、`dns.watch`、日志流与 `mesh.watch` 仅在对应页面或子页激活时按需订阅，切离页面立即取消（路线 2 经 `$/cancel` 退订内核流）；日志缓冲使用固定容量 `VecDeque`（默认 2000 条）。
 - **键盘与鼠标一等公民**：所有可交互组件渲染时必须注册 `HitMap`（`Rect -> MouseTarget`），弹窗层反向优先命中并拦截底层点击；所有交互统一派发至 `Action` 枚举。
 - **终端退出安全**：必须安装 `panic::set_hook` 与信号处理，任何异常退出前必须恢复终端 RawMode / AlternateScreen / MouseCapture。
 

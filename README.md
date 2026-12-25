@@ -2,14 +2,14 @@
 
 面向无头 Linux Server 的高性能终端代理客户端，基于 Rust (`ratatui`) 构建，用于驱动与控制 [Concord](https://github.com/concord-net/concord) 内核。
 
-> **当前状态（Phase 1~3 全量完成：路线 1 REST 与路线 2 `cordd` 原生 IPC 双后端全部真机验收通过）**：已交付无硬边框暖碳黑 + 琥珀橙 FlClash 六大主页面（仪表盘 / 代理 / 配置 / 请求 / 流量统计 / 工具）、纯单宽零错位图标体系、中英双语热切换、多订阅管理、非交互 CLI、一键安装脚本以及内置 `upgrade` / `uninstall` / `sysproxy` 子命令；启用 **路线 2（`cordd` + 原生 JSON-RPC 2.0）** 后进一步解锁精确内核运行时长、`dns.watch` 全流量实时 DNS 流、24h 持久化流量账本（跨重启恢复）、内核原生探针、Tailscale 与 MITM 面板及纯 Unix Socket 隔离（详见 [docs/route1-gaps.md](docs/route1-gaps.md) 与 [docs/roadmap.md](docs/roadmap.md)）。
+> **当前状态（Phase 1~3 全量完成：路线 1 REST 与路线 2 `cordd` 原生 IPC 双后端全部真机验收通过）**：已交付无硬边框暖碳黑 + 琥珀橙 FlClash 1:1 六大主页面（仪表盘 / 代理 / 配置 / 请求 / 流量统计 / 工具）、纯单宽零错位图标体系、中英双语热切换、多订阅管理、全套非交互 CLI（`status` / `mode` / `switch` / `tun` / `sysproxy` / `proxy-env` / `profile` / `upgrade` / `uninstall`）与一键安装脚本；启用 **路线 2（`cordd` + 原生 JSON-RPC 2.0）** 后进一步解锁精确内核运行时长、仪表盘右侧 `ON`/`OFF` 核心热启停、`dns.watch` 全流量实时 DNS 流、24h 持久化流量账本（跨重启恢复）、内核统一探针、Tailscale 与 MITM 面板及纯 Unix Socket 隔离（详见 [docs/route1-gaps.md](docs/route1-gaps.md) 与 [docs/roadmap.md](docs/roadmap.md)）。
 >
 > 本项目为独立开源项目，采用 **GPL-3.0-or-later** 协议发布，与 Concord 及 FlClash 官方无隶属关系。
 
 ## 特性目标
 
 - **专为无头 Linux 设计**：脱离桌面与图形库依赖，后台由 `systemd` 托管 `concord.service`（路线 1）或 `cordd.service`（路线 2），TUI 随时附着与退出不中断代理。
-- **现代终端交互**：支持键盘快捷键、鼠标点击/滚轮与命令面板，复刻桌面代理客户端核心功能（概览、节点切换与并发测速、多订阅配置管理、实时连接与 DNS 流、24h 流量统计、实时日志、参数热修改、Tailscale 与 MITM）。
+- **现代终端交互**：支持键盘快捷键、鼠标点击/滚轮与模糊搜索命令面板，1:1 复刻桌面代理客户端 6 大主页面（仪表盘、代理节点单击切换与并发测速、多订阅配置管理、请求分析与实时连接/DNS 流、24h 流量统计、工具二级子页含资源/网络/DNS/日志/Tailscale/MITM/设置）。
 - **低资源占用**：事件驱动差异渲染、按需流式订阅（退订自动 `$/cancel`）、异步并发测速。
 - **双后端无缝切换**：支持路线 1（直连本机 REST/WebSocket，默认向后兼容）与路线 2（常驻守护进程 `cordd` + Concord 原生 IPC / JSON-RPC 2.0，纯 Unix Socket 隔离无 HTTP 控制器暴露），通过 `CoreBackend` 能力协商动态解锁界面，对上游内核零侵入。
 
@@ -100,6 +100,7 @@ sudo cordtui uninstall --purge
 - [架构设计（Architecture）](docs/architecture.md)
 - [实现方案（Implementation）](docs/implementation.md)
 - [Concord 协议速查手册](docs/concord-protocol.md)
+- [路线 1 能力边界与路线 2 补齐清单](docs/route1-gaps.md)
 - [快捷键与鼠标交互规范](docs/keybindings.md)
 - [开发与 Agent 协作规范（AGENTS.md）](AGENTS.md)
 - [贡献指南（CONTRIBUTING.md）](CONTRIBUTING.md)

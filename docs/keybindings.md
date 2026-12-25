@@ -1,6 +1,6 @@
 # 快捷键与鼠标交互规范（Keybindings & Mouse）
 
-所有页面必须遵守本规范，避免快捷键冲突，并保证**键盘与鼠标操作完全对等**（参考 Codex CLI / OpenCode / lazygit 交互习惯）。
+所有页面均遵守本规范，保证**键盘与鼠标操作完全对等**（与 `crates/tui/src/{input,hit_map,action}.rs` 严格一致）。
 
 ---
 
@@ -8,93 +8,123 @@
 
 | 按键 | 对应 `Action` | 行为说明 |
 | :--- | :--- | :--- |
-| `1` ~ `6` | `SwitchTab(Tab)` | 直达 6 个主页面（概览/节点/配置/连接/日志/设置） |
-| `Tab` / `Shift+Tab` | `NextTab` / `PrevTab` | 循环切换主页面 |
+| `1` ~ `6` | `SwitchTab(Tab)` | 直达 6 个主页面（`1` 仪表盘 / `2` 代理 / `3` 配置 / `4` 请求 / `5` 流量统计 / `6` 工具） |
+| `Tab` / `Shift+Tab` | `NextTab` / `PrevTab` | 循环切换 6 个主页面 |
 | `Ctrl+P` 或 `:` | `OpenCommandPalette` | 打开模糊搜索命令面板 |
 | `?` | `ToggleHelpModal` | 打开/关闭快捷键帮助浮层 |
 | `m` | `CycleMode` | 循环切换代理模式（Rule → Global → Direct） |
 | `r` | `RefreshCurrentView` | 刷新当前页面数据 |
-| `Esc` | `DismissOverlay` | 依次关闭弹窗 → 退出搜索模式 → 清除临时提示 |
-| `q` | `Quit` | 无弹窗且非输入模式时退出 TUI（不影响后台内核） |
+| `Esc` | `DismissOverlay` | 依次关闭弹窗 → 退出搜索模式 → 从工具二级子页返回菜单 → 清除临时提示 |
+| `q` | `Quit` | 无弹窗且非输入模式时退出 TUI（不影响后台内核与守护进程） |
 | `Ctrl+C` | `ForceQuit` | 任何状态下立即恢复终端并退出 TUI |
 
 ---
 
-## 二、通用列表与多栏导航
+## 二、通用列表与网格导航
 
 | 按键 | 对应 `Action` | 行为说明 |
 | :--- | :--- | :--- |
-| `↑` / `k` | `MoveUp` | 列表光标上移一行 |
-| `↓` / `j` | `MoveDown` | 列表光标下移一行 |
-| `PageUp` / `Ctrl+U` | `PageUp` | 向上翻半页/一页 |
-| `PageDown` / `Ctrl+D` | `PageDown` | 向下翻半页/一页 |
+| `↑` / `k` | `MoveUp` | 列表/网格光标上移 |
+| `↓` / `j` | `MoveDown` | 列表/网格光标下移 |
+| `PageUp` / `Ctrl+U` | `PageUp` | 向上翻页 |
+| `PageDown` / `Ctrl+D` | `PageDown` | 向下翻页 |
 | `g` / `Home` | `JumpTop` | 跳至列表顶部 |
 | `G` / `End` | `JumpBottom` | 跳至列表底部 |
-| `←` / `h` | `FocusLeft` | 多栏布局焦点切至左栏 |
-| `→` / `l` | `FocusRight` | 多栏布局焦点切至右栏 |
-| `/` | `EnterSearch` | 进入当前页实时过滤输入 |
+| `←` / `h` | `FocusLeft` | 多栏/卡片网格向左移动焦点或切换子页签 |
+| `→` / `l` | `FocusRight` | 多栏/卡片网格向右移动焦点或切换子页签 |
+| `/` | `EnterSearch` | 进入当前页实时过滤输入（搜索态下 `Ctrl+U` 清空输入，`Esc` 退出） |
 | `Enter` | `Confirm` | 执行当前焦点项的主操作 |
 
 ---
 
-## 三、页面专属快捷键
+## 三、6 大主页面与工具二级子页专属快捷键
 
-| 页面 | 按键 | 行为说明 |
+| 页面 / 子页 | 按键 | 行为说明 |
 | :--- | :--- | :--- |
-| **1 概览（Overview）** | `T` / `Space` | 切换 TUN 开关（弹窗确认或直接切换，按设置） |
-| **2 节点（Proxies）** | `Enter` | 切换当前分组选中节点 |
+| **1 仪表盘（Dashboard）** | `T` / `Space` | 切换 TUN 虚拟网卡开关 |
+| | `L` | 切换 Allow LAN（允许局域网代理）开关 |
+| | `p` | 立即刷新出口 IP 与 2×2 服务延迟探针 |
+| **2 代理（Proxies）** | `[` / `]` | 切换上一个 / 下一个策略组 |
+| | `Enter` | 切换当前策略组选中节点 |
+| | `L` | 定位并滚动至当前策略组已选中节点 |
 | | `t` | 测试当前高亮节点延迟 |
-| | `T` | 并发测试当前分组全部节点延迟 |
-| | `u` | 取消当前分组的固定节点（`DELETE /proxies/:name`） |
+| | `T` | 并发测试当前分组全部节点延迟（`Semaphore(16)`） |
+| | `u` | 取消当前分组的固定节点（恢复自动选择） |
 | | `s` | 循环切换节点排序（默认 / 延迟升序 / 名称字母序） |
-| **3 配置（Profiles）** | `Enter` | 激活选中配置（覆写合并 → `concord -t` 校验 → 热重载） |
+| **3 配置（Profiles）** | `Enter` | 激活选中配置（覆写合并 → `concord -t` 校验 → 原子落盘 → 热重载） |
 | | `a` | 弹窗导入新订阅（URL 或本地路径） |
 | | `u` | 更新当前选中订阅 |
 | | `U` | 更新全部远端订阅 |
 | | `v` | 仅执行 `concord -t` 校验并查看告警明细 |
 | | `d` | 删除选中配置（需二次确认弹窗） |
-| **4 连接（Connections）** | `x` | 断开当前选中连接 |
+| **4 请求（Requests）** | `←` / `→` 或 `h` / `l` | 在左栏「连接」与「DNS」页签之间切换（路线 2 下 DNS 页签自动开启 `dns.watch` 全流量实时流，并加载最近历史；路线 1 展示主动查询记录） |
+| | `n` | 弹窗发起一次主动 DNS 查询（`GET /dns/query` 或 `dns.query`） |
+| | `x` | 断开当前选中活跃连接 |
 | | `X` | 断开全部活跃连接（需二次确认弹窗） |
-| | `s` | 切换排序字段（开始时间 / 下载量 / 上传量 / 速率） |
-| | `Space` | 暂停/恢复连接列表刷新（方便阅读与筛选） |
-| **5 日志（Logs）** | `Space` | 暂停/恢复日志滚动 |
+| | `s` | 切换连接排序字段（开始时间 / 下载量 / 上传量 / 速率） |
+| | `Space` | 暂停/恢复连接列表刷新 |
+| **5 流量统计（Traffic）** | `v` | 循环切换统计周期（日 / 周 / 月）；路线 2 顶部显示 `24h 持久化` 徽章（读取 `cordd` 持久化账本），路线 1 显示 `附着采样` 徽章 |
+| | `[` / `]` | 翻页查看上一周期 / 下一周期统计报表 |
+| **6 工具 → 主菜单 / 网络** | `Enter` / `Space` | 进入二级子页；在「网络」子页开关布尔项（TUN / 系统代理 / Allow LAN / IPv6 / TCP 并发）或弹窗编辑 `mixed-port` |
+| | `f` | 清理全部 DNS & Fake-IP 缓存 |
+| | `g` | 更新 GeoIP / GeoSite 数据库 |
+| **6 工具 → 资源（Resources）** | `←` / `→` 或 `h` / `l` | 切换规则（Rules）与外部集合（Providers）页签 |
+| | `Enter` / `Space` | 在规则页签切换单条规则禁用状态（路线 1 REST 支持；路线 2 因上游原生 IPC 无 `rule.disable` 提示通过覆写处理） |
+| | `u` / `t` | 在 Providers 页签更新选中集合 / 执行代理集健康检查 |
+| | `g` | 更新 GeoIP / GeoSite 数据库 |
+| **6 工具 → 核心 → DNS** | `n` | 弹窗执行主动 DNS 查询 |
+| | `f` | 清理 DNS & Fake-IP 缓存 |
+| **6 工具 → 核心 → 日志（Logs）** | `Space` | 暂停/恢复日志滚动 |
 | | `f` | 循环切换最低日志级别（Debug / Info / Warning / Error） |
 | | `c` | 清空当前屏幕日志缓存 |
-| **6 设置（Settings）** | `Enter` / `Space` | 开关布尔项或弹窗编辑端口/文本配置 |
-| | `g` | 更新 GeoIP / GeoSite 数据库 |
-| | `f` | 清理 DNS & Fake-IP 缓存 |
+| **6 工具 → 核心 → Tailscale**（路线 2） | `Enter` / `Space` | 将当前高亮的可用对端节点设为 / 取消 Exit Node（依赖 `supports_tailnet` 与 `mesh.watch`） |
+| | `c` | 清除当前 Tailscale Exit Node |
+| **6 工具 → MITM**（路线 2） | `Space` | 切换 MITM HTTPS 抓包开关（依赖 `supports_mitm`） |
+| | `g` | 生成 / 刷新 MITM CA 证书 |
 
 ---
 
 ## 四、命令面板内置指令（`Ctrl+P` / `:`）
 
-支持拼音/英文子串模糊匹配：
-- `mode rule` / `mode global` / `mode direct`：切换代理模式
-- `tun on` / `tun off` / `tun toggle`：控制 TUN 模式
-- `delay group`：测当前分组延迟
-- `profile reload` / `profile update-all`：重载或更新订阅
-- `cache flush-dns` / `cache flush-fakeip`：清空缓存
-- `geo update`：更新地理数据库
-- `connections close-all`：断开全部连接
-- `quit`：退出 TUI
+支持英文、中文与拼音子串模糊匹配（完整定义见 `crates/tui/src/action.rs` `COMMAND_SPECS`）：
+- **页面跳转**：`requests`、`traffic`、`logs`、`dns`、`dns query`
+- **代理模式**：`mode rule` / `mode global` / `mode direct`
+- **TUN 与系统代理**：`tun on` / `tun off` / `tun toggle`、`sysproxy on` / `sysproxy off` / `sysproxy toggle`
+- **节点测速与探针**：`delay group`、`probe refresh`
+- **配置与订阅**：`profile reload` / `profile update-all`
+- **缓存与资源**：`cache flush-dns` / `cache flush-fakeip`、`geo update`
+- **连接管理**：`connections close-all`
+- **界面语言**：`lang zh` / `lang en` / `lang toggle`
+- **退出**：`quit`
 
 ---
 
 ## 五、鼠标交互规范
 
-| 鼠标动作 | 行为说明 |
-| :--- | :--- |
-| **左键单击顶栏 `Mode` / `TUN` 徽章** | 切换代理模式 / 切换 TUN 开关 |
-| **左键单击 Tab 标签** | 切换至对应主页面 |
-| **左键单击列表行** | 选中该行并切换焦点到该栏 |
-| **左键双击节点/配置行**（300ms 内同坐标） | 直接执行 `Confirm`（切换节点 / 激活配置） |
-| **左键单击弹窗按钮** | 执行确认 / 取消 / 关闭操作 |
-| **左键单击弹窗外遮罩区域** | 关闭当前非强制弹窗（等价于 `Esc`） |
-| **滚轮上/下（`ScrollUp` / `ScrollDown`）** | 根据鼠标当前所处的 `Rect` 滚动对应栏的列表（互不干扰），默认步长 3 行 |
+所有可交互组件在每帧渲染时注册到 `HitMap`（见 `crates/tui/src/hit_map.rs`），支持以下鼠标动作：
+
+| 区域 / 页面 | 鼠标动作 | 对应 `MouseTarget` / 行为说明 |
+| :--- | :--- | :--- |
+| **全局侧边栏与底栏** | 左键单击侧边栏导航项 | `Tab(Tab)`：切换 6 个主页面 |
+| | 左键单击页面顶栏/底栏胶囊按钮 | `RefreshButton`、`ToggleLanguageButton`、`CommandPaletteButton`、`HelpButton`、`QuitButton` |
+| **1 仪表盘（Dashboard）** | **左键单击状态卡右侧 `ON`/`OFF` 纯色块徽章** | `OverviewToggleEngine`：路线 2（`supports_engine_control`）下调用 `start_engine` / `stop_engine` 热启停核心引擎；路线 1 独立模式给出提示引导切换至路线 2 |
+| | 左键单击刷新出口 IP / 刷新探针 / 更新激活配置 | `OverviewRefreshExitIp`、`OverviewRefreshProbes`、`OverviewUpdateActiveProfile` |
+| | 左键单击出站模式胶囊 / 系统代理 / Allow LAN / TUN | `ModeOption(TunnelMode)`、`SystemProxyToggle`、`OverviewAllowLanToggle`、`OverviewTunToggle` |
+| | 左键单击左下 3 胶囊（连接/请求/DNS）与策略组快捷卡 | `DashboardActivityTab`、`OverviewConnectionsCard`、`OverviewDnsCard`、`OverviewProxyGroupCard` |
+| **2 代理（Proxies）** | 左键单击策略组胶囊 / 操作按钮 | `ProxyGroupRow`、`ProxiesTestAllButton`、`ProxiesLocateButton`、`ProxiesSortButton`、`ProxiesSearchButton`、`ProxiesUnfixButton` |
+| | **左键单击节点卡片** | `ProxyNodeRow`：选中并**立即切换**节点（无需双击） |
+| **3 配置（Profiles）** | 左键单击选中卡片 / 双击（300ms 内同坐标）激活 | `ProfileRow`：单击选中，双击直接激活；卡片内置更新/校验/删除按钮（`ProfileCardUpdate` / `ProfileCardValidate` / `ProfileCardDelete`） |
+| **4 请求（Requests）** | 左键单击「连接 / DNS」页签、发起查询、排序/暂停/搜索/断开 | `RequestsLeftTab`、`RequestsNewDnsQueryButton`、`RequestsHotHostSort`、`ConnectionsSortButton`、`ConnectionsPauseButton`、`ConnectionsSearchButton`、`ConnectionCloseSelectedButton`、`ConnectionsCloseAllButton`、`ConnectionRow`、`DnsRecordRow` |
+| **5 流量统计（Traffic）** | 左键单击「日 / 周 / 月」胶囊、前后周期翻页、三榜明细入口 | `TrafficRangeOption`、`TrafficPeriodPrev`、`TrafficPeriodNext`、`TrafficRankDetailButton` |
+| **6 工具（Tools）** | 左键单击返回菜单 / 菜单项 / 语言 / 资源页签 / 网络开关 / 日志级别 | `ToolsBackButton`、`ToolsMenuRow`、`ToolsLanguageOption`、`ToolsResourcesTab`、`ToolsModeOption`、`ToolsNetworkRow`、`ToolsRuleRow`、`ToolsProviderUpdate`、`ToolsProviderHealthcheck`、`LogLevelFilter` 等 |
+| | **工具 → 核心 → Tailscale（路线 2）** | 左键单击对端 Peer 行（`ToolsTailnetPeerRow`）设为/切换 Exit Node；单击清除按钮（`ToolsTailnetClearExitButton`）清除 Exit Node |
+| | **工具 → MITM（路线 2）** | 左键单击抓包开关（`ToolsMitmToggleCaptureButton`）、生成 CA 按钮（`ToolsMitmGenerateCaButton`）及 HTTP 交换记录行（`ToolsMitmExchangeRow`） |
+| **弹窗与滚动** | 左键单击弹窗按钮 / 遮罩区 | `ModalConfirm` / `ModalCancel` 执行确认或取消；单击弹窗外 `ModalBackdrop` 关闭弹窗（等价于 `Esc`） |
+| | 滚轮上/下（`ScrollUp` / `ScrollDown`） | 按鼠标所在 `ScrollRegion` 独立滚动对应栏（步长 3 行）；弹窗打开时阻断底层列表滚动 |
 
 ### 命中优先级规则
-`HitMap` 在每帧渲染时按绘制顺序追加 `(Rect, MouseTarget)`，命中检测时**倒序遍历**：
-1. 弹窗/命令面板层（最顶层，包含全屏遮罩，防止点穿底层列表）；
-2. 顶栏快捷按钮与 Tab 栏；
-3. 主工作区左右栏与列表项；
-4. 底栏提示区（支持点击 `? 帮助` 与 `Ctrl+P 命令面板`）。
+`HitMap` 在每帧渲染前清空并按绘制顺序追加 `(Rect, MouseTarget)`，命中与滚轮检测均**倒序遍历**：
+1. 弹窗/命令面板层（最顶层，包含全屏 `ModalBackdrop`，防止点穿或滚穿底层列表）；
+2. 页面标题区右侧胶囊按钮与二级子页返回按钮；
+3. 主工作区卡片、列表项与滚动容器；
+4. 左侧固定导航栏与底部快捷栏（`[ Ctrl+P 命令面板 ]`、`[ ? 帮助 ]`、`[ q 退出 ]`）。

@@ -21,9 +21,11 @@
 
 `cordtui` 是一款基于 Rust（`ratatui` + `crossterm` + `tokio`）编写的终端代理控制客户端，专为无桌面环境的 Linux Server 设计。它采用**控制面与数据面分离**的架构：
 
-- **数据面（上游 [Concord](https://github.com/concord-net/concord) 内核）**：负责实际的代理转发、规则分流、TUN 虚拟网卡与 DNS 处理，在后台常驻运行（推荐由 `systemd` 托管），并仅在本机回环地址（默认 `127.0.0.1:9090`）暴露 REST/WebSocket 控制接口。
-- **控制面（`cordtui`）**：通过本机 HTTP/WebSocket 与 `concord` 通信，并提供多订阅配置管理、覆写合并与 `concord -t` 预校验能力。
-- **随时附着、退出不断网**：按 `q` / `Ctrl+C` 退出 `cordtui`，或直接断开 SSH 会话，**不会**影响后台运行的 `concord` 内核与现有代理转发。
+- **数据面（上游 [Concord](https://github.com/concord-net/concord) 内核）**：负责实际的代理转发、规则分流、TUN 虚拟网卡与 DNS 处理，在后台常驻运行（由 `systemd` 托管为路线 1 `concord.service` 或路线 2 `cordd.service`）。
+- **控制面（`cordtui` / `cordd`）**：支持双后端模式无缝切换——
+  - **路线 1（独立 REST 模式，默认）**：`cordtui` 直连本机 `127.0.0.1:9090` REST/WebSocket 控制接口，提供多订阅管理、覆写合并与 `concord -t` 预校验；
+  - **路线 2（`cordd` 守护进程模式，推荐）**：`cordd` 通过私有 Unix Socket + 原生 IPC / JSON-RPC 2.0 托管 `concord` 子进程（剥离外部 HTTP 控制器，纯 Unix Socket `/run/cordtui/ctl.sock` 隔离），解锁精确内核运行时长、仪表盘 `ON`/`OFF` 核心启停、`dns.watch` 全流量实时 DNS 流、24h 持久化流量账本、Tailscale 与 MITM 面板。
+- **随时附着、退出不断网**：按 `q` / `Ctrl+C` 退出 `cordtui`，或直接断开 SSH 会话，**不会**影响后台运行的 `concord` 内核、`cordd` 守护进程与现有代理转发。
 
 ### 运行前提
 
@@ -47,8 +49,11 @@
 #### 远程一键安装
 
 ```bash
-# 生产级系统部署（安装到 /usr/local/bin、/etc/cordtui、/var/lib/cordtui 与 systemd）
+# 生产级系统部署（路线 1 默认 REST 模式，安装到 /usr/local/bin、/etc/cordtui、/var/lib/cordtui 与 systemd）
 curl -fsSL https://raw.githubusercontent.com/Hero2633/cordtui/main/scripts/install.sh | sudo bash
+
+# 生产级系统部署（路线 2 cordd 原生 IPC 守护进程模式，解锁全部高级特性）
+curl -fsSL https://raw.githubusercontent.com/Hero2633/cordtui/main/scripts/install.sh | sudo bash -s -- --backend daemon
 
 # 单用户部署（无需 root，安装到 $HOME/.local/bin 与 $XDG_CONFIG_HOME/cordtui）
 curl -fsSL https://raw.githubusercontent.com/Hero2633/cordtui/main/scripts/install.sh | bash -s -- --mode user
@@ -75,10 +80,12 @@ sudo ./scripts/install.sh --from-source
 | 参数 | 说明 |
 | :--- | :--- |
 | `--mode system\|user` | 指定部署模式；默认在 root/`sudo` 下为 `system`，非 root 需使用 `sudo` 或 `--mode user` |
+| `--backend rest\|daemon` | 指定后端运行模式：`rest`（路线 1 独立模式，默认）或 `daemon`（路线 2 `cordd` 守护进程模式） |
 | `--cordtui-version <tag>` | 指定 `cordtui` Release 版本号（默认查最新 Release；可用 `CORDTUI_REPO` 覆盖仓库） |
 | `--concord-version <tag>` | 指定 `concord` Release 版本号（默认查 `concord-net/concord` 最新 Release；可用 `CONCORD_REPO` 覆盖仓库） |
 | `--cordtui-bin <path>` | 直接安装本地已有 `cordtui` 二进制文件 |
-| `--from-source` | 在本地仓库执行 `cargo build --release -p cordtui-app` 构建安装 |
+| `--cordd-bin <path>` | 可选，直接安装本地已有 `cordd` 守护进程二进制文件 |
+| `--from-source` | 在本地仓库执行 `cargo build --release` 构建安装 `cordtui`（及 `cordd`） |
 | `--skip-concord` | 跳过上游 `concord` 内核安装 |
 | `--skip-systemd` | 跳过 `systemd` unit 文件安装（仅 `system` 模式生效） |
 | `--dry-run` | 演练模式，仅输出计划动作，不写入任何文件 |
@@ -117,11 +124,12 @@ concord --version
 git clone https://github.com/<your-org-or-user>/cordtui.git
 cd cordtui
 
-# 编译 release 二进制（产物位于 target/release/cordtui）
-cargo build --release -p cordtui-app
+# 编译 release 二进制（产物位于 target/release/cordtui 与 target/release/cordd）
+cargo build --release -p cordtui-app -p cordtui-cordd
 
 # 安装到系统 PATH
 sudo install -m 0755 target/release/cordtui /usr/local/bin/cordtui
+sudo install -m 0755 target/release/cordd /usr/local/bin/cordd
 ```
 
 #### 方式二：跨发行版静态二进制构建（`musl`，推荐用于服务器零依赖分发）
@@ -135,11 +143,12 @@ sudo apt-get update && sudo apt-get install -y musl-tools
 # 2. 添加 Rust musl 编译目标
 rustup target add x86_64-unknown-linux-musl
 
-# 3. 静态编译 release 二进制
-cargo build --release -p cordtui-app --target x86_64-unknown-linux-musl
+# 3. 静态编译 release 二进制（含 cordtui 与路线 2 守护进程 cordd）
+cargo build --release -p cordtui-app -p cordtui-cordd --target x86_64-unknown-linux-musl
 
-# 4. 本机安装，或使用 scp 分发到目标服务器的 /usr/local/bin/cordtui
+# 4. 本机安装，或使用 scp 分发到目标服务器的 /usr/local/bin/
 sudo install -m 0755 target/x86_64-unknown-linux-musl/release/cordtui /usr/local/bin/cordtui
+sudo install -m 0755 target/x86_64-unknown-linux-musl/release/cordd /usr/local/bin/cordd
 ```
 
 #### 验证安装
@@ -260,9 +269,10 @@ cordtui
 
 ### 模式 B：生产级 `systemd` 常驻部署（推荐 Linux Server）
 
-仓库在 `packaging/systemd/` 中提供了开箱即用的三个 unit 模板：
+仓库在 `packaging/systemd/` 中提供了开箱即用的四个 unit 模板（按路线二选一启用 `concord.service` 或 `cordd.service`，二者通过 `Conflicts=` 互斥）：
 
-- `packaging/systemd/concord.service`：以低权限用户 `cordtui` 常驻运行内核，仅授予 `CAP_NET_ADMIN` 和 `CAP_NET_BIND_SERVICE` 两个最小内核能力，启动前自动执行 `concord -t` 预校验，支持 `systemctl reload concord`（`SIGHUP`）。
+- `packaging/systemd/cordd.service`（**路线 2 推荐**）：以低权限用户 `cordtui` 常驻运行 `cordd` 守护进程，托管上游 `concord` 原生 IPC 子进程，暴露 `/run/cordtui/ctl.sock`（`0660`）供 `cordtui` 属组成员附着，并持久化 24h 流量账本至 `/var/lib/cordtui/traffic_ledger.json`；仅授予 `CAP_NET_ADMIN` 和 `CAP_NET_BIND_SERVICE` 最小能力与 `NoNewPrivileges=true`。
+- `packaging/systemd/concord.service`（路线 1 独立模式）：以低权限用户 `cordtui` 直接常驻运行 `concord run`（本机 REST/WS），同样仅授予 `CAP_NET_ADMIN` 和 `CAP_NET_BIND_SERVICE`，启动前自动执行 `concord -t` 预校验，支持 `systemctl reload concord`（`SIGHUP`）。
 - `packaging/systemd/cordtui-update.service`：一次性更新全部远端订阅并在当前激活配置更新后自动热重载内核。
 - `packaging/systemd/cordtui-update.timer`：每天凌晨 `04:00`（附带最多 30 分钟随机延迟 `RandomizedDelaySec=1800` 及 `Persistent=true`）触发订阅更新。
 
@@ -351,17 +361,21 @@ sudo -u cordtui /usr/local/bin/concord -t -c /etc/cordtui/active.yaml
 
 #### 步骤 4：安装并启用 `systemd` 服务与定时任务
 
-在 `cordtui` 源码仓库根目录下执行：
+在 `cordtui` 源码仓库根目录下执行（路线 2 与路线 1 二选一）：
 
 ```bash
+# 安装全部 unit 模板
+sudo install -m 0644 packaging/systemd/cordd.service /etc/systemd/system/cordd.service
 sudo install -m 0644 packaging/systemd/concord.service /etc/systemd/system/concord.service
 sudo install -m 0644 packaging/systemd/cordtui-update.service /etc/systemd/system/cordtui-update.service
 sudo install -m 0644 packaging/systemd/cordtui-update.timer /etc/systemd/system/cordtui-update.timer
-
 sudo systemctl daemon-reload
 
-# 启动并设置开机自启 concord 内核
-sudo systemctl enable --now concord.service
+# 方式 1：启用路线 2 守护进程模式（推荐；需将 /etc/cordtui/app.toml 中 [backend].mode 设为 "daemon"）
+sudo systemctl enable --now cordd.service
+
+# 方式 2：或启用路线 1 独立 REST 模式（与 cordd.service 互斥）
+# sudo systemctl enable --now concord.service
 
 # （可选）启用每日定时更新订阅
 sudo systemctl enable --now cordtui-update.timer
@@ -370,12 +384,12 @@ sudo systemctl enable --now cordtui-update.timer
 #### 步骤 5：查看服务状态、日志与日常附着
 
 ```bash
-# 检查服务与定时器运行状态
-sudo systemctl status concord.service
+# 检查服务与定时器运行状态（按所选路线查看 cordd.service 或 concord.service）
+sudo systemctl status cordd.service
 sudo systemctl list-timers cordtui-update.timer
 
-# 查看内核日志
-sudo journalctl -u concord.service -n 50 --no-pager
+# 查看守护进程或内核日志
+sudo journalctl -u cordd.service -n 50 --no-pager
 
 # 重新登录 SSH 使 cordtui 用户组生效后，日常运维无需 sudo，直接运行即可自动回退读取 /etc/cordtui/app.toml
 cordtui status
@@ -408,7 +422,8 @@ CLI 参数  >  环境变量 (CORDTUI_*)  >  app.toml  >  内置默认值
 
 | `app.toml` 键名 | 对应环境变量 | 对应 CLI 参数 | 类型 / 可选值 | 默认值 | 说明 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `mode` | `CORDTUI_BACKEND_MODE` | — | `"rest"` \| `"daemon"` | `"rest"` | 后端通信模式。当前仅支持 `"rest"`；`"daemon"` 为路线 2 预留 |
+| `mode` | `CORDTUI_BACKEND_MODE` | `--backend-mode <rest\|daemon>` | `"rest"` \| `"daemon"` | `"rest"` | 后端通信模式：`"rest"`（路线 1 独立 REST/WS）或 `"daemon"`（路线 2 `cordd` 原生 IPC） |
+| `socket` | `CORDTUI_SOCKET` | `--socket <PATH>` | Unix Socket 路径 | system 或存在系统 Socket 时 `/run/cordtui/ctl.sock`；否则优先 `$XDG_RUNTIME_DIR/cordtui/ctl.sock`，回退 `<config_dir>/ctl.sock` | 路线 2 `cordd` 控制面 Unix Socket 路径 |
 | `controller` | `CORDTUI_CONTROLLER` | `--controller <URL>` | URL（须以 `http://` 或 `https://` 开头） | `"http://127.0.0.1:9090"` | Concord 控制面基础 URL |
 | `secret` | `CORDTUI_SECRET` | `--secret <SECRET>` | 字符串 | 无（未启用鉴权） | 控制面 Bearer Token；空字符串视为未设置 |
 | `concord_bin` | `CORDTUI_CONCORD_BIN` | `--concord-bin <PATH>` | 文件路径或命令名 | `"concord"` | 用于 `concord -t` 配置预校验的可执行文件路径 |
@@ -427,6 +442,10 @@ CLI 参数  >  环境变量 (CORDTUI_*)  >  app.toml  >  内置默认值
 | `delay_test_concurrency` | `CORDTUI_DELAY_TEST_CONCURRENCY` | — | 正整数 | `16` | 组内批量测速的最大并发数（Semaphore 限流） |
 | `log_buffer_capacity` | `CORDTUI_LOG_BUFFER_CAPACITY` | — | 正整数 | `2000` | Logs 页面有界环形日志缓存的最大条数 |
 | `mouse_enabled` | `CORDTUI_MOUSE_ENABLED` | `--no-mouse` | 布尔值（环境变量支持 `true/false/1/0/yes/no/on/off`） | `true` | 是否开启终端鼠标捕获；传入 `--no-mouse` 时强制关闭 |
+| `language` | `CORDTUI_LANGUAGE` | — | `"zh-CN"` \| `"en-US"` | `"zh-CN"` | TUI 界面默认语言（可在 TUI 内随时热切换） |
+| `probe_exit_ip` | — | — | 布尔值 | `true` | 是否在仪表盘启用出口公网 IP 探测 |
+| `exit_ip_urls` | — | — | URL 字符串数组 | 内置公开 GeoIP 探测列表 | 自定义出口 IP 探测端点列表 |
+| `service_probes` | — | — | `{ name, url }` 数组 | 内置 2×2 服务探测列表 | 自定义仪表盘 2×2 服务延迟探测目标 |
 
 #### `[logging]` 节
 
@@ -439,7 +458,8 @@ CLI 参数  >  环境变量 (CORDTUI_*)  >  app.toml  >  内置默认值
 
 ```toml
 [backend]
-mode = "rest"
+mode = "rest"                          # "rest" (路线 1，默认) | "daemon" (路线 2)
+# socket = "/run/cordtui/ctl.sock"     # 路线 2 生效；省略时按部署模式自动推导
 controller = "http://127.0.0.1:9090"
 secret = "<generated-random-secret>"
 concord_bin = "/usr/local/bin/concord"
@@ -456,6 +476,8 @@ delay_test_timeout_ms = 5000
 delay_test_concurrency = 16
 log_buffer_capacity = 2000
 mouse_enabled = true
+language = "zh-CN"
+probe_exit_ip = true
 
 [logging]
 # 留空或省略时默认写入 $XDG_STATE_HOME/cordtui/cordtui.log
@@ -479,12 +501,12 @@ cordtui --no-mouse
 
 | 编号与页面 | 功能概览 | 专属高频操作 |
 | :--- | :--- | :--- |
-| **`1` Overview（概览）** | 展示内核版本、代理模式、TUN 状态、实时上传/下载速率 Sparkline 曲线、会话累计流量与内核内存占用 | `T` / `Space` 切换 TUN；`m` 切换代理模式 |
-| **`2` Proxies（节点）** | 左右分栏展示代理分组与成员节点，支持实时搜索与并发延迟测速 | `h`/`l`（或 `←`/`→`）切栏；`Enter` 切换节点；`t` 单节点测速；`T` 当前分组全量并发测速；`u` 取消固定节点；`s` 切换排序（默认 / 延迟升序 / 名称字母序）；`/` 实时过滤 |
-| **`3` Profiles（配置）** | 管理全部远端订阅与本地导入配置，展示当前激活标记、更新时间与订阅流量使用情况 | `a` 弹窗导入新订阅（URL 或本地路径）；`Enter` 激活配置（合并 → `concord -t` → 落盘 → 热重载）；`u` 更新选中订阅；`U` 更新全部远端订阅；`v` 仅预校验并查看告警明细；`d` 删除（二次确认）；`/` 过滤 |
-| **`4` Connections（连接）** | 按需订阅 `/connections` 流（切离页面自动取消订阅以节省开销），展示活跃连接详情与实时速率 | `x` 断开选中连接；`X` 断开全部连接（二次确认）；`s` 切换排序字段；`Space` 暂停/恢复刷新；`/` 过滤 |
-| **`5` Logs（日志）** | 按需订阅 `/logs` 流（切离页面自动停止），固定容量环形缓冲（默认 2000 条） | `Space` 暂停/恢复滚动；`f` 循环切换最低日志级别；`c` 清空屏幕缓存；`/` 过滤 |
-| **`6` Settings（设置）** | 包含三个子区（`h`/`l`、`←`/`→` 或鼠标点击子标签切换）：<br>• **General**：热修改 `mode`、`tun.enable`、`allow-lan`、`ipv6`、`log-level`、`mixed-port`、`tcp-concurrent`<br>• **Rules**：浏览分流规则并支持开关单条规则禁用状态<br>• **Providers**：管理 Proxy Providers 与 Rule Providers | `Enter` / `Space` 开关布尔项、编辑端口或切换规则禁用状态；Providers 子区支持 `u` 更新选中 Provider、`t` 健康检查；全页支持 `g` 更新 GeoIP/GeoSite 数据库、`f` 清理 DNS & Fake-IP 缓存 |
+| **`1` 仪表盘（Dashboard）** | 4 行无硬边框卡片网格：运行状态、出口 IP/归属组织、右侧 `ON`/`OFF` 核心启停按钮（路线 2）、Braille 实时上下行波形、出站模式/系统代理/TUN 开关、内网 IP/Allow LAN、2×2 服务探针、内存占用、左下 3 胶囊（连接/请求/DNS）与策略组快捷卡 | `T`/`Space` 切换 TUN；`L` 切换 Allow LAN；`p` 刷新探针；`m` 切换代理模式；点击右侧 `ON`/`OFF` 按钮启停核心引擎（路线 2） |
+| **`2` 代理（Proxies）** | 顶部横向策略组胶囊 + 多列节点卡片网格，支持实时搜索、定位当前节点与并发延迟测速 | `[`/`]` 切策略组；`Enter` 或**鼠标单击节点卡**直接切换节点；`L` 定位当前节点；`t` 单节点测速；`T` 当前分组并发测速；`u` 取消固定节点；`s` 切换排序；`/` 实时过滤 |
+| **`3` 配置（Profiles）** | 3 列紧凑订阅卡片，展示当前激活标记、更新时间与订阅流量/到期进度条 | `a` 弹窗导入新订阅（URL 或本地路径）；`Enter` 或双击激活配置（合并 → `concord -t` → 落盘 → 热重载）；`u` 更新选中订阅；`U` 更新全部远端订阅；`v` 仅预校验并查看告警明细；`d` 删除（二次确认）；`/` 过滤 |
+| **`4` 请求（Requests）** | 双栏分析工作台：左栏「连接 / DNS」页签（按需订阅连接流；路线 2 解锁 `dns.watch` 全流量实时 DNS 流）；右栏展示抓包概览、实时吞吐、分流质量与热点主机排行 | `h`/`l`（或 `←`/`→`）切换连接/DNS 页签；`n` 弹窗发起主动 DNS 查询；`x` 断开选中连接；`X` 断开全部连接；`s` 切换排序；`Space` 暂停/恢复刷新；`/` 过滤 |
+| **`5` 流量统计（Traffic）** | 日/周/月维度切换、上下行总量占比、堆叠柱图以及「应用 / 域名 / 节点」三榜明细；路线 2 展示 `24h 持久化` 徽章（读取 `cordd` 持久化账本），路线 1 展示 `附着采样` 徽章 | `v` 切换日/周/月周期；`[`/`]` 翻页查看上一/下一周期；点击排行明细按钮查看完整榜单 |
+| **`6` 工具（Tools）** | 分组主菜单 + 二级子页：**资源**（规则与 Providers）、**核心 → 网络 / DNS / 日志 / Tailscale**、**MITM**、**设置**（中英双语热切换、主题、快捷键、备份/路径） | `Enter`/`Space` 进入子页或开关布尔项；日志页支持 `Space` 暂停、`f` 切级别、`c` 清屏；Tailscale 页（路线 2）支持 `Enter`/`Space` 切换与 `c` 清除 Exit Node；MITM 页（路线 2）支持 `Space` 开关抓包与 `g` 生成 CA 证书；`g` 更新 Geo、`f` 清缓存 |
 
 ### 5.2 全局快捷键速查
 
@@ -505,21 +527,24 @@ cordtui --no-mouse
 
 按下 `Ctrl+P` 或 `:` 打开命令面板，支持英文与拼音关键词模糊检索（如输入 `cesu` 匹配测速、`qingli` 匹配清理缓存），使用 `↑`/`↓`（或 `Ctrl+P`/`Ctrl+N`）选择、`Enter` 执行。内置指令包括：
 
+- `requests` / `traffic` / `logs` / `dns` / `dns query`：快捷跳转对应页面或发起主动 DNS 查询
 - `mode rule` / `mode global` / `mode direct`：切换代理模式
 - `tun on` / `tun off` / `tun toggle`：控制 TUN 开关
-- `delay group`：测试当前分组全部节点延迟
+- `sysproxy on` / `sysproxy off` / `sysproxy toggle`：控制无头 Linux 系统代理开关
+- `delay group` / `probe refresh`：测试当前分组延迟 / 刷新出口 IP 与服务探针
 - `profile reload` / `profile update-all`：重载当前激活配置 / 更新全部远端订阅
 - `cache flush-dns` / `cache flush-fakeip`：清理 DNS / Fake-IP 缓存
 - `geo update`：更新 GeoIP 与 GeoSite 数据库
 - `connections close-all`：断开全部活跃连接（会弹出二次确认）
+- `lang zh` / `lang en` / `lang toggle`：中英双语即时切换
 - `quit`：退出 `cordtui`
 
 ### 5.4 鼠标交互说明与禁用方式
 
 `cordtui` 默认启用终端鼠标捕获（键盘与鼠标操作完全对等）：
 
-- **左键单击**：点击顶栏 `Mode` / `TUN` 徽章切换模式与 TUN；点击 Tab 切换页面；点击列表行高亮选中；点击弹窗按钮或底栏快捷入口（帮助/命令面板）。
-- **左键双击**：双击节点行直接切换节点；双击配置行直接激活配置；双击常规设置或规则行直接触发切换/编辑。
+- **左键单击**：点击左侧导航项切换 6 大主页面；点击仪表盘出站模式/系统代理/Allow LAN/TUN 开关及右侧 `ON`/`OFF` 按钮（路线 2 启停核心引擎）；在代理页**单击节点卡片即可直接切换节点**；在工具 → Tailscale / MITM 中单击切换 Exit Node 或抓包开关；点击弹窗按钮或底栏快捷入口（命令面板/帮助/退出）。
+- **左键双击**：双击配置卡片直接激活配置。
 - **鼠标滚轮**：根据鼠标指针所在面板独立滚动（默认每次 3 行），左右分栏互不干扰。
 - **弹窗外遮罩点击**：左键单击弹窗外遮罩区域即可关闭当前弹窗（等价于按 `Esc`）。
 - **禁用鼠标捕获**：在不支持鼠标事件或需要直接用终端划词复制日志/连接信息时，可使用：
@@ -533,7 +558,8 @@ cordtui --no-mouse
 
 ## 6. 非交互 CLI 子命令参考
 
-所有子命令均不进入全屏 TUI，适合在 Shell 脚本、监控探针、Cron 或 `systemd` 定时任务中调用。所有全局参数（如 `--config`、`--controller`、`--secret`、`--concord-bin`）均可在子命令前后传入。
+所有子命令均不进入全屏 TUI，适合在 Shell 脚本、监控探针、Cron 或 `systemd` 定时任务中调用。所有全局参数均可在子命令前后传入：
+`-c/--config <PATH>`、`--backend-mode <rest|daemon>`、`--socket <PATH>`、`--controller <URL>`、`--secret <SECRET>`、`--concord-bin <PATH>`、`--log-file <PATH>`、`--log-level <LEVEL>`、`--no-mouse`。
 
 ### 6.1 `status` — 查看内核与代理状态
 
@@ -634,6 +660,20 @@ sudo cordtui uninstall --purge         # 彻底删除配置、订阅与系统用
 
 详细参数与手动操作步骤见第 8 节 [升级与卸载指南](#8-升级与卸载指南)。
 
+### 6.7 `cordd` — 路线 2 常驻守护进程命令行参数
+
+`cordd` 通常由 `packaging/systemd/cordd.service` 托管启动，也可在单用户或调试场景下手动运行，支持以下命令行参数与环境变量：
+
+| CLI 参数 | 对应环境变量 | 默认值 / 说明 |
+| :--- | :--- | :--- |
+| `--config-dir <PATH>` | `CORDD_CONFIG_DIR` | 配置目录（默认用户级 `$XDG_CONFIG_HOME/cordtui`，系统级由 `cordd.service` 传入 `/etc/cordtui`） |
+| `--state-dir <PATH>` | `CORDD_STATE_DIR` | 状态目录（存放 `sources/`、`ipc/core.sock`、`traffic_ledger.json` 与 staging `runtime/active.yaml`；配置目录为 `/etc/cordtui` 时默认 `/var/lib/cordtui`） |
+| `--socket <PATH>` | `CORDD_SOCKET` | 面向 `cordtui` 的控制面 Unix Socket（系统级默认 `/run/cordtui/ctl.sock`；单用户优先 `$XDG_RUNTIME_DIR/cordtui/ctl.sock`，回退 `<config_dir>/ctl.sock`） |
+| `--core-socket <PATH>` | `CORDD_CORE_SOCKET` | 与受托管 `concord` 反向通信的私有 IPC Socket（默认 `<state_dir>/ipc/core.sock`，目录 `0700` / 文件 `0600`） |
+| `--concord-bin <PATH>` | `CORDD_CONCORD_BIN` | 上游 `concord` 可执行文件路径（默认 `"concord"`） |
+| `--update-interval-secs <N>` | `CORDD_UPDATE_INTERVAL_SECS` | 守护进程内嵌定时更新远端订阅的间隔秒数（默认 `0` 表示关闭） |
+| `--log-level <LEVEL>` | `CORDD_LOG_LEVEL` | 守护进程日志级别（默认 `"info"`） |
+
 ---
 
 ## 7. 常见问题排查（FAQ）
@@ -651,13 +691,9 @@ sudo cordtui uninstall --purge         # 彻底删除配置、订阅与系统用
   1. 核对 `cordtui` 使用的 `secret`（`app.toml` 中的 `[backend].secret`、`CORDTUI_SECRET` 或 `--secret`）与 `concord` 当前加载配置文件中的 `secret` 是否完全一致。
   2. 检查是否同时存在 `$XDG_CONFIG_HOME/cordtui/app.toml` 与 `/etc/cordtui/app.toml` 导致读取了错误的配置文件；可用 `cordtui --config /etc/cordtui/app.toml status` 显式验证。
   3. 修改 `app.toml` 中的 `secret` 后，执行 `cordtui profile reload`（或重启 `concord.service`）确保内核配置中的 `secret` 同步更新。
-- **排查 `core is unreachable`（内核不可达）**：
-  1. 确认 `concord` 进程正在运行：
-     - `systemd` 模式：`sudo systemctl status concord.service`
-     - 单用户模式：`pgrep -af concord`
-  2. 确认控制面端口监听地址与 `app.toml` 的 `[backend].controller` 一致（默认 `http://127.0.0.1:9090`）：
-     `ss -tlnp | grep 9090`
-  3. 检查防火墙或代理环境变量是否劫持了 `127.0.0.1` 请求（若设置了 `HTTP_PROXY`/`ALL_PROXY`，请确认 `NO_PROXY` 包含 `127.0.0.1,localhost`）。
+- **排查 `core is unreachable`（内核或守护进程不可达）**：
+  1. **路线 1（`rest` 模式）**：确认 `concord` 正在运行（`sudo systemctl status concord.service` 或 `pgrep -af concord`），检查控制面端口监听地址与 `[backend].controller` 一致（`ss -tlnp | grep 9090`），并确认 `NO_PROXY` 包含 `127.0.0.1,localhost`。
+  2. **路线 2（`daemon` 模式）**：确认 `cordd.service` 正在运行（`sudo systemctl status cordd.service`、`sudo journalctl -u cordd.service -n 50 --no-pager`），核查 `/run/cordtui/ctl.sock` 存在且权限为 `0660`、当前运维用户已加入 `cordtui` 属组（`id` 查看组列表；刚执行 `usermod -aG cordtui` 后需重新登录 SSH 生效），必要时用 `cordtui --backend-mode daemon --socket /run/cordtui/ctl.sock status` 显式验证。
 
 ### Q3：`concord -t` 校验失败或出现告警（warnings）如何排查？
 
@@ -706,7 +742,7 @@ tail -f /tmp/cordtui-debug.log
 
 ### 8.1 一键升级（`cordtui upgrade`）
 
-`cordtui upgrade` 会自动识别 CPU 架构（`x86_64` / `aarch64`）与部署模式（`system` / `user`），从 GitHub Release 拉取最新预编译包与 `SHA256SUMS`（API 限流时自动回退 Web 302 重定向解析），严格校验 SHA256 哈希并在目标同级目录通过 `--version` 冒烟测试后再执行原子替换（失败自动清理临时文件，旧二进制完好无损）。
+`cordtui upgrade` 会自动识别 CPU 架构（`x86_64` / `aarch64`）与部署模式（`system` / `user`），从 GitHub Release 拉取最新预编译包与 `SHA256SUMS`（API 限流时自动回退 Web 302 重定向解析），严格校验 SHA256 哈希并在目标同级目录通过 `--version` 冒烟测试后再执行原子替换（失败自动清理临时文件，旧二进制完好无损）。当发行包同时包含 `cordd` 时会一并原子更新 `cordd` 并在对应 `systemd` 服务处于活跃态时自动重启 `cordd.service` / `concord.service`。
 
 ```bash
 # 1. 系统级部署：一键升级 cordtui 与上游 concord 内核（活跃服务会自动 restart）
@@ -736,7 +772,7 @@ cordtui upgrade --dry-run
 | `--concord-bin <PATH>` | 显式指定 `concord` 路径（默认读取 `app.toml` 的 `[backend].concord_bin`） |
 | `--repo <OWNER/NAME>` | 覆盖 `cordtui` 仓库（默认环境变量 `CORDTUI_REPO` 或 `Hero2633/cordtui`） |
 | `--concord-repo <OWNER/NAME>` | 覆盖 `concord` 仓库（默认环境变量 `CONCORD_REPO` 或 `concord-net/concord`） |
-| `--skip-restart` | 升级 `concord` 后不自动执行 `systemctl restart concord.service` |
+| `--skip-restart` | 升级 `cordd` / `concord` 后不自动执行 `systemctl restart` 重启活跃服务（`concord.service` / `cordd.service`） |
 | `--dry-run` | 演练模式，仅打印检测结果与计划步骤，不修改系统文件 |
 
 > **提示**：对于旧版 glibc（`< 2.39`）服务器，`cordtui upgrade` 与 `install.sh` 保持同款自适应策略：`gnu` 包不兼容时自动切换 `musl` 包并在独立目录拉取 Alpine v3.21 运行库生成 wrapper，零系统库污染。
@@ -745,7 +781,7 @@ cordtui upgrade --dry-run
 
 ### 8.2 一键卸载（`cordtui uninstall`）
 
-默认仅停止并移除 `systemd` 服务与程序二进制，**保留配置目录与订阅数据**以防误删；传入 `--purge` 后才会彻底清理配置、订阅与系统用户。
+默认仅停止并移除 `systemd` 服务（含 `concord.service`、`cordd.service`、`cordtui-update.service`/`timer`）、程序二进制（`cordtui`、`cordd` 与可选 `concord`）及已生成的系统代理文件，**保留配置目录与订阅数据**以防误删；传入 `--purge` 后才会彻底清理配置、订阅与系统用户。
 
 ```bash
 # 1. 安全卸载（自动识别部署模式，保留配置与订阅数据）
@@ -769,21 +805,23 @@ cordtui uninstall --mode system --purge --yes --dry-run
 
 ---
 
-### 8.2 手动卸载系统级 `systemd` 部署（参考）
+### 8.3 手动卸载系统级 `systemd` 部署（参考）
 
 ```bash
-# 1. 停止并禁用定时任务与常驻服务
-sudo systemctl disable --now cordtui-update.timer cordtui-update.service concord.service
+# 1. 停止并禁用定时任务与常驻服务（含路线 1 concord.service 与路线 2 cordd.service）
+sudo systemctl disable --now cordtui-update.timer cordtui-update.service concord.service cordd.service
 
 # 2. 删除 systemd unit 文件并刷新守护进程配置
 sudo rm -f /etc/systemd/system/cordtui-update.timer \
            /etc/systemd/system/cordtui-update.service \
-           /etc/systemd/system/concord.service
+           /etc/systemd/system/concord.service \
+           /etc/systemd/system/cordd.service
 sudo systemctl daemon-reload
 sudo systemctl reset-failed
 
-# 3. 删除可执行文件（如仍需独立保留 concord 内核，可省略第二条）
+# 3. 删除可执行文件（如仍需独立保留 concord 内核，可省略第三条）
 sudo rm -f /usr/local/bin/cordtui
+sudo rm -f /usr/local/bin/cordd
 sudo rm -f /usr/local/bin/concord
 
 # 4. 清理系统级配置与运行态数据（执行前请按需备份 overrides.yaml 等自定配置）
@@ -798,14 +836,16 @@ sudo userdel cordtui 2>/dev/null || true
 sudo groupdel cordtui 2>/dev/null || true
 ```
 
-### 8.3 手动卸载单用户部署（参考）
+### 8.4 手动卸载单用户部署（参考）
 
 ```bash
-# 1. 停止后台运行的 concord 进程
+# 1. 停止后台运行的 concord / cordd 进程
 pkill -f "concord run" || true
+pkill -x cordd || true
 
-# 2. 删除可执行文件（如仍需独立保留 concord，可省略第二条）
+# 2. 删除可执行文件（如仍需独立保留 concord，可省略第三条）
 sudo rm -f /usr/local/bin/cordtui
+sudo rm -f /usr/local/bin/cordd
 sudo rm -f /usr/local/bin/concord
 
 # 3. 清理用户级配置、订阅缓存与 TUI 日志

@@ -65,8 +65,8 @@
 | :--- | :--- | :--- |
 | `GET /traffic` (WS) | 默认 `1s`，返回 `{"up": <B/s>, "down": <B/s>}` | 全局常驻（轻量） |
 | `GET /memory` (WS) | 默认 `1s`，返回 `{"inuse": <bytes>, "oslimit": <bytes>}` | 全局或概览页订阅 |
-| `GET /connections` (WS) | 默认 `1s`（可选 `?interval=<ms>`，下限 `100ms`），**每帧全量连接表** | **仅连接页激活时订阅** |
-| `GET /logs` (WS) | 实时逐条推送；Query：`?level=<debug|info|warning|error>`（可选 `&format=structured`） | **仅日志页激活时订阅** |
+| `GET /connections` (WS) | 默认 `1s`（可选 `?interval=<ms>`，下限 `100ms`），**每帧全量连接表** | **仅请求页（及路线 1 流量统计页）激活时订阅** |
+| `GET /logs` (WS) | 实时逐条推送；Query：`?level=<debug|info|warning|error>`（可选 `&format=structured`） | **仅工具 → 核心 → 日志页激活时订阅** |
 
 ---
 

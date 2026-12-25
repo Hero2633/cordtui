@@ -16,7 +16,7 @@ Phase 2.6 按 FlClash 真实信息架构 1:1 复刻全部 6 大主页面。下�
 
 | # | 主页面 / 子模块 | 路线 1 已完整覆盖能力 | 路线 1 精确受限边界与降级口径 | 路线 2 补齐机制（`BackendCapabilities` / 接口） |
 | :-: | :--- | :--- | :--- | :--- |
-| ① | **仪表盘（Dashboard）** | 运行状态、出口 IP/归属组织（公开 GeoIP 探测）、Braille 实时上下行速率波形、Rule/Global/Direct 模式、**系统代理（System Proxy）开关**、TUN 开关、内网 IP + **Allow LAN** / 配额 / 2×2 服务探针 / 内存、策略组快捷卡、左下 **3 胶囊（连接/请求/DNS）** 切换 | 1) 无内核 `started_at`，展示会话时长；2) 系统代理覆盖 `profile.d`/APT/`proxy.env` 与可选 Bash 钩子，**运行中非 Shell 后台进程仍须依靠 TUN**；3) 左下「请求」为客户端附着期快照累计/活跃连接统计、「DNS」为本地主动查询记录数，而非内核持久化历史或实时 DNS 流 | `cordd` 托管记录精确 `started_at`；`connection.watch` / `events.watch` + `dns.watch` 解锁内核级历史请求与实时 DNS 计数 |
+| ① | **仪表盘（Dashboard）** | 运行状态、出口 IP/归属组织（公开 GeoIP 探测）、Braille 实时上下行速率波形、Rule/Global/Direct 模式、**系统代理（System Proxy）开关**、TUN 开关、内网 IP + **Allow LAN** / 配额 / 2×2 服务探针 / 内存、策略组快捷卡、左下 **3 胶囊（连接/请求/DNS）** 切换 | 1) 无内核 `started_at`，展示会话时长；2) 不支持在线热停/启核心引擎（点击右侧 `ON`/`OFF` 按钮提示需路线 2）；3) 系统代理覆盖 `profile.d`/APT/`proxy.env` 与可选 Bash 钩子，**运行中非 Shell 后台进程仍须依靠 TUN**；4) 左下「请求」为客户端附着期快照累计/活跃连接统计、「DNS」为本地主动查询记录数，而非内核持久化历史或实时 DNS 流 | `supports_core_uptime`（`cordd` 记录精确 `started_at_unix`）、`supports_engine_control`（右侧 `ON`/`OFF` 按钮调用 `start_engine`/`stop_engine`）、`connection.watch` / `events.watch` + `dns.watch` 解锁内核级历史请求与实时 DNS 计数 |
 | ② | **代理（Proxies）** | 顶部策略组胶囊、4/3/2/1 列高密度节点卡、**鼠标单击直接切换**、单节点/整组并发测速（`Semaphore(16)`）、排序、模糊搜索、取消固定 | REST 无 `proxy.watch` 主动推送流，外部修改策略组时需手动刷新或切页重新拉取 | `proxy.watch`（`Latest` 流）实时同步策略组变更 |
 | ③ | **配置（Profiles）** | 3 列紧凑订阅卡片（含流量/到期进度条）、本地 YAML 与 HTTP 订阅导入、多 Profile 切换、全局覆写合并、`concord -t` 校验告警展示、原子落盘与 `PUT /configs` 热重载 | 定时无感更新在路线 1 依赖宿主机 `systemd` timer，而非内嵌后台常驻调度器 | `cordd` 内置订阅定时更新调度与 `config.apply`（`source: replay` 快速恢复） |
 | ④ | **请求（Requests）** | 双栏布局：左栏 **连接 / DNS** 切换（实时活跃连接过滤/排序/断开 + `GET /dns/query` 主动 DNS 查询记录）；右栏 **实时吞吐、分流与质量、热点主机**（基于活跃连接快照实时派生） | 1) **抓包概览（HTTP 抓包数 / 失败数）**：路线 1 REST/WS 仅推送 1s 全量活跃连接快照，**无应用层 HTTP 抓包明细与完整失败连接/HTTP 错误事件流**（极短连接失败或 HTTP 4xx/5xx 无法捕获），界面须如实标明「仅统计可观测连接/规则拒绝或需路线 2 解锁」，绝不伪造 HTTP 抓包数；2) **DNS 页签**：仅支持主动单次 `GET /dns/query` 与历史记录展示，不自动捕获全流量实时 DNS 解析 | `supports_incremental_streams`（`connection.watch` / `events.watch`）捕获短连接与完整结果；`supports_dns_watch`（`dns.watch`）解锁全流量实时 DNS 流；`supports_mitm` 解锁真实 HTTP 抓包概览与失败统计 |
@@ -31,10 +31,10 @@ Phase 2.6 按 FlClash 真实信息架构 1:1 复刻全部 6 大主页面。下�
 | :-: | :--- | :--- | :--- | :--- | :--- | :--- |
 | 1 | 最近请求历史持久化计数与抓包概览（HTTP/失败数） | Dashboard 左下「请求」胶囊 / Requests 右栏「抓包概览」 | 受限（仅瞬时活跃连接，无 HTTP 抓包与完整失败流） | 展示活跃连接派生统计（实时吞吐、分流质量、热点主机），如实标注 HTTP 抓包/失败数受限口径 | `supports_incremental_streams`、`supports_mitm` | `T12`、`T13`、`T14` |
 | 2 | DNS 查询实时流与历史计数 | Dashboard 左下「DNS」胶囊 / Requests「DNS」页签 | 受限（无实时流） | 提供主动 `GET /dns/query` 查询与本地查询记录、清缓存快捷入口，标注实时流需路线 2 | `supports_dns_watch` | `T12`、`T13`、`T14` |
-| 3 | 内核原生出口探针与 IP 风险/住宅属性 | Dashboard 顶部出口信息卡 | 受限（无内核原生探针与风控库） | 经本地 `mixed-port` 调公开 GeoIP 接口获取出口 IP / 国旗 / 组织（ASN） | 路线 2 原生探针扩展（待增能力位） | `T13`、`T14` |
-| 4 | 精确内核启动运行时长 | 左侧导航栏底部运行状态 | 受限（REST 无启动时间戳） | 以 TUI 会话连接时长或首个连接时间近似展示并标注语义 | 由 `cordd` 托管子进程记录精确 `started_at` | `T13`、`T14` |
+| 3 | 内核原生出口探针与 IP 风险/住宅属性 | Dashboard 顶部出口信息卡 | 受限（无内核原生探针与风控库） | 经本地 `mixed-port` 调公开 GeoIP 接口获取出口 IP / 国旗 / 组织（ASN） | 由 `cordd` 统一调度探针并复用结果（`ProbeExitIp` / `ProbeServiceDelay`） | `T13`、`T14` |
+| 4 | 精确内核启动运行时长与引擎热启停 | 左侧导航栏底部运行状态 / 仪表盘状态卡及右侧 `ON`/`OFF` 按钮 | 受限（REST 无启动时间戳且不支持独立模式热停引擎） | 以 TUI 会话连接时长近似展示并标注语义；点击 `ON`/`OFF` 提示需路线 2 | `supports_core_uptime`、`supports_engine_control` | `T13`、`T14` |
 | 5 | 系统代理（System Proxy）全局桌面开关 | Dashboard 第 2 行中卡 | 已部分实现（无头 Linux 环境代理模式） | 写入 `/etc/profile.d/cordtui-proxy.sh`、`/etc/apt/apt.conf.d/99cordtui-proxy`、`/etc/cordtui/proxy.env`（用户级 `$XDG_CONFIG_HOME/cordtui/proxy.env`）+ 可选 `~/.bashrc` `PROMPT_COMMAND` 钩子 + GNOME `gsettings` 尽力同步；运行中非 Shell 进程仍须开 TUN | 纯宿主机环境控制（独立 `SystemProxyController` 端口） | 已通过 `cordtui sysproxy` / `proxy-env` 实现 |
-| 6 | 流量统计 24h 持久化与进程级/分应用白名单 | Traffic 流量统计页（日/周/月与三榜） / 规则分应用 | 采样周期与场景受限 | `TrafficLedger` 在客户端附着期间采样聚合日/周/月与应用/域名/节点三榜（显式标注“附着采样”）；不做桌面分应用白名单 | `supports_incremental_streams`（配合 `cordd` 24h 持久化聚合） | `T13`、`T14` |
+| 6 | 流量统计 24h 持久化与进程级/分应用白名单 | Traffic 流量统计页（日/周/月与三榜） / 规则分应用 | 采样周期与场景受限 | `TrafficLedger` 在客户端附着期间采样聚合日/周/月与应用/域名/节点三榜（显式标注“附着采样”）；不做桌面分应用白名单 | `supports_persistent_traffic`、`supports_incremental_streams` | `T13`、`T14` |
 | 7 | 增量连接流与高并发低开销推送 | Requests 实时连接页 | 受限（每帧全量推送） | 仅在请求/统计页激活时按需订阅 WS `/connections`，切离立即取消 | `supports_incremental_streams` | `T12`、`T13`、`T14` |
 | 8 | MITM 抓包控制与详情审查 | Tools → MITM 二级子页 / Requests 抓包概览 | 协议未开放（保留 1:1 入口） | 保留「工具 → MITM」1:1 菜单与子页入口，按 `supports_mitm = false` 展示能力提示与路线 2 解锁说明 | `supports_mitm` | `T12`、`T13`、`T14` |
 | 9 | Tailnet / Tailscale 组网面板 | Tools → 核心 → Tailscale 二级子页 | 协议未开放（保留 1:1 入口） | 保留「工具 → 核心 → Tailscale」1:1 子页入口，按 `supports_tailnet = false` 展示能力提示与路线 2 解锁说明 | `supports_tailnet` | `T12`、`T13`、`T14` |
@@ -86,23 +86,23 @@ Phase 2.6 按 FlClash 真实信息架构 1:1 复刻全部 6 大主页面。下�
   - 在 Phase 2.5 `UI-1` 中，由 `crates/backend-rest` 在后台异步任务中通过本机 Concord `mixed-port` 代理主动请求公开 GeoIP 接口，解析当前出口公网 IP、国家/地区代码（映射为国旗 Emoji，终端不支持时回退 `[CC]`）与归属组织（ASN/Org）；同时通过独立 2×2 服务延迟探针检测常见目标站点连通延迟。
   - 不在路线 1 伪造“住宅/机房”或“IP 质量评级”字段；若公开 GeoIP 服务不可达或超时，卡片展示降级状态与手动刷新入口，不影响代理运行。
 - **④ 路线 2 对应的补齐接口与任务编号**
-  - **补齐接口**：由 `cordd` 提供统一的出口探针调度与缓存服务（规划在路线 2 结合原生 IPC 策略路由/出口信息与可配置探针源，通过新增能力位或扩展接口向多客户端复用探测结果，避免多 TUI 会话重复发外部请求）。
+  - **补齐接口**：已由 `cordd`（`crates/cordd/src/probe.rs`）提供统一的出口探针与服务延迟调度，通过 `ctl.sock` 的 `ProbeExitIp` / `ProbeServiceDelay` / `LocalIntranetIp` 向多客户端复用探测结果，避免多 TUI 会话重复发外部请求（商业 IP 风控/住宅评级仍保持不做伪造）。
   - **对应任务**：`T13`（`cordd` 统一探针调度与缓存）、`T14`（`backend-daemon` 对接与 UI 增强展示）。
 
 ---
 
-### 4. 精确内核启动运行时长
+### 4. 精确内核启动运行时长与核心引擎热启停
 
 - **① 对应界面位置与表现**
-  - FlClash 桌面端左侧导航栏底部或运行状态卡片实时展示内核自启动以来的精确运行时长（如 `02:14:35` 或 `3d 04:12`），反映代理服务持续在线时间，且关闭重新打开客户端窗口后计时连续不归零。
+  - FlClash 桌面端左侧导航栏底部与 Dashboard 状态卡实时展示内核自启动以来的精确运行时长（如 `02:14:35` 或 `3d 04:12`），关闭重新打开客户端窗口后计时连续不归零；Dashboard 状态卡右侧 `ON`/`OFF` 纯色块按钮支持一键热停/重启核心引擎。
 - **② 路线 1 受限原因**（对照 [docs/concord-protocol.md](concord-protocol.md) 第一节第 3 点）
-  - 独立模式下 `GET /version` 仅返回 `{"meta": true, "version": "vX.Y.Z"}`，`GET /configs` 仅返回通用运行配置项，REST 控制器不暴露内核进程启动时间戳（`started_at`）或运行时长字段。
+  - 独立模式下 `GET /version` 仅返回 `{"meta": true, "version": "vX.Y.Z"}`，`GET /configs` 仅返回通用运行配置项，REST 控制器不暴露内核进程启动时间戳（`started_at`）或运行时长字段，也不提供热停/重启引擎的 REST 端点。
   - 在远端或权限隔离场景下，`cordtui` 仅通过 HTTP/WS 通信，不应依赖跨用户扫描 `/proc/<pid>` 获取 `concord` 进程启动时间。
 - **③ 当前路线 1 的合理降级/替代方案**
-  - 路线 1 下在侧边栏底部以 **TUI 会话已连接时长**（或当存在活跃连接时参考最早活跃连接时间的近似提示）进行展示，并在文案/标签上如实标明语义（如「会话时长」或连接状态），不将其伪装为精确内核 Uptime。
+  - 路线 1 下在侧边栏底部与状态卡以 **TUI 会话已连接时长** 展示并明确标注语义；点击右侧 `ON`/`OFF` 按钮时提示「独立模式不支持热停核心，请切换至路线 2 守护进程模式」。
 - **④ 路线 2 对应的补齐接口与任务编号**
-  - **补齐接口**：在路线 2 中 `concord` 作为 `cordd` 直接托管的子进程启动（[docs/concord-protocol.md](concord-protocol.md) 第二节第 1、3 点，`engine.start` / `engine.state` 生命周期由 `cordd` 掌握），`cordd` 记录精确的内核启动时间戳 `started_at` 并通过 `/run/cordtui/ctl.sock` 返回给所有附着客户端，实现跨会话连续计时。
-  - **对应任务**：`T13`（`cordd` 记录子进程及引擎 `started_at`）、`T14`（`backend-daemon` 透传精确内核运行时长）。
+  - **补齐接口**：在路线 2 中 `concord` 作为 `cordd` 直接托管的子进程启动（[docs/concord-protocol.md](concord-protocol.md) 第二节第 1、3 点，`engine.start` / `engine.stop` / `engine.state` 生命周期由 `cordd` 掌握），`cordd` 记录精确启动时间戳 `started_at_unix` 并通过 `/run/cordtui/ctl.sock` 透传给所有附着客户端，由 `BackendCapabilities::supports_core_uptime` 与 `supports_engine_control` 分别解锁精确运行时长与仪表盘 `ON`/`OFF` 核心启停控制。
+  - **对应任务**：`T13`（`cordd` 记录子进程及引擎 `started_at_unix` 与启停控制）、`T14`（`backend-daemon` 透传精确内核运行时长与 `start_engine` / `stop_engine`）。
 
 ---
 
@@ -120,7 +120,7 @@ Phase 2.6 按 FlClash 真实信息架构 1:1 复刻全部 6 大主页面。下�
   - **桌面环境可选联动**：若检测到 `DISPLAY`/`WAYLAND_DISPLAY` 且存在 `gsettings`，尽力同步 `org.gnome.system.proxy`（失败静默降级不阻塞无头服务器）。
   - **CLI 与 TUI 入口**：`cordtui sysproxy <on|off|status|install-hook|uninstall-hook>`、`cordtui proxy-env [--port N] [--unset]`、Dashboard Row 2 中卡、「工具 → 网络」以及命令面板 `sysproxy on/off/toggle`。
 - **④ 路线 2 演进方向**
-  - 若未来引入 `cordd` 常驻守护进程，可将系统级代理文件写入权限收敛到守护进程侧，避免非 root TUI 需要额外提权。
+  - 系统代理目前保持独立的宿主机环境控制端口（`SystemProxyController`），在路线 1 与路线 2 均可用；后续可按需进一步将系统级代理文件写入收敛至特权辅助流程。
 
 ---
 
@@ -136,7 +136,7 @@ Phase 2.6 按 FlClash 真实信息架构 1:1 复刻全部 6 大主页面。下�
   - 界面必须显式标注当前为**「客户端附着采样」**口径（明确提示退出 TUI 后不计入后台离线流量），避免用户误以为是 24h 内核全天候账单。
   - 分应用规则继续由 Connections 进程字段展示、`GET /rules` / `PATCH /rules/disable` 以及 `overrides.yaml` 自定义 `PROCESS-NAME` 规则承接。
 - **④ 路线 2 对应的补齐接口与任务编号**
-  - **补齐接口**：路线 2 中由 `systemd` 常驻托管的 `cordd` 在后台 24h 持续消费 `traffic.watch` 与 `connection.watch` 增量流，将日/周/月分桶及「应用 / 域名 / 节点」三榜持久化至本地存储；无论是否打开 TUI，流量账本均连续记录，多端附着时直接读取完整历史聚合结果（仍不引入桌面 GUI 分应用白名单耦合）。
+  - **补齐接口**：路线 2 中由 `systemd` 常驻托管的 `cordd` 在后台 24h 持续消费 `traffic.watch` 与 `connection.watch` 增量流，将日/周/月分桶及「应用 / 域名 / 节点」三榜周期性原子持久化至 `<state_dir>/traffic_ledger.json`；由 `BackendCapabilities::supports_persistent_traffic = true` 解锁流量统计页 `24h 持久化` 徽章与跨重启历史查询（仍不引入桌面 GUI 分应用白名单耦合）。
   - **对应任务**：`T13`（`cordd` 24h 后台连接与流量持久化聚合）、`T14`（`backend-daemon` 暴露历史流量账本查询接口）。
 
 ---
