@@ -77,10 +77,10 @@
 - [x] **UI-1 — 路线 1 差距建档与探针/双语契约补齐**
   - 交付：新增路线 1 能力差距文档 [docs/route1-gaps.md](route1-gaps.md)；在 `crates/domain`、`crates/backend-rest`、`crates/app` 补齐出口 IP 探测（含国旗 Emoji / `[CC]` 回退与归属组织）、本机内网 IP 获取、2×2 服务延迟探针及中英双语配置契约。
   - DoD：保持 Crate 依赖边界零违规；`domain`/`backend-rest`/`app` 新增单测与契约测试全绿。
-- [ ] **UI-2 — FlClash 暖碳黑主题、双语热切换、侧边导航与 Dashboard 重构**
+- [x] **UI-2 — FlClash 暖碳黑主题、双语热切换、侧边导航与 Dashboard 重构**
   - 交付：`crates/tui` 重构为 FlClash 暖碳黑 + 琥珀橙 TrueColor 分层主题、支持中英双语（`zh-CN`/`en-US`）热切换、左侧垂直导航栏（含底部实时上下行速率与运行状态），以及 Dashboard 4 行完整卡片网格（含 Braille 实时速率波形、2×2 服务探针、Allow LAN + Mixed Port 快捷卡与 2 列策略组快捷卡）。
   - DoD：不破坏事件驱动 50ms 渲染节流与空闲 CPU < 1% 红线；核心组件均注册 `HitMap`。
-- [ ] **UI-3 — 全页面视觉与交互统一重构及 `TestBackend` 集成测试**
+- [x] **UI-3 — 全页面视觉与交互统一重构及 `TestBackend` 集成测试**
   - 交付：`crates/tui` 全页面视觉与交互统一升级——Proxies 顶部策略组胶囊 + 多列节点卡片网格 + **鼠标单击直接切换**、Profiles 2 列订阅卡片带流量/到期进度条、Connections / Logs / Tools(Settings) / 悬浮命令面板与弹窗统一样式，并补齐覆盖新布局与鼠标交互的全套 `TestBackend` 集成测试。
   - DoD：键盘与鼠标操作完全对等，弹窗遮罩反向命中拦截验证通过，`cargo test -p cordtui-tui` 全绿。
 - [ ] **UI-4 — Workspace 门禁验收与远端 AMD Linux 实机全链路实测**
