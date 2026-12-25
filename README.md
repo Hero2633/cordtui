@@ -2,7 +2,7 @@
 
 面向无头 Linux Server 的高性能终端代理客户端，基于 Rust (`ratatui`) 构建，用于驱动与控制 [Concord](https://github.com/concord-net/concord) 内核。
 
-> **当前状态（路线 1 全面完成：T1~T11 + Phase 2.5 FlClash 风格 UI 重构全部真机验收通过）**：已交付 FlClash 暖碳黑 + 琥珀橙分层卡片界面、中英双语热切换、出口 IP/国旗与 2×2 服务探针、多订阅管理、非交互 CLI 及一键安装/卸载脚本；路线 1 协议受限项见 [docs/route1-gaps.md](docs/route1-gaps.md)，后续按 [docs/roadmap.md](docs/roadmap.md) 推进 Phase 3（路线 2 `cordd` 与原生 JSON-RPC 2.0）。
+> **当前状态（路线 1 全面完成：T1~T11 + Phase 2.5 FlClash 风格 UI 重构全部真机验收通过）**：已交付 FlClash 暖碳黑 + 琥珀橙分层卡片界面、中英双语热切换、出口 IP/国旗与 2×2 服务探针、多订阅管理、非交互 CLI、一键安装脚本以及内置 `upgrade` / `uninstall` 自管理子命令；路线 1 协议受限项见 [docs/route1-gaps.md](docs/route1-gaps.md)，后续按 [docs/roadmap.md](docs/roadmap.md) 推进 Phase 3（路线 2 `cordd` 与原生 JSON-RPC 2.0）。
 >
 > 本项目为独立开源项目，采用 **GPL-3.0-or-later** 协议发布，与 Concord 及 FlClash 官方无隶属关系。
 
@@ -51,21 +51,25 @@ cordtui
 
 完整的安装方式（含一键脚本全部参数、手动构建与 `musl` 静态编译）、单用户与生产级 `systemd` 常驻部署、`app.toml` 全字段说明、TUI 交互与 CLI 子命令参考，请直接阅读 [**用户使用手册（docs/user-guide.md）**](docs/user-guide.md)。
 
-## 卸载
+## 升级与卸载
 
-提供安全的一键卸载脚本（默认保留配置目录与订阅数据，防止误删；传入 `--purge` 可连同配置、订阅数据与系统用户一并清除）：
+用户只需获取 `install.sh` 完成首次安装，后续的**升级与卸载均直接通过 `cordtui` CLI 子命令完成**，无需额外脚本：
 
 ```bash
-# 安全卸载（保留 /etc/cordtui 与 /var/lib/cordtui 配置数据）
-curl -fsSL https://raw.githubusercontent.com/Hero2633/cordtui/main/scripts/uninstall.sh | sudo bash
-# 或本地执行
-sudo ./scripts/uninstall.sh
+# 一键升级 cordtui 本体与上游 concord 内核（校验 SHA256 后原子替换）
+sudo cordtui upgrade          # 系统级部署
+cordtui upgrade               # 单用户部署
+cordtui upgrade --dry-run     # 演练检查升级计划，不修改文件
+
+# 安全卸载（默认保留配置目录与订阅数据，防止误删）
+sudo cordtui uninstall        # 系统级部署
+cordtui uninstall             # 单用户部署
 
 # 彻底卸载（含配置目录、订阅数据与 cordtui 系统用户；非交互管道需加 --yes）
-sudo ./scripts/uninstall.sh --purge
+sudo cordtui uninstall --purge
 ```
 
-更多卸载选项（`--mode user`、`--keep-concord`、`--dry-run`）与手动卸载步骤，请参阅 [用户使用手册 · 完整卸载指南](docs/user-guide.md#8-完整卸载指南)。
+更多选项（`--cordtui-only`、`--concord-only`、`--version`、`--mode user`、`--keep-concord`、`--dry-run`）与手动步骤，请参阅 [用户使用手册 · 升级与卸载指南](docs/user-guide.md#8-升级与卸载指南)。
 
 ## 文档索引
 

@@ -1093,6 +1093,19 @@ print_summary() {
       "${CONCORD_ENTRY}" "${CONFIG_DIR}" "${STATE_DIR}" "${STATE_DIR}"
     printf '     %s\n' "${CORDTUI_ENTRY}"
   fi
+
+  printf '\n日常升级与卸载（无需单独脚本，直接通过 CLI 子命令完成）：\n'
+  if [[ "${MODE}" == "system" ]]; then
+    printf '  - 升级 cordtui 与 concord : sudo cordtui upgrade\n'
+    printf '  - 仅升级 cordtui 本体     : sudo cordtui upgrade --cordtui-only\n'
+    printf '  - 安全卸载（保留配置）    : sudo cordtui uninstall\n'
+    printf '  - 彻底卸载（含配置数据）  : sudo cordtui uninstall --purge\n'
+  else
+    printf '  - 升级 cordtui 与 concord : cordtui upgrade\n'
+    printf '  - 仅升级 cordtui 本体     : cordtui upgrade --cordtui-only\n'
+    printf '  - 安全卸载（保留配置）    : cordtui uninstall\n'
+    printf '  - 彻底卸载（含配置数据）  : cordtui uninstall --purge\n'
+  fi
   printf '\n'
 }
 

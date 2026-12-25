@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use cordtui_domain::TunnelMode;
 
 #[derive(Debug, Clone, Parser)]
@@ -71,6 +71,80 @@ pub enum Command {
         #[command(subcommand)]
         action: ProfileAction,
     },
+    /// Upgrade cordtui and/or upstream concord kernel in place
+    Upgrade(UpgradeArgs),
+    /// Uninstall cordtui, concord kernel, and systemd services
+    Uninstall(UninstallArgs),
+}
+
+#[derive(Debug, Clone, Args, Default)]
+pub struct UpgradeArgs {
+    /// Target cordtui release tag (e.g. v0.2.0); defaults to latest GitHub release
+    #[arg(long, value_name = "TAG")]
+    pub version: Option<String>,
+
+    /// Target upstream concord release tag; defaults to latest GitHub release
+    #[arg(long, value_name = "TAG")]
+    pub concord_version: Option<String>,
+
+    /// Upgrade cordtui only (skip concord)
+    #[arg(long, conflicts_with = "concord_only")]
+    pub cordtui_only: bool,
+
+    /// Upgrade upstream concord kernel only (skip cordtui)
+    #[arg(long, conflicts_with = "cordtui_only")]
+    pub concord_only: bool,
+
+    /// Override path to concord executable (default: from app.toml [backend].concord_bin)
+    #[arg(long = "concord-bin", value_name = "PATH")]
+    pub concord_bin: Option<PathBuf>,
+
+    /// Override cordtui GitHub repository (owner/name) [env: CORDTUI_REPO]
+    #[arg(long, value_name = "OWNER/NAME")]
+    pub repo: Option<String>,
+
+    /// Override concord GitHub repository (owner/name) [env: CONCORD_REPO]
+    #[arg(long, value_name = "OWNER/NAME")]
+    pub concord_repo: Option<String>,
+
+    /// Do not restart concord.service automatically after upgrading concord
+    #[arg(long)]
+    pub skip_restart: bool,
+
+    /// Print planned upgrade actions without modifying any files
+    #[arg(long)]
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
+pub enum UninstallModeArg {
+    #[default]
+    Auto,
+    System,
+    User,
+}
+
+#[derive(Debug, Clone, Args, Default)]
+pub struct UninstallArgs {
+    /// Uninstall target mode: auto | system | user
+    #[arg(long, value_enum, default_value_t = UninstallModeArg::Auto)]
+    pub mode: UninstallModeArg,
+
+    /// Permanently remove configuration, subscription data, logs, and cordtui system user/group
+    #[arg(long)]
+    pub purge: bool,
+
+    /// Keep concord executable and runtime directory
+    #[arg(long)]
+    pub keep_concord: bool,
+
+    /// Skip interactive confirmation prompt for --purge
+    #[arg(short = 'y', long)]
+    pub yes: bool,
+
+    /// Print planned removal actions without deleting any files
+    #[arg(long)]
+    pub dry_run: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]

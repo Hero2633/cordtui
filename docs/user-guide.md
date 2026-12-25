@@ -13,7 +13,7 @@
 5. [交互式 TUI 使用指南](#5-交互式-tui-使用指南)
 6. [非交互 CLI 子命令参考](#6-非交互-cli-子命令参考)
 7. [常见问题排查（FAQ）](#7-常见问题排查faq)
-8. [完整卸载指南](#8-完整卸载指南)
+8. [升级与卸载指南](#8-升级与卸载指南)
 
 ---
 
@@ -83,7 +83,7 @@ sudo ./scripts/install.sh --from-source
 | `--skip-systemd` | 跳过 `systemd` unit 文件安装（仅 `system` 模式生效） |
 | `--dry-run` | 演练模式，仅输出计划动作，不写入任何文件 |
 
-> **提示**：使用一键安装完成后，可直接跳至第 3 节中对应模式的「导入订阅 → 激活配置 → 启动服务与进入 TUI」步骤。
+> **提示**：使用一键安装完成后，可直接跳至第 3 节中对应模式的「导入订阅 → 激活配置 → 启动服务与进入 TUI」步骤。后续升级与卸载无需再下载其他脚本，直接运行 `cordtui upgrade` 与 `cordtui uninstall` 即可。
 
 ---
 
@@ -583,6 +583,27 @@ cordtui tun off
 | `profile reload [ID]` | 重新合并覆写、校验并热重载指定配置（省略 `ID` 时重载当前激活配置；修改 `overrides.yaml` 后执行此命令即可生效）：<br>`cordtui profile reload` |
 | `profile delete <ID>` | 删除指定配置索引及其原始订阅源文件：<br>`cordtui profile delete <profile-id>` |
 
+### 6.6 `upgrade` & `uninstall` — 自管理升级与卸载
+
+安装完成后，无需保留或重新下载安装/卸载脚本，直接通过内置子命令完成升级与卸载：
+
+```bash
+# 查看升级计划（演练）或执行原地升级（校验 SHA256 + 冒烟测试 + 原子替换）
+cordtui upgrade --dry-run
+sudo cordtui upgrade                   # 系统级部署
+cordtui upgrade                        # 单用户部署
+cordtui upgrade --cordtui-only         # 仅升级 cordtui 本体
+cordtui upgrade --concord-only         # 仅升级上游 concord 内核
+
+# 安全卸载（默认保留配置与订阅数据）
+cordtui uninstall --dry-run
+sudo cordtui uninstall                 # 系统级部署
+cordtui uninstall                      # 单用户部署
+sudo cordtui uninstall --purge         # 彻底删除配置、订阅与系统用户
+```
+
+详细参数与手动操作步骤见第 8 节 [升级与卸载指南](#8-升级与卸载指南)。
+
 ---
 
 ## 7. 常见问题排查（FAQ）
@@ -649,32 +670,72 @@ tail -f /tmp/cordtui-debug.log
 
 ---
 
-## 8. 完整卸载指南
+## 8. 升级与卸载指南
 
-### 8.1 一键卸载（推荐）
+用户只需通过 `scripts/install.sh` 完成首次安装；安装完成后，**升级与卸载均通过 `cordtui` CLI 子命令完成**，无需再获取单独的卸载或升级脚本。
 
-仓库提供安全的一键卸载脚本 [scripts/uninstall.sh](../scripts/uninstall.sh)。默认仅停止并移除 `systemd` 服务与程序二进制，**保留配置目录与订阅数据**以防误删；传入 `--purge` 后才会彻底清理配置、订阅与系统用户。
+### 8.1 一键升级（`cordtui upgrade`）
+
+`cordtui upgrade` 会自动识别 CPU 架构（`x86_64` / `aarch64`）与部署模式（`system` / `user`），从 GitHub Release 拉取最新预编译包与 `SHA256SUMS`（API 限流时自动回退 Web 302 重定向解析），严格校验 SHA256 哈希并在目标同级目录通过 `--version` 冒烟测试后再执行原子替换（失败自动清理临时文件，旧二进制完好无损）。
+
+```bash
+# 1. 系统级部署：一键升级 cordtui 与上游 concord 内核（活跃服务会自动 restart）
+sudo cordtui upgrade
+
+# 2. 单用户部署：一键升级
+cordtui upgrade
+
+# 3. 仅升级 cordtui 本体或仅升级 concord 内核
+sudo cordtui upgrade --cordtui-only
+sudo cordtui upgrade --concord-only
+
+# 4. 指定目标版本或跳过自动重启 concord.service
+sudo cordtui upgrade --version v0.2.0 --skip-restart
+sudo cordtui upgrade --concord-version <tag>
+
+# 5. 演练检查升级计划（不下载、不修改任何文件）
+cordtui upgrade --dry-run
+```
+
+| 参数 | 说明 |
+| :--- | :--- |
+| `--version <TAG>` | 指定 `cordtui` 目标 Release tag（默认检查最新 Release） |
+| `--concord-version <TAG>` | 指定上游 `concord` 目标 Release tag（默认检查最新 Release） |
+| `--cordtui-only` | 仅升级 `cordtui` 本体，跳过 `concord` |
+| `--concord-only` | 仅升级上游 `concord` 内核，跳过 `cordtui` |
+| `--concord-bin <PATH>` | 显式指定 `concord` 路径（默认读取 `app.toml` 的 `[backend].concord_bin`） |
+| `--repo <OWNER/NAME>` | 覆盖 `cordtui` 仓库（默认环境变量 `CORDTUI_REPO` 或 `Hero2633/cordtui`） |
+| `--concord-repo <OWNER/NAME>` | 覆盖 `concord` 仓库（默认环境变量 `CONCORD_REPO` 或 `concord-net/concord`） |
+| `--skip-restart` | 升级 `concord` 后不自动执行 `systemctl restart concord.service` |
+| `--dry-run` | 演练模式，仅打印检测结果与计划步骤，不修改系统文件 |
+
+> **提示**：对于旧版 glibc（`< 2.39`）服务器，`cordtui upgrade` 与 `install.sh` 保持同款自适应策略：`gnu` 包不兼容时自动切换 `musl` 包并在独立目录拉取 Alpine v3.21 运行库生成 wrapper，零系统库污染。
+
+---
+
+### 8.2 一键卸载（`cordtui uninstall`）
+
+默认仅停止并移除 `systemd` 服务与程序二进制，**保留配置目录与订阅数据**以防误删；传入 `--purge` 后才会彻底清理配置、订阅与系统用户。
 
 ```bash
 # 1. 安全卸载（自动识别部署模式，保留配置与订阅数据）
-curl -fsSL https://raw.githubusercontent.com/Hero2633/cordtui/main/scripts/uninstall.sh | sudo bash
-# 或在仓库本地执行
-sudo ./scripts/uninstall.sh
+sudo cordtui uninstall        # 系统级部署
+cordtui uninstall             # 单用户部署
 
 # 2. 彻底卸载系统级部署（含 /etc/cordtui、/var/lib/cordtui 与 cordtui 系统用户）
-sudo ./scripts/uninstall.sh --mode system --purge
+sudo cordtui uninstall --mode system --purge
 
 # 3. 彻底卸载单用户部署（跳过交互式确认）
-./scripts/uninstall.sh --mode user --purge --yes
+cordtui uninstall --mode user --purge --yes
 
 # 4. 仅卸载 cordtui，保留上游 concord 内核
-sudo ./scripts/uninstall.sh --keep-concord
+sudo cordtui uninstall --keep-concord
 
 # 5. 演练卸载步骤（不删除任何文件）
-./scripts/uninstall.sh --mode system --purge --yes --dry-run
+cordtui uninstall --mode system --purge --yes --dry-run
 ```
 
-> **提示**：通过 `curl ... | sudo bash -s -- --purge --yes` 在非交互管道中执行彻底卸载时，必须显式附加 `--yes` 确认。
+> **提示**：在非交互式环境（管道、脚本、CI）中执行 `--purge` 时，必须显式附加 `--yes`（或 `-y`）确认，否则命令会安全拒绝并返回非零退出码。
 
 ---
 

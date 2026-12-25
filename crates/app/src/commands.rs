@@ -30,6 +30,15 @@ pub async fn execute_command(
         Command::Profile { action } => {
             run_profile_action(action, backend, profiles, &secrets, out).await
         }
+        Command::Upgrade(args) => {
+            let ctx = crate::manage::ManageContext::from_process();
+            crate::manage::execute_upgrade(args, None, &ctx, out)
+        }
+        Command::Uninstall(args) => {
+            let ctx = crate::manage::ManageContext::from_process();
+            let mut empty = std::io::Cursor::new(Vec::<u8>::new());
+            crate::manage::execute_uninstall(args, &ctx, out, &mut empty)
+        }
     };
 
     result.map_err(|err| anyhow::anyhow!("{}", redact_text(&err.to_string(), &secrets)))

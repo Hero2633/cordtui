@@ -5,6 +5,7 @@ pub mod cli;
 pub mod commands;
 pub mod config;
 pub mod logging;
+pub mod manage;
 pub mod sanitize;
 
 use std::io::Write;
@@ -15,13 +16,42 @@ use cordtui_backend_rest::RestBackend;
 use cordtui_domain::{CoreBackend, ProfileStore};
 use cordtui_profile_store::FileProfileStore;
 
-use crate::cli::Cli;
+use crate::cli::{Cli, Command};
 use crate::config::{AppConfig, EnvVars, SYSTEM_APP_CONFIG_PATH, load_config_with_env};
 use crate::logging::init_tui_file_logging;
+use crate::manage::ManageContext;
 use crate::sanitize::redact_text;
 
 /// 根据解析后的 `Cli` 参数完成配置加载并执行交互 TUI 或非交互子命令。
 pub async fn run(cli: Cli) -> Result<()> {
+    // 自管理命令（upgrade / uninstall）不依赖控制面 REST 后端；
+    // 即使 app.toml 不存在或已损坏，也必须允许用户执行卸载或升级修复。
+    match &cli.command {
+        Some(Command::Uninstall(args)) => {
+            let ctx = ManageContext::from_process();
+            let mut stdout = std::io::stdout();
+            let stdin = std::io::stdin();
+            let mut stdin_lock = stdin.lock();
+            return manage::execute_uninstall(args, &ctx, &mut stdout, &mut stdin_lock);
+        }
+        Some(Command::Upgrade(args)) => {
+            let env = EnvVars::from_process();
+            let cfg_concord_bin = load_config_with_env(
+                &cli,
+                &env,
+                Some(std::path::Path::new(SYSTEM_APP_CONFIG_PATH)),
+            )
+            .ok()
+            .map(|c| c.backend.concord_bin)
+            .or_else(|| cli.concord_bin.clone())
+            .or(env.concord_bin);
+            let ctx = ManageContext::from_process();
+            let mut stdout = std::io::stdout();
+            return manage::execute_upgrade(args, cfg_concord_bin.as_deref(), &ctx, &mut stdout);
+        }
+        _ => {}
+    }
+
     let env = EnvVars::from_process();
     let mut pre_secrets: Vec<&str> = Vec::new();
     if let Some(s) = cli.secret.as_deref() {
@@ -45,6 +75,24 @@ pub async fn run(cli: Cli) -> Result<()> {
 
 /// 供主入口与集成测试复用的核心调度函数。
 pub async fn run_with_config(cli: &Cli, config: &AppConfig, out: &mut dyn Write) -> Result<()> {
+    match &cli.command {
+        Some(Command::Uninstall(args)) => {
+            let ctx = ManageContext::from_process();
+            let mut empty = std::io::Cursor::new(Vec::<u8>::new());
+            return manage::execute_uninstall(args, &ctx, out, &mut empty);
+        }
+        Some(Command::Upgrade(args)) => {
+            let ctx = ManageContext::from_process();
+            return manage::execute_upgrade(
+                args,
+                Some(config.backend.concord_bin.as_path()),
+                &ctx,
+                out,
+            );
+        }
+        _ => {}
+    }
+
     config.ensure_supported_backend()?;
 
     let secrets: Vec<&str> = config.backend.secret.as_deref().into_iter().collect();
