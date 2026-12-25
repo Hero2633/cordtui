@@ -17,7 +17,8 @@ use std::sync::{Arc, Once};
 use std::time::{Duration, Instant};
 
 use cordtui_domain::{
-    CoreBackend, ProfileStore, ServiceProbeTarget, UiLanguage, default_service_probes,
+    CoreBackend, ProfileStore, ServiceProbeTarget, SystemProxyController, UiLanguage,
+    default_service_probes,
 };
 use crossterm::cursor::{Hide, Show};
 use crossterm::event::{DisableMouseCapture, EnableMouseCapture, Event, EventStream};
@@ -183,11 +184,20 @@ impl Drop for TerminalGuard {
 pub async fn run(
     backend: Arc<dyn CoreBackend>,
     profiles: Option<Arc<dyn ProfileStore>>,
+    sysproxy: Option<Arc<dyn SystemProxyController>>,
     config: TuiConfig,
 ) -> Result<(), TuiError> {
     let mut guard = TerminalGuard::enter(config.mouse_enabled)?;
     let events = EventStream::new();
-    let _state = run_with_events(guard.terminal_mut(), backend, profiles, config, events).await?;
+    let _state = run_with_events(
+        guard.terminal_mut(),
+        backend,
+        profiles,
+        sysproxy,
+        config,
+        events,
+    )
+    .await?;
     Ok(())
 }
 
@@ -196,6 +206,7 @@ pub async fn run_with_events<B, S>(
     terminal: &mut Terminal<B>,
     backend: Arc<dyn CoreBackend>,
     profiles: Option<Arc<dyn ProfileStore>>,
+    sysproxy: Option<Arc<dyn SystemProxyController>>,
     config: TuiConfig,
     mut term_events: S,
 ) -> Result<AppState, TuiError>
@@ -205,12 +216,14 @@ where
 {
     let capabilities = backend.capabilities();
     let mut state = AppState::new(&config, profiles.is_some(), capabilities);
+    state.sysproxy_available = sysproxy.is_some();
     if let Ok(size) = terminal.size() {
         state.terminal_size = (size.width, size.height);
     }
 
     let (event_tx, mut event_rx) = mpsc::channel::<BackendEvent>(BACKEND_EVENT_CHANNEL_CAPACITY);
-    let executor = EffectExecutor::new(backend, profiles, config.clone(), event_tx);
+    let executor =
+        EffectExecutor::new(backend, profiles, config.clone(), event_tx).with_sysproxy(sysproxy);
     executor.start_core_streams();
     executor.dispatch(Effect::LoadInitialData);
 

@@ -20,9 +20,10 @@ use cordtui_domain::{
     BackendCapabilities, BackendError, ConfigReloadSource, ConnectionItem, ConnectionSnapshot,
     ConnectionSortField, CoreBackend, CoreVersion, DnsQueryRecord, DnsQueryResult, GeneralConfig,
     GeneralPatch, LogEntry, LogLevel, MemorySample, MockBackend, MockCall, MockProfileStore,
-    ProfileStore, ProviderCatalog, ProxyCatalog, ProxyGroup, ProxyGroupType, ProxyNode,
-    ProxySortOrder, RuleItem, StreamSubscription, TrafficRange, TrafficSample, TunnelMode,
-    UiLanguage, ValidationWarning,
+    MockSystemProxyController, ProfileStore, ProviderCatalog, ProxyCatalog, ProxyGroup,
+    ProxyGroupType, ProxyNode, ProxySortOrder, RuleItem, StreamSubscription, SystemProxyCall,
+    SystemProxyController, SystemProxyStatus, TrafficRange, TrafficSample, TunnelMode, UiLanguage,
+    ValidationWarning,
 };
 use cordtui_tui::{
     Action, AppState, BackendEvent, CommandId, ConfirmAction, DashboardActivityTab,
@@ -421,7 +422,7 @@ async fn dashboard_four_rows_three_activity_pills_and_group_jump() {
     drain_events(&mut state, &executor, &mut rx, 60).await;
     assert_eq!(backend.snapshot().general.mode, TunnelMode::Global);
 
-    // 点击 Row 2 局域网代理与 TUN 开关
+    // 点击 Row 3 内网 IP 卡中的局域网代理与 Row 2 TUN 开关
     let (lan_x, lan_y) = hit_map
         .center_of(&MouseTarget::OverviewAllowLanToggle)
         .expect("OverviewAllowLanToggle registered");
@@ -1021,13 +1022,13 @@ async fn tools_grouped_menu_subpages_on_demand_logs_zero_one_zero_and_route2_not
     // 4) 进入 Network 子页修改 Allow LAN 与 Mixed Port
     let effects = state.reduce(Action::OpenToolsSubpage(ToolsSubpage::Network));
     executor.dispatch_all(effects);
-    state.tools.network_selected = 2; // Allow LAN
+    state.tools.network_selected = 3; // Allow LAN
     let effects = state.reduce(map_key_event(&state, key(KeyCode::Char(' '))));
     executor.dispatch_all(effects);
     drain_events(&mut state, &executor, &mut rx, 60).await;
     assert!(backend.snapshot().general.allow_lan);
 
-    state.tools.network_selected = 5; // Mixed Port
+    state.tools.network_selected = 6; // Mixed Port
     state.reduce(map_key_event(&state, key(KeyCode::Enter)));
     assert!(matches!(state.modal, Some(ModalState::EditPort { .. })));
     state.reduce(Action::InputClear);
@@ -1660,6 +1661,7 @@ async fn end_to_end_run_with_events_and_clean_shutdown() {
         &mut terminal,
         backend.clone(),
         profiles,
+        None,
         TuiConfig::default(),
         events,
     )
@@ -1816,4 +1818,160 @@ fn terminal_guard_enter_rejects_non_tty_without_polluting_stdout() {
         !stdout.contains('\x1b'),
         "TerminalGuard::enter must not emit escape sequences in non-TTY mode: {stdout:?}"
     );
+}
+
+#[tokio::test]
+async fn dashboard_and_tools_system_proxy_flow_and_unmounted_guard() {
+    let backend = Arc::new(MockBackend::with_sample_data());
+    let sysproxy = Arc::new(MockSystemProxyController::new(SystemProxyStatus {
+        enabled: false,
+        port: 0,
+        scope: "user".into(),
+        has_shell_hook: true,
+        no_proxy: "127.0.0.1,localhost".into(),
+    }));
+    let config = TuiConfig::default();
+    let mut state = AppState::new(&config, false, backend.capabilities());
+    state.sysproxy_available = true;
+    let (tx, mut rx) = mpsc::channel(256);
+    let executor = EffectExecutor::new(backend.clone(), None, config.clone(), tx)
+        .with_sysproxy(Some(sysproxy.clone() as Arc<dyn SystemProxyController>));
+    executor.dispatch(Effect::LoadInitialData);
+    drain_events(&mut state, &executor, &mut rx, 80).await;
+    assert!(sysproxy.recorded_calls().contains(&SystemProxyCall::Status));
+    assert!(!state.sysproxy.enabled);
+
+    let mut terminal = Terminal::new(TestBackend::new(136, 40)).expect("TestBackend");
+    let mut hit_map = HitMap::new();
+    let mut dbl = DoubleClickTracker::new();
+    let t0 = Instant::now();
+
+    // 1) Dashboard Row 2 中卡为「系统代理」，Row 3 左一内网 IP 卡含「局域网代理」
+    let dash_zh = render_test_frame(&mut terminal, &mut state, &mut hit_map);
+    assert!(dash_zh.contains("系统代理"));
+    assert!(dash_zh.contains("虚拟网卡"));
+    assert!(dash_zh.contains("内网 IP"));
+    assert!(dash_zh.contains("局域网"));
+    assert_buffer_has_zero_forbidden_chars(&terminal, "Dashboard/SysProxyZh");
+
+    let sys_rect = hit_map
+        .find_rect(|t| matches!(t, MouseTarget::SystemProxyToggle))
+        .expect("SystemProxyToggle must be registered in Row 2");
+    let lan_rect = hit_map
+        .find_rect(|t| matches!(t, MouseTarget::OverviewAllowLanToggle))
+        .expect("OverviewAllowLanToggle must be registered inside Row 3 Intranet card");
+    assert!(
+        lan_rect.y > sys_rect.y,
+        "Allow LAN must sit below Row 2 inside Row 3 Intranet card: sys={sys_rect:?}, lan={lan_rect:?}"
+    );
+
+    // 点击 Row 2 系统代理 -> 开启 (7890)
+    let effects = state.reduce(map_mouse_event(
+        &hit_map,
+        &mut dbl,
+        mouse_click(
+            sys_rect.x + sys_rect.width / 2,
+            sys_rect.y + sys_rect.height / 2,
+        ),
+        t0,
+    ));
+    executor.dispatch_all(effects);
+    drain_events(&mut state, &executor, &mut rx, 60).await;
+    assert!(state.sysproxy.enabled);
+    assert_eq!(state.sysproxy.port, 7890);
+    assert!(sysproxy.status_snapshot().enabled);
+
+    // 点击 Row 2 系统代理 -> 关闭
+    let effects = state.reduce(map_mouse_event(
+        &hit_map,
+        &mut dbl,
+        mouse_click(
+            sys_rect.x + sys_rect.width / 2,
+            sys_rect.y + sys_rect.height / 2,
+        ),
+        t0 + Duration::from_millis(400),
+    ));
+    executor.dispatch_all(effects);
+    drain_events(&mut state, &executor, &mut rx, 60).await;
+    assert!(!state.sysproxy.enabled);
+
+    // 2) Tools -> 网络中点击「系统代理」行（idx 2）并验证诚实副标题
+    state.reduce(Action::SwitchTab(Tab::Tools));
+    state.reduce(Action::OpenToolsSubpage(ToolsSubpage::Network));
+    let net_screen = render_test_frame(&mut terminal, &mut state, &mut hit_map);
+    assert!(net_screen.contains("系统代理"));
+    assert!(net_screen.contains("TUN"));
+    assert_buffer_has_zero_forbidden_chars(&terminal, "Tools/Network/SysProxy");
+
+    let (net_sys_x, net_sys_y) = hit_map
+        .center_of(&MouseTarget::ToolsNetworkRow(2))
+        .expect("ToolsNetworkRow(2) must be registered");
+    let effects = state.reduce(map_mouse_event(
+        &hit_map,
+        &mut dbl,
+        mouse_click(net_sys_x, net_sys_y),
+        t0 + Duration::from_millis(800),
+    ));
+    executor.dispatch_all(effects);
+    drain_events(&mut state, &executor, &mut rx, 60).await;
+    assert!(state.sysproxy.enabled);
+
+    // 3) 命令面板 sysproxy off / on / toggle
+    let effects = state.reduce(Action::OpenCommandPalette);
+    assert!(effects.is_empty());
+    for ch in "sysproxy off".chars() {
+        state.reduce(Action::InputChar(ch));
+    }
+    let effects = state.reduce(Action::ModalConfirm);
+    executor.dispatch_all(effects);
+    drain_events(&mut state, &executor, &mut rx, 60).await;
+    assert!(!state.sysproxy.enabled);
+
+    state.reduce(Action::OpenCommandPalette);
+    for ch in "sysproxy on".chars() {
+        state.reduce(Action::InputChar(ch));
+    }
+    let effects = state.reduce(Action::ModalConfirm);
+    executor.dispatch_all(effects);
+    drain_events(&mut state, &executor, &mut rx, 60).await;
+    assert!(state.sysproxy.enabled);
+
+    state.reduce(Action::OpenCommandPalette);
+    for ch in "sysproxy toggle".chars() {
+        state.reduce(Action::InputChar(ch));
+    }
+    let effects = state.reduce(Action::ModalConfirm);
+    executor.dispatch_all(effects);
+    drain_events(&mut state, &executor, &mut rx, 60).await;
+    assert!(!state.sysproxy.enabled);
+
+    // 4) mixed_port == 0 时拒绝写入无效系统代理
+    sysproxy.clear_recorded_calls();
+    state.general.mixed_port = 0;
+    let effects = state.reduce(Action::SetSystemProxy(true));
+    assert!(effects.is_empty());
+    assert!(sysproxy.recorded_calls().is_empty());
+    let err_text = state.status.as_ref().map(|s| s.text.as_str()).unwrap_or("");
+    assert!(err_text.contains('0'));
+
+    // 5) 未挂载系统代理控制器时提示友好拒绝且不假装开启
+    state.general.mixed_port = 7890;
+    state.sysproxy_available = false;
+    state.sysproxy.enabled = false;
+    let effects = state.reduce(Action::ToggleSystemProxy);
+    assert!(effects.is_empty());
+    assert!(!state.sysproxy.enabled);
+    let warn_text = state.status.as_ref().map(|s| s.text.as_str()).unwrap_or("");
+    assert!(warn_text.contains("未挂载"));
+
+    // 英文界面断言
+    state.sysproxy_available = true;
+    state.reduce(Action::SwitchTab(Tab::Dashboard));
+    state.reduce(Action::SetLanguage(UiLanguage::EnUs));
+    let dash_en = render_test_frame(&mut terminal, &mut state, &mut hit_map);
+    assert!(dash_en.contains("System Proxy"));
+    assert!(dash_en.contains("Allow LAN"));
+    assert_buffer_has_zero_forbidden_chars(&terminal, "Dashboard/SysProxyEn");
+
+    executor.shutdown();
 }

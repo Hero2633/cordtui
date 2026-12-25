@@ -1196,6 +1196,32 @@ fn uninstall_system(args: &UninstallArgs, ctx: &ManageContext, out: &mut dyn Wri
 
     let etc_dir = ctx.root_join("etc/cordtui");
     let var_dir = ctx.root_join("var/lib/cordtui");
+    // 卸载时始终移除系统级代理文件，防止留下失效代理环境变量影响主机网络。
+    for proxy_file in crate::sysproxy::system_proxy_file_paths(&ctx.root) {
+        remove_path_if_exists(&proxy_file, args.dry_run, out)?;
+    }
+    let hook_ctx = crate::sysproxy::SysProxyContext {
+        root: ctx.root.clone(),
+        home: ctx.home.clone(),
+        xdg_config_home: ctx.xdg_config_home.clone(),
+        euid: ctx.euid,
+        force_scope: Some(crate::sysproxy::SysProxyScope::System),
+        sync_desktop_proxy: false,
+    };
+    if crate::sysproxy::detect_shell_hook(&hook_ctx) {
+        if args.purge {
+            if args.dry_run {
+                writeln!(out, "[DRY-RUN] remove cordtui sysproxy hook from ~/.bashrc")?;
+            } else if let Ok((path, true)) = crate::sysproxy::uninstall_shell_hook(&hook_ctx) {
+                writeln!(out, "[INFO] Removed sysproxy hook from {}", path.display())?;
+            }
+        } else {
+            writeln!(
+                out,
+                "[INFO] Detected cordtui sysproxy hook in ~/.bashrc; run `cordtui sysproxy uninstall-hook` or pass --purge to remove it."
+            )?;
+        }
+    }
     if args.purge {
         remove_path_if_exists(&etc_dir, args.dry_run, out)?;
         remove_path_if_exists(&var_dir, args.dry_run, out)?;
@@ -1281,6 +1307,32 @@ fn uninstall_user(args: &UninstallArgs, ctx: &ManageContext, out: &mut dyn Write
         remove_path_if_exists(&concord_data, args.dry_run, out)?;
         if !args.dry_run && data_dir.is_dir() {
             let _ = fs::remove_dir(&data_dir);
+        }
+    }
+
+    // 卸载时始终移除用户级代理环境变量文件，避免残留失效代理。
+    let user_proxy_file = crate::sysproxy::user_proxy_env_path(&cfg_dir);
+    remove_path_if_exists(&user_proxy_file, args.dry_run, out)?;
+    let hook_ctx = crate::sysproxy::SysProxyContext {
+        root: ctx.root.clone(),
+        home: ctx.home.clone(),
+        xdg_config_home: ctx.xdg_config_home.clone(),
+        euid: ctx.euid,
+        force_scope: Some(crate::sysproxy::SysProxyScope::User),
+        sync_desktop_proxy: false,
+    };
+    if crate::sysproxy::detect_shell_hook(&hook_ctx) {
+        if args.purge {
+            if args.dry_run {
+                writeln!(out, "[DRY-RUN] remove cordtui sysproxy hook from ~/.bashrc")?;
+            } else if let Ok((path, true)) = crate::sysproxy::uninstall_shell_hook(&hook_ctx) {
+                writeln!(out, "[INFO] Removed sysproxy hook from {}", path.display())?;
+            }
+        } else {
+            writeln!(
+                out,
+                "[INFO] Detected cordtui sysproxy hook in ~/.bashrc; run `cordtui sysproxy uninstall-hook` or pass --purge to remove it."
+            )?;
         }
     }
 
@@ -2188,7 +2240,7 @@ fn display_tag(ver: &str) -> String {
     }
 }
 
-fn detect_euid() -> u32 {
+pub(crate) fn detect_euid() -> u32 {
     if let Ok(status) = fs::read_to_string("/proc/self/status") {
         for line in status.lines() {
             if let Some(rest) = line.strip_prefix("Uid:") {
@@ -2228,7 +2280,7 @@ fn group_exists(name: &str) -> bool {
         .is_ok_and(|s| s.success())
 }
 
-fn find_in_path(cmd: &str) -> Option<PathBuf> {
+pub(crate) fn find_in_path(cmd: &str) -> Option<PathBuf> {
     let path_var = env::var_os("PATH")?;
     for dir in env::split_paths(&path_var) {
         let candidate = dir.join(cmd);

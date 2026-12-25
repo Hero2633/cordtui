@@ -63,6 +63,7 @@ pub enum MouseTarget {
     /// Dashboard 4 行卡片交互目标。
     OverviewRefreshExitIp,
     ModeOption(TunnelMode),
+    SystemProxyToggle,
     OverviewAllowLanToggle,
     OverviewTunToggle,
     OverviewIpv6Toggle,

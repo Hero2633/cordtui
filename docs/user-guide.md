@@ -570,6 +570,36 @@ cordtui tun off
 
 > **远程 SSH 操作提示**：通过 SSH 远程启用 `cordtui tun on` 前，请先确认内核配置中的 TUN 路由排除策略已放行当前 SSH 通道，避免失联。
 
+### 6.4.1 `sysproxy` & `proxy-env` — 无头 Linux 系统代理管理
+
+无需开启 TUN 即可为新登录 Shell、APT 以及已安装钩子的空闲 Bash 会话统一开启/关闭 HTTP/SOCKS 代理环境变量（默认 `no_proxy` 自动排除回环与 RFC1918 私网地址）：
+
+```bash
+# 查看当前系统代理与 Shell 钩子状态（支持 --json）
+cordtui sysproxy status
+cordtui sysproxy status --json
+
+# 开启系统代理（默认读取运行中内核的 mixed-port，也可通过 --port 显式指定）
+sudo cordtui sysproxy on            # root 下写入 /etc/profile.d/cordtui-proxy.sh、APT 与 /etc/cordtui/proxy.env
+cordtui sysproxy on --port 7890     # 非 root 下写入 $XDG_CONFIG_HOME/cordtui/proxy.env
+
+# 关闭系统代理并安全移除代理文件
+sudo cordtui sysproxy off
+
+# 幂等安装/卸载 ~/.bashrc 轻量 PROMPT_COMMAND 动态同步钩子
+# 安装后，已打开的空闲 Bash 会话回车一次即可自动生效或取消代理
+cordtui sysproxy install-hook
+source ~/.bashrc
+cordtui sysproxy uninstall-hook
+
+# 仅在当前 Shell 会话临时启用或取消代理（无需写入磁盘文件）
+eval "$(cordtui proxy-env)"
+eval "$(cordtui proxy-env --port 7890)"
+eval "$(cordtui proxy-env --unset)"
+```
+
+> **生效范围说明**：环境变量模式适用于新会话、APT 及已安装钩子的 Bash 终端；**已经运行中的非 Shell 后台进程**不会感知环境变量变化，如需透明接管请开启 `TUN`。若当前主机存在 GNOME 桌面会话（`DISPLAY`/`WAYLAND_DISPLAY` 且安装有 `gsettings`），开关会尽力同步 `org.gnome.system.proxy`。`cordtui uninstall` 会自动清理已生成的代理文件。
+
 ### 6.5 `profile` — 多订阅与配置生命周期管理
 
 | 子命令 | 说明与示例 |

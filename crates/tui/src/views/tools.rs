@@ -100,8 +100,8 @@ fn render_menu(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map:
                 t(lang, "网络", "Network"),
                 t(
                     lang,
-                    "端口、Allow LAN、IPv6、TCP 并发、TUN、进程模式",
-                    "Ports, Allow LAN, IPv6, TCP concurrent, TUN",
+                    "端口、系统代理、Allow LAN、IPv6、TCP 并发、TUN",
+                    "Ports, System Proxy, Allow LAN, IPv6, TUN",
                 ),
             ),
             (
@@ -736,7 +736,7 @@ fn render_providers_list(
     }
 }
 
-/// 二级子页 2：核心 -> 网络（出站模式、TUN、Allow LAN、IPv6、日志级别、Mixed Port、TCP 并发、进程模式）
+/// 二级子页 2：核心 -> 网络（出站模式、TUN、系统代理、Allow LAN、IPv6、日志级别、Mixed Port、TCP 并发、进程模式）
 fn render_network(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_map: &mut HitMap) {
     let lang = state.language;
     let block = theme::card_block();
@@ -756,6 +756,14 @@ fn render_network(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_map: 
         (
             t(lang, "虚拟网卡 TUN", "TUN Interface"),
             t(lang, "透明接管本机系统流量", "Virtual network tunnel"),
+        ),
+        (
+            t(lang, "系统代理", "System Proxy"),
+            t(
+                lang,
+                "新会话 / 已装钩子空闲 Shell / APT 生效；运行中非 Shell 进程请开 TUN",
+                "New shells, hooked bash, APT; use TUN for running daemons",
+            ),
         ),
         (
             t(lang, "局域网代理", "Allow LAN"),
@@ -887,10 +895,22 @@ fn render_network(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_map: 
             2 => render_right_pill(
                 frame,
                 row_rect,
+                if state.sysproxy_available {
+                    theme::toggle_pill_span(state.sysproxy.enabled)
+                } else {
+                    Span::styled(
+                        format!("[ {} ]", t(lang, "未挂载", "N/A")),
+                        theme::pill_subtle_style(),
+                    )
+                },
+            ),
+            3 => render_right_pill(
+                frame,
+                row_rect,
                 theme::toggle_pill_span(state.general.allow_lan),
             ),
-            3 => render_right_pill(frame, row_rect, theme::toggle_pill_span(state.general.ipv6)),
-            4 => render_right_pill(
+            4 => render_right_pill(frame, row_rect, theme::toggle_pill_span(state.general.ipv6)),
+            5 => render_right_pill(
                 frame,
                 row_rect,
                 Span::styled(
@@ -898,7 +918,7 @@ fn render_network(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_map: 
                     theme::pill_active_tint_style(),
                 ),
             ),
-            5 => render_right_pill(
+            6 => render_right_pill(
                 frame,
                 row_rect,
                 Span::styled(
@@ -906,12 +926,12 @@ fn render_network(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_map: 
                     theme::pill_active_tint_style(),
                 ),
             ),
-            6 => render_right_pill(
+            7 => render_right_pill(
                 frame,
                 row_rect,
                 theme::toggle_pill_span(state.general.tcp_concurrent),
             ),
-            7 => {
+            8 => {
                 let pm = if state.general.find_process_mode.is_empty() {
                     "strict"
                 } else {

@@ -7,10 +7,15 @@ pub mod mock;
 pub mod model;
 pub mod profile;
 pub mod stats;
+pub mod sysproxy;
 
 pub use backend::{BackendCapabilities, CoreBackend, StreamEvent, StreamSubscription};
 pub use error::BackendError;
-pub use mock::{MockBackend, MockCall, MockProfileStore, MockSnapshot};
+pub use mock::{
+    MockBackend, MockCall, MockProfileStore, MockSnapshot, MockSystemProxyController,
+    SystemProxyCall,
+};
 pub use model::*;
 pub use profile::{ProfileEntry, ProfileStore, ProfileValidationReport, ValidationWarning};
 pub use stats::*;
+pub use sysproxy::{SystemProxyController, SystemProxyStatus};

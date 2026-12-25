@@ -1,7 +1,7 @@
 //! 页面 1：FlClash 1:1 仪表盘（Dashboard — 4 行无硬边框纯色块浮起卡片网格）。
 //! - Row 1 (2:1:1): 状态与出口 IP 卡 + UP 上传 Braille 波形卡 + DN 下载 Braille 波形卡
-//! - Row 2 (2:1:1): 出站三段胶囊卡 + 局域网代理卡 + 虚拟网卡 TUN 卡
-//! - Row 3 (19:26:29:26): 内网 IP/IPv6 卡 + 配置进度卡 + 2x2 服务状态卡 + 内存双色卡
+//! - Row 2 (2:1:1): 出站三段胶囊卡 + 系统代理卡 + 虚拟网卡 TUN 卡
+//! - Row 3 (23:25:28:24): 内网 IP/局域网代理卡 + 配置进度卡 + 2x2 服务状态卡 + 内存双色卡
 //! - Row 4 (60:40): 3 胶囊连接/请求/DNS 切换卡 + 2 列策略组快捷卡
 
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -451,7 +451,7 @@ pub(crate) fn render_braille_wave(frame: &mut Frame<'_>, area: Rect, data: &[u64
     frame.render_widget(canvas, area);
 }
 
-/// Row 2 (2:1:1)：出站三段居中胶囊卡 + 局域网代理卡 + 虚拟网卡 TUN 卡
+/// Row 2 (2:1:1)：出站三段居中胶囊卡 + 系统代理卡 + 虚拟网卡 TUN 卡
 fn render_row2(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_map: &mut HitMap) {
     if area.height < 2 || area.width < 12 {
         return;
@@ -467,17 +467,23 @@ fn render_row2(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_map: &mu
         .split(area);
 
     render_outbound_mode_card(frame, cols[0], state, hit_map);
+    let sysproxy_port = if state.sysproxy.enabled && state.sysproxy.port > 0 {
+        state.sysproxy.port
+    } else {
+        state.general.mixed_port
+    };
+    let sysproxy_sub = if !state.sysproxy_available {
+        t(state.language, "未挂载", "Unavailable").to_owned()
+    } else {
+        format!("{} {sysproxy_port}", t(state.language, "端口", "Port"))
+    };
     render_toggle_control_card(
         frame,
         cols[1],
-        t(state.language, "局域网代理", "LAN Proxy"),
-        &format!(
-            "{} {}",
-            t(state.language, "端口", "Port"),
-            state.general.mixed_port
-        ),
-        state.general.allow_lan,
-        MouseTarget::OverviewAllowLanToggle,
+        t(state.language, "系统代理", "System Proxy"),
+        &sysproxy_sub,
+        state.sysproxy.enabled,
+        MouseTarget::SystemProxyToggle,
         hit_map,
     );
     render_toggle_control_card(
@@ -627,7 +633,7 @@ fn render_toggle_control_card(
     }
 }
 
-/// Row 3（4 等分微卡片）：内网 IP / 配置 / 2x2 服务状态 / 内存信息
+/// Row 3（4 微卡片）：内网 IP(含 Allow LAN) / 配置 / 2x2 服务状态 / 内存信息
 fn render_row3(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_map: &mut HitMap) {
     if area.height < 3 || area.width < 16 {
         return;
@@ -636,10 +642,10 @@ fn render_row3(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_map: &mu
         .direction(Direction::Horizontal)
         .spacing(card_col_gap(area.width))
         .constraints([
-            Constraint::Percentage(19),
-            Constraint::Percentage(26),
-            Constraint::Percentage(29),
-            Constraint::Percentage(26),
+            Constraint::Percentage(23),
+            Constraint::Percentage(25),
+            Constraint::Percentage(28),
+            Constraint::Percentage(24),
         ])
         .split(area);
 
@@ -680,18 +686,26 @@ fn render_intranet_card(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit
     }
 
     if inner.height >= 3 {
-        let ipv6_y = inner.y + inner.height - 1;
-        let ipv6_rect = Rect::new(inner.x, ipv6_y, inner.width, 1);
-        let pill = theme::toggle_pill_span(state.general.ipv6);
+        let lan_y = inner.y + inner.height - 1;
+        let lan_rect = Rect::new(inner.x, lan_y, inner.width, 1);
+        let pill = theme::toggle_pill_span(state.general.allow_lan);
         let pill_w = theme::display_width(pill.content.as_ref());
-        let gap = usize::from(inner.width).saturating_sub(4 + pill_w);
+        let avail_label = usize::from(inner.width).saturating_sub(pill_w + 1);
+        let full_label = t(lang, "局域网代理", "Allow LAN");
+        let short_label = if theme::display_width(full_label) <= avail_label {
+            full_label.to_owned()
+        } else {
+            theme::truncate_display(t(lang, "局域网", "LAN"), avail_label)
+        };
+        let label_w = theme::display_width(&short_label);
+        let gap = usize::from(inner.width).saturating_sub(label_w + pill_w);
         let line = Line::from(vec![
-            Span::styled("IPv6", theme::secondary_text_style()),
+            Span::styled(short_label, theme::secondary_text_style()),
             Span::raw(" ".repeat(gap)),
             pill,
         ]);
-        frame.render_widget(Paragraph::new(line).style(theme::card_style()), ipv6_rect);
-        hit_map.register(ipv6_rect, MouseTarget::OverviewIpv6Toggle);
+        frame.render_widget(Paragraph::new(line).style(theme::card_style()), lan_rect);
+        hit_map.register(lan_rect, MouseTarget::OverviewAllowLanToggle);
     }
 }
 

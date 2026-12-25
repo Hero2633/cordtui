@@ -6,7 +6,8 @@ use cordtui_domain::{
     BackendError, ConfigReloadSource, ConnectionSnapshot, CoreVersion, DnsQueryResult, ExitIpInfo,
     GeneralConfig, GeneralPatch, LogEntry, LogLevel, MemorySample, ProfileEntry,
     ProfileValidationReport, ProviderCatalog, ProxyCatalog, RuleItem, ServiceProbeResult,
-    StreamEvent, TrafficRange, TrafficSample, TunnelMode, UiLanguage, ValidationWarning,
+    StreamEvent, SystemProxyStatus, TrafficRange, TrafficSample, TunnelMode, UiLanguage,
+    ValidationWarning,
 };
 
 use crate::hit_map::ScrollRegion;
@@ -224,6 +225,9 @@ pub enum CommandId {
     TunOn,
     TunOff,
     TunToggle,
+    SysProxyOn,
+    SysProxyOff,
+    SysProxyToggle,
     DelayGroup,
     ProfileReload,
     ProfileUpdateAll,
@@ -315,6 +319,24 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         keywords: "tun toggle switch qiehuan 虚拟网卡",
     },
     CommandSpec {
+        id: CommandId::SysProxyOn,
+        name: "sysproxy on",
+        description: "Enable Linux system proxy env files",
+        keywords: "sysproxy system proxy enable on xitongdaili 系统代理 开启",
+    },
+    CommandSpec {
+        id: CommandId::SysProxyOff,
+        name: "sysproxy off",
+        description: "Disable Linux system proxy env files",
+        keywords: "sysproxy system proxy disable off xitongdaili 系统代理 关闭",
+    },
+    CommandSpec {
+        id: CommandId::SysProxyToggle,
+        name: "sysproxy toggle",
+        description: "Toggle Linux system proxy env files",
+        keywords: "sysproxy system proxy toggle switch qiehuan 系统代理 切换",
+    },
+    CommandSpec {
         id: CommandId::DelayGroup,
         name: "delay group",
         description: "Test latency for all nodes in current proxy group",
@@ -401,6 +423,8 @@ pub enum Action {
     SetMode(TunnelMode),
     ToggleTun,
     SetTun(bool),
+    ToggleSystemProxy,
+    SetSystemProxy(bool),
     ToggleAllowLan,
     ToggleIpv6,
     ToggleTcpConcurrent,
@@ -601,6 +625,8 @@ pub enum BackendEvent {
     IntranetIpLoaded(Option<String>),
     ServiceProbeUpdated(ServiceProbeResult),
     ServiceProbesFinished,
+    SystemProxyUpdated(SystemProxyStatus),
+    SystemProxyFailed(BackendError),
     TrafficStream(StreamEvent<TrafficSample>),
     MemoryStream(StreamEvent<MemorySample>),
     ConnectionsStream(StreamEvent<ConnectionSnapshot>),
@@ -620,6 +646,8 @@ pub enum Effect {
     LoadDashboardProbes,
     ProbeExitIp,
     ProbeServiceDelays,
+    LoadSystemProxy,
+    SetSystemProxy(bool),
     PatchGeneral(GeneralPatch),
     SelectProxy {
         group: String,

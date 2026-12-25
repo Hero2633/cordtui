@@ -66,6 +66,20 @@ pub enum Command {
         #[arg(value_enum, ignore_case = true)]
         state: TunStateArg,
     },
+    /// Manage Linux system proxy env files and Bash auto-sync hook
+    Sysproxy {
+        #[command(subcommand)]
+        action: SysProxyAction,
+    },
+    /// Print shell export/unset statements for current proxy port (use with eval)
+    ProxyEnv {
+        /// Override local mixed proxy port (1..=65535)
+        #[arg(long, value_name = "PORT")]
+        port: Option<u16>,
+        /// Print `unset` statements instead of `export`
+        #[arg(long)]
+        unset: bool,
+    },
     /// Manage profiles and subscriptions
     Profile {
         #[command(subcommand)]
@@ -181,6 +195,28 @@ impl TunStateArg {
             Self::Off => "off",
         }
     }
+}
+
+#[derive(Debug, Clone, Subcommand)]
+pub enum SysProxyAction {
+    /// Enable system proxy env files (profile.d / APT / proxy.env)
+    On {
+        /// Override local mixed proxy port (default: query running core)
+        #[arg(long, value_name = "PORT")]
+        port: Option<u16>,
+    },
+    /// Disable system proxy and remove generated proxy files
+    Off,
+    /// Show current system proxy and shell hook status
+    Status {
+        /// Render status output as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Install idempotent PROMPT_COMMAND auto-sync hook into ~/.bashrc
+    InstallHook,
+    /// Remove cordtui auto-sync hook block from ~/.bashrc
+    UninstallHook,
 }
 
 #[derive(Debug, Clone, Subcommand)]

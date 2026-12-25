@@ -12,6 +12,7 @@ use crate::backend::{BackendCapabilities, CoreBackend, StreamEvent, StreamSubscr
 use crate::error::BackendError;
 use crate::model::*;
 use crate::profile::{ProfileEntry, ProfileStore, ProfileValidationReport, ValidationWarning};
+use crate::sysproxy::{SystemProxyController, SystemProxyStatus};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MockCall {
@@ -746,5 +747,92 @@ impl ProfileStore for MockProfileStore {
         }
         let source = ConfigReloadSource::Path("runtime/active.yaml".into());
         Ok((source, profiles.report(id)))
+    }
+}
+
+/// 系统代理测试替身记录的调用轨迹。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SystemProxyCall {
+    Status,
+    SetEnabled { enabled: bool, port: u16 },
+}
+
+#[derive(Default)]
+struct MockSystemProxyState {
+    status: SystemProxyStatus,
+    calls: Vec<SystemProxyCall>,
+    errors: VecDeque<BackendError>,
+}
+
+/// 纯内存系统代理控制测试替身，支持调用记录与错误注入。
+#[derive(Clone, Default)]
+pub struct MockSystemProxyController {
+    state: Arc<Mutex<MockSystemProxyState>>,
+}
+
+impl MockSystemProxyController {
+    pub fn new(initial: SystemProxyStatus) -> Self {
+        Self {
+            state: Arc::new(Mutex::new(MockSystemProxyState {
+                status: initial,
+                ..MockSystemProxyState::default()
+            })),
+        }
+    }
+
+    pub fn status_snapshot(&self) -> SystemProxyStatus {
+        lock(&self.state).status.clone()
+    }
+
+    pub fn recorded_calls(&self) -> Vec<SystemProxyCall> {
+        lock(&self.state).calls.clone()
+    }
+
+    pub fn clear_recorded_calls(&self) {
+        lock(&self.state).calls.clear();
+    }
+
+    pub fn queue_error(&self, error: BackendError) {
+        lock(&self.state).errors.push_back(error);
+    }
+
+    fn begin(
+        &self,
+        call: SystemProxyCall,
+    ) -> Result<MutexGuard<'_, MockSystemProxyState>, BackendError> {
+        let mut state = lock(&self.state);
+        state.calls.push(call);
+        if let Some(error) = state.errors.pop_front() {
+            return Err(error);
+        }
+        Ok(state)
+    }
+}
+
+#[async_trait]
+impl SystemProxyController for MockSystemProxyController {
+    async fn status(&self) -> Result<SystemProxyStatus, BackendError> {
+        Ok(self.begin(SystemProxyCall::Status)?.status.clone())
+    }
+
+    async fn set_enabled(
+        &self,
+        enabled: bool,
+        port: u16,
+    ) -> Result<SystemProxyStatus, BackendError> {
+        let mut state = self.begin(SystemProxyCall::SetEnabled { enabled, port })?;
+        if enabled && port == 0 {
+            return Err(BackendError::Rejected {
+                status: None,
+                code: Some("invalid_port".into()),
+                message: "system proxy port must be in 1..=65535".into(),
+            });
+        }
+        state.status.enabled = enabled;
+        state.status.port = if enabled { port } else { 0 };
+        if state.status.scope.is_empty() || state.status.scope == "none" {
+            state.status.scope = "user".into();
+        }
+        Ok(state.status.clone())
     }
 }

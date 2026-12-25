@@ -7,20 +7,24 @@ pub mod config;
 pub mod logging;
 pub mod manage;
 pub mod sanitize;
+pub mod sysproxy;
 
 use std::io::Write;
 use std::sync::Arc;
 
 use anyhow::Result;
 use cordtui_backend_rest::RestBackend;
-use cordtui_domain::{CoreBackend, ProfileStore};
+use cordtui_domain::{CoreBackend, ProfileStore, SystemProxyController};
 use cordtui_profile_store::FileProfileStore;
 
-use crate::cli::{Cli, Command};
-use crate::config::{AppConfig, EnvVars, SYSTEM_APP_CONFIG_PATH, load_config_with_env};
+use crate::cli::{Cli, Command, SysProxyAction};
+use crate::config::{
+    AppConfig, DeploymentMode, EnvVars, SYSTEM_APP_CONFIG_PATH, load_config_with_env,
+};
 use crate::logging::init_tui_file_logging;
 use crate::manage::ManageContext;
 use crate::sanitize::redact_text;
+use crate::sysproxy::{LinuxSystemProxy, SysProxyContext, SysProxyScope};
 
 /// 根据解析后的 `Cli` 参数完成配置加载并执行交互 TUI 或非交互子命令。
 pub async fn run(cli: Cli) -> Result<()> {
@@ -48,6 +52,19 @@ pub async fn run(cli: Cli) -> Result<()> {
             let ctx = ManageContext::from_process();
             let mut stdout = std::io::stdout();
             return manage::execute_upgrade(args, cfg_concord_bin.as_deref(), &ctx, &mut stdout);
+        }
+        Some(Command::Sysproxy { action })
+            if !matches!(action, SysProxyAction::On { port: None }) =>
+        {
+            let ctx = SysProxyContext::from_process(None);
+            let mut stdout = std::io::stdout();
+            return commands::execute_sysproxy_command(action, &ctx, None, &mut stdout).await;
+        }
+        Some(Command::ProxyEnv { port, unset }) if *unset || port.is_some() => {
+            let ctx = SysProxyContext::from_process(None);
+            let mut stdout = std::io::stdout();
+            return commands::execute_proxy_env_command(*port, *unset, &ctx, None, &mut stdout)
+                .await;
         }
         _ => {}
     }
@@ -126,7 +143,13 @@ pub async fn run_with_config(cli: &Cli, config: &AppConfig, out: &mut dyn Write)
                 "starting cordtui interactive session"
             );
             let tui_config = config.to_tui_config();
-            cordtui_tui::run(backend, Some(profiles), tui_config)
+            let force_scope = match config.backend.deployment {
+                DeploymentMode::User => Some(SysProxyScope::User),
+                DeploymentMode::System => None,
+            };
+            let sysproxy: Arc<dyn SystemProxyController> =
+                Arc::new(LinuxSystemProxy::from_process(force_scope));
+            cordtui_tui::run(backend, Some(profiles), Some(sysproxy), tui_config)
                 .await
                 .map_err(|err| anyhow::anyhow!("{}", redact_text(&err.to_string(), &secrets)))
         }

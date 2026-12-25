@@ -2,10 +2,14 @@
 //! 所有网络/子进程/订阅/探针调用全部在后台 `tokio` 任务执行，主线程零阻塞。
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use cordtui_domain::{CoreBackend, LogLevel, ProfileStore, StreamEvent, StreamSubscription};
+use cordtui_domain::{
+    BackendError, CoreBackend, LogLevel, ProfileStore, StreamEvent, StreamSubscription,
+    SystemProxyController,
+};
 use tokio::sync::{Semaphore, mpsc};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -39,10 +43,12 @@ struct StreamRegistry {
     group_delay_cancel: Option<CancellationToken>,
 }
 
-/// 驱动 `CoreBackend` 与可选 `ProfileStore` 执行副作用并通过有界通道回流 `BackendEvent`。
+/// 驱动 `CoreBackend`、可选 `ProfileStore` 与可选 `SystemProxyController` 执行副作用并通过有界通道回流 `BackendEvent`。
 pub struct EffectExecutor {
     backend: Arc<dyn CoreBackend>,
     profiles: Option<Arc<dyn ProfileStore>>,
+    sysproxy: Option<Arc<dyn SystemProxyController>>,
+    mixed_port: Arc<AtomicU16>,
     config: TuiConfig,
     event_tx: mpsc::Sender<BackendEvent>,
     root_cancel: CancellationToken,
@@ -59,11 +65,19 @@ impl EffectExecutor {
         Self {
             backend,
             profiles,
+            sysproxy: None,
+            mixed_port: Arc::new(AtomicU16::new(0)),
             config,
             event_tx,
             root_cancel: CancellationToken::new(),
             streams: Arc::new(Mutex::new(StreamRegistry::default())),
         }
+    }
+
+    /// 注入可选的操作系统代理控制器（未挂载时系统代理开关会给出友好拒绝提示）。
+    pub fn with_sysproxy(mut self, sysproxy: Option<Arc<dyn SystemProxyController>>) -> Self {
+        self.sysproxy = sysproxy;
+        self
     }
 
     /// 启动常驻核心流（`/traffic` 与 `/memory`），供侧边栏与 Dashboard/Traffic 实时展示。
@@ -118,6 +132,7 @@ impl EffectExecutor {
                 // 轻量化拉取一次连接快照供 Dashboard 实时连接速览卡与 TrafficLedger 初始化，不开启常驻 /connections WS 流。
                 self.spawn_connections_snapshot();
                 self.spawn_dashboard_probes();
+                self.spawn_sysproxy_load();
             }
             Effect::RefreshTab(tab) => match tab {
                 Tab::Dashboard => {
@@ -127,6 +142,7 @@ impl EffectExecutor {
                     self.spawn_profiles_load();
                     self.spawn_connections_snapshot();
                     self.spawn_dashboard_probes();
+                    self.spawn_sysproxy_load();
                 }
                 Tab::Proxies => {
                     self.spawn_proxies_load();
@@ -145,6 +161,7 @@ impl EffectExecutor {
                     self.spawn_general_load();
                     self.spawn_rules_load();
                     self.spawn_providers_load();
+                    self.spawn_sysproxy_load();
                 }
             },
             Effect::SyncStreams {
@@ -163,11 +180,23 @@ impl EffectExecutor {
             Effect::ProbeServiceDelays => {
                 self.spawn_service_probes();
             }
+            Effect::LoadSystemProxy => {
+                self.spawn_sysproxy_load();
+            }
+            Effect::SetSystemProxy(enabled) => {
+                self.spawn_sysproxy_set(enabled);
+            }
             Effect::PatchGeneral(patch) => {
                 let backend = Arc::clone(&self.backend);
+                let mixed_port = Arc::clone(&self.mixed_port);
                 let tx = self.event_tx.clone();
                 tokio::spawn(async move {
                     let result = backend.patch_general(patch.clone()).await;
+                    if result.is_ok() {
+                        if let Some(port) = patch.mixed_port {
+                            mixed_port.store(port, Ordering::Relaxed);
+                        }
+                    }
                     let _ = tx
                         .send(BackendEvent::GeneralPatched { patch, result })
                         .await;
@@ -642,11 +671,68 @@ impl EffectExecutor {
 
     fn spawn_general_load(&self) {
         let backend = Arc::clone(&self.backend);
+        let mixed_port = Arc::clone(&self.mixed_port);
         let tx = self.event_tx.clone();
         tokio::spawn(async move {
-            let _ = tx
-                .send(BackendEvent::GeneralLoaded(backend.general().await))
-                .await;
+            let res = backend.general().await;
+            if let Ok(general) = &res {
+                mixed_port.store(general.mixed_port, Ordering::Relaxed);
+            }
+            let _ = tx.send(BackendEvent::GeneralLoaded(res)).await;
+        });
+    }
+
+    fn spawn_sysproxy_load(&self) {
+        let Some(controller) = self.sysproxy.as_ref().map(Arc::clone) else {
+            return;
+        };
+        let tx = self.event_tx.clone();
+        tokio::spawn(async move {
+            let event = match controller.status().await {
+                Ok(status) => BackendEvent::SystemProxyUpdated(status),
+                Err(err) => BackendEvent::SystemProxyFailed(err),
+            };
+            let _ = tx.send(event).await;
+        });
+    }
+
+    fn spawn_sysproxy_set(&self, enabled: bool) {
+        let tx = self.event_tx.clone();
+        let Some(controller) = self.sysproxy.as_ref().map(Arc::clone) else {
+            tokio::spawn(async move {
+                let _ = tx
+                    .send(BackendEvent::SystemProxyFailed(BackendError::Unsupported(
+                        "system proxy controller is not mounted",
+                    )))
+                    .await;
+            });
+            return;
+        };
+        let backend = Arc::clone(&self.backend);
+        let mixed_port = Arc::clone(&self.mixed_port);
+        tokio::spawn(async move {
+            let mut port = mixed_port.load(Ordering::Relaxed);
+            if enabled && port == 0 {
+                if let Ok(general) = backend.general().await {
+                    port = general.mixed_port;
+                    mixed_port.store(port, Ordering::Relaxed);
+                }
+            }
+            if enabled && port == 0 {
+                let _ = tx
+                    .send(BackendEvent::SystemProxyFailed(BackendError::Rejected {
+                        status: None,
+                        code: Some("invalid_port".into()),
+                        message: "mixed-port is 0; refusing to enable invalid system proxy".into(),
+                    }))
+                    .await;
+                return;
+            }
+            let event = match controller.set_enabled(enabled, port).await {
+                Ok(status) => BackendEvent::SystemProxyUpdated(status),
+                Err(err) => BackendEvent::SystemProxyFailed(err),
+            };
+            let _ = tx.send(event).await;
         });
     }
 

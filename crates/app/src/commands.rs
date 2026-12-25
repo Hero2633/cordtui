@@ -7,11 +7,13 @@ use std::io::Write;
 use anyhow::{Result, bail};
 use cordtui_domain::{
     ConfigReloadSource, ConnectionSnapshot, CoreBackend, CoreVersion, GeneralConfig, GeneralPatch,
-    ProfileEntry, ProfileStore, ProfileValidationReport, ProxyCatalog, TunPatch, TunnelMode,
+    ProfileEntry, ProfileStore, ProfileValidationReport, ProxyCatalog, SystemProxyStatus, TunPatch,
+    TunnelMode,
 };
 
-use crate::cli::{Command, ProfileAction};
+use crate::cli::{Command, ProfileAction, SysProxyAction};
 use crate::sanitize::{redact_text, sanitize_url};
+use crate::sysproxy::{self, SysProxyContext};
 
 /// 执行单条非交互 CLI 子命令并将结果写入 `out`。
 pub async fn execute_command(
@@ -27,6 +29,14 @@ pub async fn execute_command(
         Command::Mode { value } => run_mode(backend, (*value).into(), out).await,
         Command::Switch { group, proxy } => run_switch(backend, group, proxy, out).await,
         Command::Tun { state } => run_tun(backend, state.is_enabled(), state.as_str(), out).await,
+        Command::Sysproxy { action } => {
+            let ctx = SysProxyContext::from_process(None);
+            execute_sysproxy_command(action, &ctx, Some(backend), out).await
+        }
+        Command::ProxyEnv { port, unset } => {
+            let ctx = SysProxyContext::from_process(None);
+            execute_proxy_env_command(*port, *unset, &ctx, Some(backend), out).await
+        }
         Command::Profile { action } => {
             run_profile_action(action, backend, profiles, &secrets, out).await
         }
@@ -542,6 +552,135 @@ fn json_string(input: &str) -> String {
     }
     out.push('"');
     out
+}
+
+/// 执行 `cordtui sysproxy <on|off|status|install-hook|uninstall-hook>`（离线操作无需后端连接）。
+pub async fn execute_sysproxy_command(
+    action: &SysProxyAction,
+    ctx: &SysProxyContext,
+    backend: Option<&dyn CoreBackend>,
+    out: &mut dyn Write,
+) -> Result<()> {
+    match action {
+        SysProxyAction::On { port } => {
+            let resolved_port = match port {
+                Some(p) if *p > 0 => *p,
+                Some(_) => bail!("invalid proxy port 0: expected 1..=65535"),
+                None => resolve_port_from_backend(backend).await?,
+            };
+            let status = sysproxy::apply_enabled(ctx, true, resolved_port)?;
+            writeln!(
+                out,
+                "System proxy enabled (127.0.0.1:{}, scope={})",
+                status.port, status.scope
+            )?;
+            if !status.has_shell_hook {
+                writeln!(
+                    out,
+                    "Tip: run `cordtui sysproxy install-hook` so idle Bash shells auto-sync on next prompt."
+                )?;
+            }
+            writeln!(
+                out,
+                "Note: running non-shell daemons are unaffected; enable TUN for transparent traffic capture."
+            )?;
+            Ok(())
+        }
+        SysProxyAction::Off => {
+            let status = sysproxy::apply_enabled(ctx, false, 0)?;
+            writeln!(out, "System proxy disabled (scope={})", status.scope)?;
+            Ok(())
+        }
+        SysProxyAction::Status { json } => {
+            let status = sysproxy::inspect_status(ctx)?;
+            if *json {
+                writeln!(out, "{}", render_sysproxy_status_json(&status))?;
+            } else {
+                writeln!(out, "Enabled:     {}", on_off(status.enabled))?;
+                writeln!(out, "Port:        {}", status.port)?;
+                writeln!(out, "Scope:       {}", status.scope)?;
+                writeln!(out, "Shell Hook:  {}", on_off(status.has_shell_hook))?;
+                writeln!(out, "No Proxy:    {}", status.no_proxy)?;
+            }
+            Ok(())
+        }
+        SysProxyAction::InstallHook => {
+            let path = sysproxy::install_shell_hook(ctx)?;
+            writeln!(
+                out,
+                "Installed cordtui sysproxy hook into {}",
+                path.display()
+            )?;
+            writeln!(
+                out,
+                "Reload current shell with `source {}` or open a new Bash session.",
+                path.display()
+            )?;
+            Ok(())
+        }
+        SysProxyAction::UninstallHook => {
+            let (path, removed) = sysproxy::uninstall_shell_hook(ctx)?;
+            if removed {
+                writeln!(out, "Removed cordtui sysproxy hook from {}", path.display())?;
+            } else {
+                writeln!(out, "No cordtui sysproxy hook found in {}", path.display())?;
+            }
+            Ok(())
+        }
+    }
+}
+
+/// 执行 `cordtui proxy-env [--port N] [--unset]`（输出标准 POSIX export/unset 片段）。
+pub async fn execute_proxy_env_command(
+    port: Option<u16>,
+    unset: bool,
+    ctx: &SysProxyContext,
+    backend: Option<&dyn CoreBackend>,
+    out: &mut dyn Write,
+) -> Result<()> {
+    if unset {
+        write!(out, "{}", sysproxy::render_proxy_env_unset())?;
+        return Ok(());
+    }
+    let resolved_port = match port {
+        Some(p) if p > 0 => p,
+        Some(_) => bail!("invalid proxy port 0: expected 1..=65535"),
+        None => {
+            let status = sysproxy::inspect_status(ctx)?;
+            if status.enabled && status.port > 0 {
+                status.port
+            } else {
+                resolve_port_from_backend(backend).await?
+            }
+        }
+    };
+    let script = sysproxy::render_proxy_env_exports(resolved_port, sysproxy::DEFAULT_NO_PROXY)?;
+    write!(out, "{script}")?;
+    Ok(())
+}
+
+async fn resolve_port_from_backend(backend: Option<&dyn CoreBackend>) -> Result<u16> {
+    let Some(backend) = backend else {
+        bail!("cannot determine proxy port: pass `--port <N>` or ensure concord core is reachable");
+    };
+    let general = backend.general().await?;
+    if general.mixed_port == 0 {
+        bail!(
+            "running core reports mixed_port=0; configure a non-zero mixed-port or pass `--port <N>`"
+        );
+    }
+    Ok(general.mixed_port)
+}
+
+fn render_sysproxy_status_json(status: &SystemProxyStatus) -> String {
+    format!(
+        "{{\n  \"enabled\": {},\n  \"port\": {},\n  \"scope\": {},\n  \"has_shell_hook\": {},\n  \"no_proxy\": {}\n}}",
+        status.enabled,
+        status.port,
+        json_string(&status.scope),
+        status.has_shell_hook,
+        json_string(&status.no_proxy),
+    )
 }
 
 #[cfg(test)]

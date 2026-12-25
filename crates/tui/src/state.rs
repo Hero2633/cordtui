@@ -8,8 +8,8 @@ use cordtui_domain::{
     BackendCapabilities, ConfigReloadSource, ConnectionItem, ConnectionSnapshot,
     ConnectionSortField, CoreVersion, DnsQueryRecord, ExitIpInfo, GeneralConfig, GeneralPatch,
     LogEntry, LogLevel, MemorySample, ProfileEntry, ProviderCatalog, ProviderItem, ProxyCatalog,
-    ProxyMemberView, ProxySortOrder, RuleItem, ServiceProbeResult, StreamEvent, TrafficLedger,
-    TrafficRange, TrafficSample, TunPatch, TunnelMode, UiLanguage,
+    ProxyMemberView, ProxySortOrder, RuleItem, ServiceProbeResult, StreamEvent, SystemProxyStatus,
+    TrafficLedger, TrafficRange, TrafficSample, TunPatch, TunnelMode, UiLanguage,
 };
 
 use crate::TuiConfig;
@@ -27,7 +27,7 @@ pub const SPARKLINE_HISTORY_CAPACITY: usize = 60;
 /// Tools 分组主菜单条目总数（资源 1 + 核心 4 + MITM 5 + 设置 4 = 14）。
 pub const TOOLS_MENU_COUNT: usize = 14;
 /// Tools -> 网络二级子页设置条目总数。
-pub const NETWORK_SETTING_COUNT: usize = 8;
+pub const NETWORK_SETTING_COUNT: usize = 9;
 /// 客户端内存保留的最近 DNS 查询记录上限。
 pub const MAX_DNS_RECORDS: usize = 200;
 /// Dashboard「最近请求」面板保留的观察连接上限。
@@ -464,6 +464,8 @@ pub struct AppState {
     pub stream_notice: Option<String>,
     pub core_version: CoreVersion,
     pub general: GeneralConfig,
+    pub sysproxy_available: bool,
+    pub sysproxy: SystemProxyStatus,
     pub capabilities: BackendCapabilities,
     pub modal: Option<ModalState>,
     pub status: Option<StatusMessage>,
@@ -498,6 +500,8 @@ impl AppState {
             stream_notice: None,
             core_version: CoreVersion::default(),
             general: GeneralConfig::default(),
+            sysproxy_available: false,
+            sysproxy: SystemProxyStatus::default(),
             capabilities,
             modal: None,
             status: Some(StatusMessage::info(t(
@@ -704,6 +708,13 @@ impl AppState {
             }
             Action::SetTun(enabled) => {
                 self.request_set_tun(enabled, &mut effects);
+            }
+            Action::ToggleSystemProxy => {
+                let target = !self.sysproxy.enabled;
+                self.request_set_system_proxy(target, &mut effects);
+            }
+            Action::SetSystemProxy(enabled) => {
+                self.request_set_system_proxy(enabled, &mut effects);
             }
             Action::ToggleAllowLan => {
                 let next = !self.general.allow_lan;
@@ -2008,6 +2019,33 @@ impl AppState {
             BackendEvent::ServiceProbesFinished => {
                 self.overview.service_probing = false;
             }
+            BackendEvent::SystemProxyUpdated(status) => {
+                let was_enabled = self.sysproxy.enabled;
+                let changed = was_enabled != status.enabled || self.sysproxy.port != status.port;
+                self.sysproxy = status;
+                if changed {
+                    self.status = Some(StatusMessage::success(if self.sysproxy.enabled {
+                        match lang {
+                            UiLanguage::ZhCn => format!(
+                                "系统代理已开启（127.0.0.1:{}，{}）",
+                                self.sysproxy.port, self.sysproxy.scope
+                            ),
+                            UiLanguage::EnUs => format!(
+                                "System proxy enabled (127.0.0.1:{}, {})",
+                                self.sysproxy.port, self.sysproxy.scope
+                            ),
+                        }
+                    } else {
+                        t(lang, "系统代理已关闭", "System proxy disabled").into()
+                    }));
+                }
+            }
+            BackendEvent::SystemProxyFailed(err) => {
+                self.status = Some(StatusMessage::error(match lang {
+                    UiLanguage::ZhCn => format!("系统代理操作失败：{err}"),
+                    UiLanguage::EnUs => format!("System proxy error: {err}"),
+                }));
+            }
             BackendEvent::TrafficStream(stream_event) => match stream_event {
                 StreamEvent::Data(sample) => {
                     self.mark_connected();
@@ -2174,6 +2212,32 @@ impl AppState {
             t(lang, "正在关闭虚拟网卡 TUN...", "Disabling TUN...")
         }));
         effects.push(Effect::PatchGeneral(patch));
+    }
+
+    fn request_set_system_proxy(&mut self, enabled: bool, effects: &mut Vec<Effect>) {
+        let lang = self.language;
+        if !self.sysproxy_available {
+            self.status = Some(StatusMessage::warning(t(
+                lang,
+                "当前会话未挂载系统代理控制器",
+                "System proxy controller is not mounted in this session",
+            )));
+            return;
+        }
+        if enabled && self.general.mixed_port == 0 {
+            self.status = Some(StatusMessage::error(t(
+                lang,
+                "混合端口为 0，拒绝写入无效系统代理",
+                "Mixed port is 0; refusing to enable invalid system proxy",
+            )));
+            return;
+        }
+        self.status = Some(StatusMessage::info(if enabled {
+            t(lang, "正在开启系统代理...", "Enabling system proxy...")
+        } else {
+            t(lang, "正在关闭系统代理...", "Disabling system proxy...")
+        }));
+        effects.push(Effect::SetSystemProxy(enabled));
     }
 
     fn enter_search_mode(&mut self) {
@@ -2868,20 +2932,24 @@ impl AppState {
                 self.request_set_tun(target, effects);
             }
             2 => {
+                let target = !self.sysproxy.enabled;
+                self.request_set_system_proxy(target, effects);
+            }
+            3 => {
                 let patch = GeneralPatch {
                     allow_lan: Some(!self.general.allow_lan),
                     ..GeneralPatch::default()
                 };
                 effects.push(Effect::PatchGeneral(patch));
             }
-            3 => {
+            4 => {
                 let patch = GeneralPatch {
                     ipv6: Some(!self.general.ipv6),
                     ..GeneralPatch::default()
                 };
                 effects.push(Effect::PatchGeneral(patch));
             }
-            4 => {
+            5 => {
                 let next_level = self.general.log_level.next_filter();
                 let patch = GeneralPatch {
                     log_level: Some(next_level),
@@ -2889,20 +2957,20 @@ impl AppState {
                 };
                 effects.push(Effect::PatchGeneral(patch));
             }
-            5 => {
+            6 => {
                 self.modal = Some(ModalState::EditPort {
                     value: self.general.mixed_port.to_string(),
                     error: None,
                 });
             }
-            6 => {
+            7 => {
                 let patch = GeneralPatch {
                     tcp_concurrent: Some(!self.general.tcp_concurrent),
                     ..GeneralPatch::default()
                 };
                 effects.push(Effect::PatchGeneral(patch));
             }
-            7 => {
+            8 => {
                 let next_mode = match self.general.find_process_mode.to_ascii_lowercase().as_str() {
                     "strict" => "always",
                     "always" => "off",
@@ -3164,6 +3232,12 @@ impl AppState {
             CommandId::TunToggle => {
                 let next = !self.general.tun.enable;
                 self.request_set_tun(next, effects);
+            }
+            CommandId::SysProxyOn => self.request_set_system_proxy(true, effects),
+            CommandId::SysProxyOff => self.request_set_system_proxy(false, effects),
+            CommandId::SysProxyToggle => {
+                let next = !self.sysproxy.enabled;
+                self.request_set_system_proxy(next, effects);
             }
             CommandId::DelayGroup => self.trigger_group_delay_test(effects),
             CommandId::ProfileReload => {

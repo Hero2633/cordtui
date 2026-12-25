@@ -329,6 +329,7 @@ pub fn map_mouse_event(
                 // Dashboard 4 行卡片交互
                 MouseTarget::OverviewRefreshExitIp => Action::RefreshExitIp,
                 MouseTarget::ModeOption(mode) => Action::SetMode(*mode),
+                MouseTarget::SystemProxyToggle => Action::ToggleSystemProxy,
                 MouseTarget::OverviewAllowLanToggle => Action::ToggleAllowLan,
                 MouseTarget::OverviewTunToggle => Action::ToggleTun,
                 MouseTarget::OverviewIpv6Toggle => Action::ToggleIpv6,

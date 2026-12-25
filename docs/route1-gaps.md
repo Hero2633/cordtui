@@ -15,7 +15,7 @@ Phase 2.6 按 FlClash 真实信息架构 1:1 复刻全部 6 大主页面。下�
 
 | # | 主页面 / 子模块 | 路线 1 已完整覆盖能力 | 路线 1 精确受限边界与降级口径 | 路线 2 补齐机制（`BackendCapabilities` / 接口） |
 | :-: | :--- | :--- | :--- | :--- |
-| ① | **仪表盘（Dashboard）** | 运行状态、出口 IP/归属组织（公开 GeoIP 探测）、Braille 实时上下行速率波形、Rule/Global/Direct 模式、Allow LAN + Mixed Port、TUN 开关、内网 IP/配额/2×2 服务探针/内存、策略组快捷卡、左下 **3 胶囊（连接/请求/DNS）** 切换 | 1) 无内核 `started_at`，展示会话时长；2) 无头服务器用 Allow LAN 替代桌面 System Proxy；3) 左下「请求」为客户端附着期快照累计/活跃连接统计、「DNS」为本地主动查询记录数，而非内核持久化历史或实时 DNS 流 | `cordd` 托管记录精确 `started_at`；`connection.watch` / `events.watch` + `dns.watch` 解锁内核级历史请求与实时 DNS 计数 |
+| ① | **仪表盘（Dashboard）** | 运行状态、出口 IP/归属组织（公开 GeoIP 探测）、Braille 实时上下行速率波形、Rule/Global/Direct 模式、**系统代理（System Proxy）开关**、TUN 开关、内网 IP + **Allow LAN** / 配额 / 2×2 服务探针 / 内存、策略组快捷卡、左下 **3 胶囊（连接/请求/DNS）** 切换 | 1) 无内核 `started_at`，展示会话时长；2) 系统代理覆盖 `profile.d`/APT/`proxy.env` 与可选 Bash 钩子，**运行中非 Shell 后台进程仍须依靠 TUN**；3) 左下「请求」为客户端附着期快照累计/活跃连接统计、「DNS」为本地主动查询记录数，而非内核持久化历史或实时 DNS 流 | `cordd` 托管记录精确 `started_at`；`connection.watch` / `events.watch` + `dns.watch` 解锁内核级历史请求与实时 DNS 计数 |
 | ② | **代理（Proxies）** | 顶部策略组胶囊、4/3/2/1 列高密度节点卡、**鼠标单击直接切换**、单节点/整组并发测速（`Semaphore(16)`）、排序、模糊搜索、取消固定 | REST 无 `proxy.watch` 主动推送流，外部修改策略组时需手动刷新或切页重新拉取 | `proxy.watch`（`Latest` 流）实时同步策略组变更 |
 | ③ | **配置（Profiles）** | 3 列紧凑订阅卡片（含流量/到期进度条）、本地 YAML 与 HTTP 订阅导入、多 Profile 切换、全局覆写合并、`concord -t` 校验告警展示、原子落盘与 `PUT /configs` 热重载 | 定时无感更新在路线 1 依赖宿主机 `systemd` timer，而非内嵌后台常驻调度器 | `cordd` 内置订阅定时更新调度与 `config.apply`（`source: replay` 快速恢复） |
 | ④ | **请求（Requests）** | 双栏布局：左栏 **连接 / DNS** 切换（实时活跃连接过滤/排序/断开 + `GET /dns/query` 主动 DNS 查询记录）；右栏 **实时吞吐、分流与质量、热点主机**（基于活跃连接快照实时派生） | 1) **抓包概览（HTTP 抓包数 / 失败数）**：路线 1 REST/WS 仅推送 1s 全量活跃连接快照，**无应用层 HTTP 抓包明细与完整失败连接/HTTP 错误事件流**（极短连接失败或 HTTP 4xx/5xx 无法捕获），界面须如实标明「仅统计可观测连接/规则拒绝或需路线 2 解锁」，绝不伪造 HTTP 抓包数；2) **DNS 页签**：仅支持主动单次 `GET /dns/query` 与历史记录展示，不自动捕获全流量实时 DNS 解析 | `supports_incremental_streams`（`connection.watch` / `events.watch`）捕获短连接与完整结果；`supports_dns_watch`（`dns.watch`）解锁全流量实时 DNS 流；`supports_mitm` 解锁真实 HTTP 抓包概览与失败统计 |
@@ -32,7 +32,7 @@ Phase 2.6 按 FlClash 真实信息架构 1:1 复刻全部 6 大主页面。下�
 | 2 | DNS 查询实时流与历史计数 | Dashboard 左下「DNS」胶囊 / Requests「DNS」页签 | 受限（无实时流） | 提供主动 `GET /dns/query` 查询与本地查询记录、清缓存快捷入口，标注实时流需路线 2 | `supports_dns_watch` | `T12`、`T13`、`T14` |
 | 3 | 内核原生出口探针与 IP 风险/住宅属性 | Dashboard 顶部出口信息卡 | 受限（无内核原生探针与风控库） | 经本地 `mixed-port` 调公开 GeoIP 接口获取出口 IP / 国旗 / 组织（ASN） | 路线 2 原生探针扩展（待增能力位） | `T13`、`T14` |
 | 4 | 精确内核启动运行时长 | 左侧导航栏底部运行状态 | 受限（REST 无启动时间戳） | 以 TUI 会话连接时长或首个连接时间近似展示并标注语义 | 由 `cordd` 托管子进程记录精确 `started_at` | `T13`、`T14` |
-| 5 | 系统代理（System Proxy）全局桌面开关 | Dashboard 第 2 行中卡 | 场景不适用（无头 Linux Server） | 替换为「局域网代理 Allow LAN + Mixed Port」开关 | 无头服务器不启用桌面系统代理 | `T13`/`T14`（可选导出 shell 代理环境变量助手） |
+| 5 | 系统代理（System Proxy）全局桌面开关 | Dashboard 第 2 行中卡 | 已部分实现（无头 Linux 环境代理模式） | 写入 `/etc/profile.d/cordtui-proxy.sh`、`/etc/apt/apt.conf.d/99cordtui-proxy`、`/etc/cordtui/proxy.env`（用户级 `$XDG_CONFIG_HOME/cordtui/proxy.env`）+ 可选 `~/.bashrc` `PROMPT_COMMAND` 钩子 + GNOME `gsettings` 尽力同步；运行中非 Shell 进程仍须开 TUN | 纯宿主机环境控制（独立 `SystemProxyController` 端口） | 已通过 `cordtui sysproxy` / `proxy-env` 实现 |
 | 6 | 流量统计 24h 持久化与进程级/分应用白名单 | Traffic 流量统计页（日/周/月与三榜） / 规则分应用 | 采样周期与场景受限 | `TrafficLedger` 在客户端附着期间采样聚合日/周/月与应用/域名/节点三榜（显式标注“附着采样”）；不做桌面分应用白名单 | `supports_incremental_streams`（配合 `cordd` 24h 持久化聚合） | `T13`、`T14` |
 | 7 | 增量连接流与高并发低开销推送 | Requests 实时连接页 | 受限（每帧全量推送） | 仅在请求/统计页激活时按需订阅 WS `/connections`，切离立即取消 | `supports_incremental_streams` | `T12`、`T13`、`T14` |
 | 8 | MITM 抓包控制与详情审查 | Tools → MITM 二级子页 / Requests 抓包概览 | 协议未开放（保留 1:1 入口） | 保留「工具 → MITM」1:1 菜单与子页入口，按 `supports_mitm = false` 展示能力提示与路线 2 解锁说明 | `supports_mitm` | `T12`、`T13`、`T14` |
@@ -108,15 +108,18 @@ Phase 2.6 按 FlClash 真实信息架构 1:1 复刻全部 6 大主页面。下�
 ### 5. 系统代理（System Proxy）全局桌面开关
 
 - **① 对应界面位置与表现**
-  - FlClash 桌面端 Dashboard 第 2 行包含「系统代理（System Proxy）」一键切换卡，用于修改操作系统桌面环境（macOS System Preferences / Windows Internet Settings / Linux GNOME·KDE 桌面代理设置）的 HTTP/SOCKS 系统代理配置。
-- **② 路线 1 受限原因**
-  - `cordtui` 的核心定位是**无头 Linux Server 终端客户端**（见 [docs/roadmap.md](roadmap.md) 第 1、2 节），目标主机通常没有 GNOME/KDE 桌面环境、D-Bus 桌面会话或图形化系统代理注册表；Concord REST 接口（[docs/concord-protocol.md](concord-protocol.md) 第一节）本身也不负责修改宿主机桌面系统代理。
-- **③ 当前路线 1 的合理降级/替代方案**
-  - 将 Dashboard 第 2 行中卡替换为 Linux Server 场景下更实用的**「局域网代理（Allow LAN）+ 混合端口（Mixed Port）」**快捷状态与开关卡：直接通过 `PATCH /configs` 热切换 `allow-lan`（独立模式明确支持，见 [docs/concord-protocol.md](concord-protocol.md) 第一节），并清晰展示本机内网 IP 与 `mixed-port`，方便局域网其他设备或本机终端配置代理。
-  - 服务器全局透明流量接管继续由一旁的 **TUN 开关**（`PATCH /configs` 修改 `tun.enable`）承担。
-- **④ 路线 2 对应的补齐接口与任务编号**
-  - **补齐定位**：无头 Linux 服务器仍不引入桌面系统代理依赖；路线 2 可按需在 `cordd` / CLI 侧提供轻量化的 **Shell 环境变量导出助手**（例如输出 `export http_proxy=... https_proxy=... all_proxy=...` 片段），与本机 `mixed-port` 及配置状态保持一致。
-  - **对应任务**：`T13` / `T14`（可选运维增强项，非阻塞核心协议）。
+  - FlClash 桌面端 Dashboard 第 2 行包含「系统代理（System Proxy）」一键切换卡，并在「工具 → 网络」提供独立开关与命令行快捷控制，将 Allow LAN 开关收纳在 Row 3 左一「内网 IP」卡底部，1:1 复刻桌面版布局。
+- **② 路线 1 边界与内核限制**
+  - `cordtui` 主要面向**无头 Linux Server**，操作系统没有统一的全局代理注册表可热推给已启动的任意进程；Concord REST 接口本身也不修改宿主机代理环境变量。
+  - 因此，即使开启了环境级系统代理，**已经启动且非 Bash 交互式的后台守护进程（Daemon）仍不会自动读取新环境变量**，需要透明接管全部流量时仍须开启 **TUN**（`PATCH /configs` 修改 `tun.enable`）。
+- **③ 当前已落地的无头 Linux 系统代理方案**
+  - **系统级**（`root` 运行）：原子写入/移除 `/etc/profile.d/cordtui-proxy.sh`、`/etc/apt/apt.conf.d/99cordtui-proxy`（目录存在时）与 `/etc/cordtui/proxy.env`（目录存在时），权限 `0644`（不含任何 secret），默认 `no_proxy` 排除回环与 RFC1918 私网。
+  - **用户级**：原子写入/移除 `$XDG_CONFIG_HOME/cordtui/proxy.env`。
+  - **空闲 Bash 会话热同步**：提供 `cordtui sysproxy install-hook` / `uninstall-hook`，向 `~/.bashrc` 幂等安装带标记的轻量 `PROMPT_COMMAND` 钩子，已开着的 Bash 窗口回车一次即自动 `source` / `unset` 同步。
+  - **桌面环境可选联动**：若检测到 `DISPLAY`/`WAYLAND_DISPLAY` 且存在 `gsettings`，尽力同步 `org.gnome.system.proxy`（失败静默降级不阻塞无头服务器）。
+  - **CLI 与 TUI 入口**：`cordtui sysproxy <on|off|status|install-hook|uninstall-hook>`、`cordtui proxy-env [--port N] [--unset]`、Dashboard Row 2 中卡、「工具 → 网络」以及命令面板 `sysproxy on/off/toggle`。
+- **④ 路线 2 演进方向**
+  - 若未来引入 `cordd` 常驻守护进程，可将系统级代理文件写入权限收敛到守护进程侧，避免非 root TUI 需要额外提权。
 
 ---
 
