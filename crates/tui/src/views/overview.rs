@@ -1402,13 +1402,15 @@ fn render_groups_shortcut_card(
         let card_rect = Rect::new(x, y, col_w, card_h.min(grid_area.y + grid_area.height - y));
         frame.render_widget(Block::default().style(theme::inner_card_style()), card_rect);
 
+        // 徽章优先取首个字母/数字/汉字作为单字首标，避免 Emoji 开头分组出现重复图标与宽字符错位。
         let initial = group
             .name
             .chars()
-            .next()
+            .find(|c| c.is_alphanumeric())
             .unwrap_or('G')
             .to_uppercase()
             .to_string();
+        let badge = format!(" {initial} ");
         let now_name = group.now.as_deref().unwrap_or("-");
         let delay_opt = state
             .proxies
@@ -1416,9 +1418,9 @@ fn render_groups_shortcut_card(
             .node(now_name)
             .and_then(|n| n.delay_ms);
 
-        let name_budget = usize::from(col_w.saturating_sub(4));
+        let name_budget = usize::from(col_w).saturating_sub(theme::display_width(&badge) + 1);
         let line1 = Line::from(vec![
-            Span::styled(format!(" {initial} "), theme::pill_soft_accent_style()),
+            Span::styled(badge, theme::pill_soft_accent_style()),
             Span::styled(" ", theme::inner_card_style()),
             Span::styled(
                 theme::truncate_display(&group.name, name_budget),

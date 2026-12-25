@@ -2,7 +2,7 @@
 
 面向无头 Linux Server 的高性能终端代理客户端，基于 Rust (`ratatui`) 构建，用于驱动与控制 [Concord](https://github.com/concord-net/concord) 内核。
 
-> **当前状态（路线 1 全面完成：T1~T11 + Phase 2.5 FlClash 风格 UI 重构全部真机验收通过）**：已交付 FlClash 暖碳黑 + 琥珀橙分层卡片界面、中英双语热切换、出口 IP/国旗与 2×2 服务探针、多订阅管理、非交互 CLI、一键安装脚本以及内置 `upgrade` / `uninstall` 自管理子命令；路线 1 协议受限项见 [docs/route1-gaps.md](docs/route1-gaps.md)，后续按 [docs/roadmap.md](docs/roadmap.md) 推进 Phase 3（路线 2 `cordd` 与原生 JSON-RPC 2.0）。
+> **当前状态（路线 1 全面完成：T1~T11 + Phase 2.5/2.6 FlClash 六大页面 1:1 对齐与零错位图标重塑全部真机验收通过）**：已交付无硬边框暖碳黑 + 琥珀橙 FlClash 六大主页面（仪表盘 / 代理 / 配置 / 请求 / 流量统计 / 工具）、纯单宽零错位图标体系、中英双语热切换、出口 IP/国旗与 2×2 服务探针、真实 DNS 查询与热点主机、日/周/月流量统计、多订阅管理、非交互 CLI、一键安装脚本以及内置 `upgrade` / `uninstall` 自管理子命令；路线 1 协议受限项见 [docs/route1-gaps.md](docs/route1-gaps.md)，后续按 [docs/roadmap.md](docs/roadmap.md) 推进 Phase 3（路线 2 `cordd` 与原生 JSON-RPC 2.0）。
 >
 > 本项目为独立开源项目，采用 **GPL-3.0-or-later** 协议发布，与 Concord 及 FlClash 官方无隶属关系。
 

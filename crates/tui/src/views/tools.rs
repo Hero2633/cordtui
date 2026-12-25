@@ -264,7 +264,8 @@ fn render_menu_item_row(
     } else {
         left_spans.push(Span::styled("   ", row_style));
     }
-    let title_w = 14usize;
+    // 留足英文菜单标题宽度（如 "Backup & Restore" / "HTTPS Decryption" 均为 16 列），避免截断。
+    let title_w = 18usize;
     let short_title = theme::truncate_display(title, title_w);
     let pad_t = title_w.saturating_sub(theme::display_width(&short_title));
     left_spans.push(Span::styled(
@@ -280,7 +281,7 @@ fn render_menu_item_row(
     ));
     left_spans.push(Span::styled(" ".repeat(pad_t + 1), row_style));
 
-    let desc_budget = usize::from(row_rect.width).saturating_sub(title_w + 30);
+    let desc_budget = usize::from(row_rect.width).saturating_sub(title_w + 28);
     if desc_budget >= 6 {
         left_spans.push(Span::styled(
             theme::truncate_display(subtitle, desc_budget),
