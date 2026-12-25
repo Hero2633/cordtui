@@ -830,13 +830,7 @@ fn install_concord_variant(
 
     if use_alpine_wrapper {
         let loader = lib_dir.join(format!("ld-musl-{arch}.so.1"));
-        let wrapper = format!(
-            "#!/usr/bin/env bash\nexec \"{}\" --library-path \"{}:{}\" \"{}\" \"$@\"\n",
-            loader.display(),
-            lib_dir.display(),
-            bin_dir.display(),
-            bin_dir.join("concord").display()
-        );
+        let wrapper = render_alpine_wrapper(&loader, &lib_dir, &bin_dir);
         atomic_write_executable(concord_entry, wrapper.as_bytes())?;
     } else {
         atomic_symlink(&bin_dir.join("concord"), concord_entry)?;
@@ -1503,6 +1497,21 @@ fn resolve_release(
     })
 }
 
+fn render_alpine_wrapper(loader: &Path, lib_dir: &Path, bin_dir: &Path) -> String {
+    let lib_path = format!("{}:{}", lib_dir.display(), bin_dir.display());
+    let concord_bin = bin_dir.join("concord");
+    format!(
+        "#!/usr/bin/env bash\nexec {} --library-path {} {} \"$@\"\n",
+        shell_single_quote(&loader.to_string_lossy()),
+        shell_single_quote(&lib_path),
+        shell_single_quote(&concord_bin.to_string_lossy()),
+    )
+}
+
+fn shell_single_quote(raw: &str) -> String {
+    format!("'{}'", raw.replace('\'', "'\\''"))
+}
+
 fn curl_api_json(url: &str, dest: &Path, github_token: Option<&str>) -> Result<()> {
     let mut cmd = Command::new("curl");
     cmd.args([
@@ -1518,11 +1527,8 @@ fn curl_api_json(url: &str, dest: &Path, github_token: Option<&str>) -> Result<(
         "-A",
         "cordtui-cli",
     ]);
-    if let Some(token) = github_token.filter(|t| !t.is_empty()) {
-        cmd.arg("-H").arg(format!("Authorization: Bearer {token}"));
-    }
     cmd.arg(url).arg("-o").arg(dest);
-    let output = cmd.output().context("failed to execute curl")?;
+    let output = run_curl_with_optional_token(cmd, github_token)?;
     if !output.status.success() {
         bail!(
             "release metadata request failed for {url} (exit {})",
@@ -1545,16 +1551,33 @@ fn curl_download(url: &str, dest: &Path, github_token: Option<&str>) -> Result<(
         "-A",
         "cordtui-cli",
     ]);
-    if let Some(token) = github_token.filter(|t| !t.is_empty()) {
-        cmd.arg("-H").arg(format!("Authorization: Bearer {token}"));
-    }
     cmd.arg(url).arg("-o").arg(dest);
-    let output = cmd.output().context("failed to execute curl")?;
+    let output = run_curl_with_optional_token(cmd, github_token)?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         bail!("download failed for {url}: {}", stderr.trim());
     }
     Ok(())
+}
+
+/// 通过标准输入 `-H @-` 传递 `Authorization` 头，避免 `GITHUB_TOKEN` 短时暴露在进程 argv 中。
+fn run_curl_with_optional_token(mut cmd: Command, github_token: Option<&str>) -> Result<Output> {
+    let Some(token) = github_token.filter(|t| !t.is_empty()) else {
+        return cmd.output().context("failed to execute curl");
+    };
+    if token.contains('\r') || token.contains('\n') {
+        bail!("GITHUB_TOKEN must not contain newline characters");
+    }
+    cmd.args(["-H", "@-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().context("failed to spawn curl")?;
+    if let Some(mut stdin) = child.stdin.take() {
+        writeln!(stdin, "Authorization: Bearer {token}")
+            .context("failed to write authorization header to curl stdin")?;
+    }
+    child.wait_with_output().context("failed to wait for curl")
 }
 
 fn resolve_redirect_tag(latest_url: &str) -> Result<String> {
@@ -2342,5 +2365,23 @@ mod tests {
             extract_version_token("cordtui 0.1.0"),
             Some("0.1.0".to_owned())
         );
+    }
+
+    #[test]
+    fn alpine_wrapper_uses_single_quote_escaping_and_token_rejects_newlines() {
+        let wrapper = render_alpine_wrapper(
+            Path::new("/opt/concord's/lib/ld-musl-x86_64.so.1"),
+            Path::new("/opt/concord's/lib"),
+            Path::new("/opt/concord's/bin"),
+        );
+        assert_eq!(
+            wrapper,
+            "#!/usr/bin/env bash\nexec '/opt/concord'\\''s/lib/ld-musl-x86_64.so.1' --library-path '/opt/concord'\\''s/lib:/opt/concord'\\''s/bin' '/opt/concord'\\''s/bin/concord' \"$@\"\n"
+        );
+
+        let err = run_curl_with_optional_token(Command::new("curl"), Some("bad\ntoken"))
+            .expect_err("newline token must be rejected");
+        assert!(!err.to_string().contains("bad"));
+        assert!(err.to_string().contains("newline"));
     }
 }
