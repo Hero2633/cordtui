@@ -9,7 +9,7 @@
 - **双路线演进策略**：
   - **路线 1（当前主线）**：`systemd` 托管 `concord run` + `cordtui` 直连本机 REST/WebSocket（无需中间层，快速交付 90% 高频能力）。
   - **路线 2（平滑演进）**：`systemd` 托管 `cordd` + Concord 原生 IPC / JSON-RPC 2.0（解锁 DNS 流、MITM、Tailnet、增量连接流、纯 Unix Socket 隔离）。
-- **当前阶段**：**Phase 1 进行中（T1 已完成 → 下一步推进 T2）**，任务队列见 [docs/roadmap.md](docs/roadmap.md)。
+- **当前阶段**：**路线 1（Phase 1 T1~T7 + Phase 2 T8~T11）已全部完成并通过实机验收 → 下一步规划 Phase 3（路线 2 `cordd` / 原生 JSON-RPC 2.0，T12 起步）**，任务队列见 [docs/roadmap.md](docs/roadmap.md)。
 
 ## 2. 新 Agent 按需阅读路径
 
