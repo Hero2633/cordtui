@@ -13,8 +13,36 @@
 - **低资源占用**：事件驱动差异渲染、按需流式订阅、异步并发测速。
 - **平滑演进架构**：当前路线 1 直连本机 REST/WebSocket，通过 `CoreBackend` 抽象层隔离底层协议，后续可无痛演进至路线 2（常驻守护进程 `cordd` + Concord 原生 JSON-RPC 2.0），且对上游内核零侵入。
 
+## 快速安装与上手
+
+`cordtui` 负责控制面交互与多订阅配置管理，数据面由上游 [Concord](https://github.com/concord-net/concord/releases) 内核在后台独立运行（退出 TUI 或断开 SSH 不中断代理）。
+
+```bash
+# 1. 安装上游 concord 内核至 /usr/local/bin/concord 并验证
+concord --version
+
+# 2. 从源码构建并安装 cordtui（需 Rust >= 1.85；旧 glibc 服务器可使用 musl 静态构建）
+cargo build --release -p cordtui-app
+sudo install -m 0755 target/release/cordtui /usr/local/bin/cordtui
+
+# 3. 准备 app.toml 后导入订阅、预校验并激活，随后启动后台 concord 与交互式 TUI
+cordtui profile import-url my-sub "https://example.com/subscribe?token=<your-token>"
+cordtui profile list
+cordtui profile validate <profile-id>
+cordtui profile activate <profile-id>
+cordtui status
+cordtui
+```
+
+完整的安装方式（含 `x86_64-unknown-linux-musl` 静态编译）、单用户与生产级 `systemd` 常驻部署、`app.toml` 全字段说明、TUI 交互与 CLI 子命令参考，请直接阅读 [**用户使用手册（docs/user-guide.md）**](docs/user-guide.md)。
+
+## 卸载
+
+如需彻底移除 `cordtui`、`systemd` 服务、配置及状态数据（区分系统级与单用户两种部署模式），请参阅 [用户使用手册 · 完整卸载指南](docs/user-guide.md#8-完整卸载指南)。
+
 ## 文档索引
 
+- [用户使用手册（安装 / 使用 / 卸载）](docs/user-guide.md)
 - [项目规划（Roadmap）](docs/roadmap.md)
 - [架构设计（Architecture）](docs/architecture.md)
 - [实现方案（Implementation）](docs/implementation.md)
