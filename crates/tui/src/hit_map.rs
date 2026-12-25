@@ -140,14 +140,18 @@ pub enum MouseTarget {
     LogsSearchButton,
     LogsClearButton,
 
-    /// Tools -> Core -> Tailscale（路线 2）交互目标。
+    /// Tools -> Core -> Tailscale 交互目标。
     ToolsTailnetPeerRow(usize),
     ToolsTailnetClearExitButton,
 
-    /// Tools -> MITM（路线 2）交互目标。
+    /// Tools -> MITM 交互目标。
     ToolsMitmToggleCaptureButton,
     ToolsMitmGenerateCaButton,
     ToolsMitmExchangeRow(usize),
+
+    /// Tools -> 设置 -> 订阅自动更新间隔（秒数预设与自定义弹窗按钮）。
+    ToolsUpdateIntervalPreset(u64),
+    ToolsUpdateIntervalCustom,
 }
 
 impl From<ImportField> for MouseTarget {

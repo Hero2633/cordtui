@@ -2,34 +2,15 @@ use serde_yaml_ng::Value;
 
 use crate::error::ProfileStoreError;
 
-/// 控制面地址与密钥的覆写锁定策略：
-/// - `Enforce`：路线 1 独立模式，强制锁定本地 `external-controller` 与 `secret`；
-/// - `StripExternalController`：路线 2 宿主托管模式（走私有 Unix Socket IPC），
-///   剥离远端订阅或覆写文件中可能残留的外部 HTTP/TLS 控制器键，避免意外暴露未鉴权监听端口。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ControllerLockMode {
-    Enforce {
-        controller_addr: String,
-        secret: String,
-    },
-    StripExternalController,
-}
-
-/// 规范化 `external-controller` 地址：去除可选 `http://`/`https://` 前缀与末尾斜杠。
-pub(crate) fn normalize_controller_addr(addr: &str) -> Result<String, ProfileStoreError> {
-    let trimmed = addr.trim();
-    let without_scheme = trimmed
-        .strip_prefix("http://")
-        .or_else(|| trimmed.strip_prefix("https://"))
-        .unwrap_or(trimmed);
-    let normalized = without_scheme.trim_end_matches('/');
-    if normalized.is_empty() {
-        return Err(ProfileStoreError::InvalidInput {
-            message: "controller_addr must not be empty".into(),
-        });
-    }
-    Ok(normalized.to_owned())
-}
+/// 宿主机守护进程托管模式下始终剥离的外部 HTTP/TLS/IPC 控制器配置键，
+/// 避免远端订阅或覆写文件意外暴露未鉴权监听端口。
+const STRIPPED_CONTROLLER_KEYS: &[&str] = &[
+    "external-controller",
+    "external-controller-tls",
+    "external-controller-unix",
+    "external-controller-pipe",
+    "secret",
+];
 
 /// 识别并拒绝 HTML 错误页等非 YAML 响应体，并校验顶层必须为非空 YAML Mapping。
 ///
@@ -135,11 +116,10 @@ pub(crate) fn deep_merge_yaml(base: &mut Value, override_val: Value) {
     }
 }
 
-/// 合并原始订阅 YAML、可选 `overrides.yaml`，并按 `ControllerLockMode` 强制锁定或剥离外部控制器配置。
-pub(crate) fn merge_and_apply_controller_lock(
+/// 合并原始订阅 YAML 与可选 `overrides.yaml`，并始终剥离所有外部控制器配置键。
+pub(crate) fn merge_and_strip_external_controllers(
     source_yaml: &str,
     overrides_yaml: Option<&str>,
-    lock_mode: &ControllerLockMode,
 ) -> Result<String, ProfileStoreError> {
     let mut base = validate_profile_yaml(source_yaml, None)?;
 
@@ -170,54 +150,14 @@ pub(crate) fn merge_and_apply_controller_lock(
         });
     };
 
-    match lock_mode {
-        ControllerLockMode::Enforce {
-            controller_addr,
-            secret,
-        } => {
-            let normalized_addr = normalize_controller_addr(controller_addr)?;
-            // 无论远端订阅或 overrides.yaml 如何编写，强制锁定本地控制面地址与密钥，避免激活后 TUI 失联或暴露控制面。
-            root_map.insert(
-                Value::String("external-controller".into()),
-                Value::String(normalized_addr),
-            );
-            root_map.insert(
-                Value::String("secret".into()),
-                Value::String(secret.to_owned()),
-            );
-        }
-        ControllerLockMode::StripExternalController => {
-            // 宿主托管模式下仅通过受控 Unix Socket 通信，剥离外部控制器相关键防止订阅注入暴露端口。
-            for key in [
-                "external-controller",
-                "external-controller-tls",
-                "external-controller-unix",
-                "external-controller-pipe",
-                "secret",
-            ] {
-                root_map.remove(Value::String(key.into()));
-            }
-        }
+    // 仅通过受控 Unix Socket IPC 与 Concord 通信，始终剥离外部控制器相关键防止订阅注入暴露端口。
+    for key in STRIPPED_CONTROLLER_KEYS {
+        root_map.remove(Value::String((*key).into()));
     }
 
     serde_yaml_ng::to_string(&base).map_err(|err| ProfileStoreError::InvalidYaml {
         message: format!("failed to serialize merged configuration: {err}"),
     })
-}
-
-/// 合并原始订阅 YAML、可选 `overrides.yaml`，并强制锁定本地 `external-controller` 与 `secret`。
-#[allow(dead_code)]
-pub(crate) fn merge_and_protect_config(
-    source_yaml: &str,
-    overrides_yaml: Option<&str>,
-    controller_addr: &str,
-    controller_secret: &str,
-) -> Result<String, ProfileStoreError> {
-    let mode = ControllerLockMode::Enforce {
-        controller_addr: controller_addr.to_owned(),
-        secret: controller_secret.to_owned(),
-    };
-    merge_and_apply_controller_lock(source_yaml, overrides_yaml, &mode)
 }
 
 #[cfg(test)]

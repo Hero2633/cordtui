@@ -172,12 +172,7 @@ fn sample_yaml() -> &'static str {
 }
 
 fn make_store(dir: &TestDir, concord_bin: PathBuf) -> FileProfileStore {
-    FileProfileStore::new(ProfileStoreConfig {
-        paths: dir.store_paths(),
-        concord_bin,
-        controller_addr: "http://127.0.0.1:9090/".into(),
-        controller_secret: "local-test-secret".into(),
-    })
+    FileProfileStore::new(ProfileStoreConfig::new(dir.store_paths(), concord_bin))
 }
 
 fn has_tmp_files(dir: &Path) -> bool {
@@ -668,18 +663,12 @@ dns:
             .expect("active parent")
     ));
 
-    // 验证深度合并与控制器保护结果。
+    // 验证深度合并与外部控制器键剥离结果。
     let rendered =
         fs::read_to_string(&dir.store_paths().active_config_path).expect("read active.yaml");
     let doc: Value = serde_yaml_ng::from_str(&rendered).expect("parse rendered active.yaml");
-    assert_eq!(
-        doc.get("external-controller").and_then(Value::as_str),
-        Some("127.0.0.1:9090")
-    );
-    assert_eq!(
-        doc.get("secret").and_then(Value::as_str),
-        Some("local-test-secret")
-    );
+    assert!(doc.get("external-controller").is_none());
+    assert!(doc.get("secret").is_none());
     assert_eq!(doc.get("log-level").and_then(Value::as_str), Some("debug"));
     let dns = doc.get("dns").expect("dns section");
     assert_eq!(dns.get("enable").and_then(Value::as_bool), Some(true));
@@ -994,11 +983,7 @@ async fn strip_external_controller_removes_remote_and_override_controller_keys()
     let fake_concord =
         dir.write_fake_concord("bin/fake-concord", "echo '{\"warnings\":[]}'\nexit 0\n");
 
-    let store = FileProfileStore::new_daemon_hosted(dir.store_paths(), fake_concord);
-    assert_eq!(
-        store.controller_lock(),
-        &cordtui_profile_store::ControllerLockMode::StripExternalController
-    );
+    let store = FileProfileStore::new(ProfileStoreConfig::new(dir.store_paths(), fake_concord));
 
     // 原始订阅与 overrides.yaml 均含 external-controller / secret，宿主模式下应全部剥离。
     let src_yaml = concat!(

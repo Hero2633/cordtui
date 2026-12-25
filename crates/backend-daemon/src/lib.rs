@@ -1,4 +1,4 @@
-//! 路线 2 守护进程客户端适配器（`cordtui-backend-daemon`）。
+//! 守护进程客户端适配器（`cordtui-backend-daemon`）。
 //!
 //! 仅依赖 `cordtui-domain`，通过 Unix Domain Socket（默认 `/run/cordtui/ctl.sock`）
 //! 交换 4 字节小端长度前缀 + JSON 编码的 `CtlEnvelope`，实现 `CoreBackend` 与 `ProfileStore`。
@@ -16,10 +16,10 @@ use async_trait::async_trait;
 use cordtui_domain::{
     BackendCapabilities, BackendError, CaptureOverview, ConfigReloadSource, ConnectionSnapshot,
     CoreBackend, CoreRuntimeInfo, CoreVersion, CtlRequest, CtlResponse, CtlStreamFrame,
-    CtlStreamKind, DnsQueryRecord, DnsQueryResult, ExitIpInfo, GeneralConfig, GeneralPatch,
-    LogEntry, LogLevel, MemorySample, MitmCaInfo, MitmStatus, ProviderCatalog, ProxyCatalog,
-    RuleItem, ServiceProbeResult, ServiceProbeTarget, StreamSubscription, TailnetStatus,
-    TrafficRange, TrafficSample, TrafficStatsReport,
+    CtlStreamKind, DaemonSettings, DnsQueryRecord, DnsQueryResult, ExitIpInfo, GeneralConfig,
+    GeneralPatch, LogEntry, LogLevel, MemorySample, MitmCaInfo, MitmStatus, ProviderCatalog,
+    ProxyCatalog, RuleItem, ServiceProbeResult, ServiceProbeTarget, StreamSubscription,
+    TailnetStatus, TrafficRange, TrafficSample, TrafficStatsReport,
 };
 use tracing::warn;
 
@@ -50,7 +50,7 @@ impl Default for DaemonBackendConfig {
     }
 }
 
-/// 路线 2 `CoreBackend` 实现：对接本机 `cordd` Unix Domain Socket 控制面。
+/// `CoreBackend` 实现：对接本机 `cordd` Unix Domain Socket 控制面。
 #[derive(Clone)]
 pub struct DaemonBackend {
     socket_path: PathBuf,
@@ -515,5 +515,17 @@ impl CoreBackend for DaemonBackend {
 
     async fn stop_engine(&self) -> Result<(), BackendError> {
         self.call_ack(CtlRequest::StopEngine).await
+    }
+
+    async fn daemon_settings(&self) -> Result<DaemonSettings, BackendError> {
+        match self.call(CtlRequest::GetDaemonSettings).await? {
+            CtlResponse::DaemonSettings(settings) => Ok(settings),
+            other => Err(frame::unexpected_response("DaemonSettings", &other)),
+        }
+    }
+
+    async fn set_daemon_settings(&self, settings: DaemonSettings) -> Result<(), BackendError> {
+        self.call_ack(CtlRequest::SetDaemonSettings { settings })
+            .await
     }
 }

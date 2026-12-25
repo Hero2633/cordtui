@@ -11,30 +11,18 @@ use cordtui_domain::TunnelMode;
 #[command(
     name = "cordtui",
     version,
-    about = "Modern Linux TUI client for Concord"
+    about = "Modern Linux TUI client for Concord (powered by cordd)"
 )]
 pub struct Cli {
-    /// Path to app.toml configuration file [env: CORDTUI_CONFIG]
+    /// Path to optional app.toml UI preference file [env: CORDTUI_CONFIG]
     #[arg(short, long, global = true, value_name = "PATH")]
     pub config: Option<PathBuf>,
 
-    /// Backend transport mode: rest | daemon [env: CORDTUI_BACKEND_MODE]
-    #[arg(long = "backend-mode", global = true, value_enum, ignore_case = true)]
-    pub backend_mode: Option<BackendModeArg>,
-
-    /// Path to cordd Unix Domain Socket (daemon mode) [env: CORDTUI_SOCKET]
+    /// Path to cordd Unix Domain Socket [env: CORDTUI_SOCKET]
     #[arg(long, global = true, value_name = "PATH")]
     pub socket: Option<PathBuf>,
 
-    /// Controller base URL (e.g. http://127.0.0.1:9090) [env: CORDTUI_CONTROLLER]
-    #[arg(long, global = true, value_name = "URL")]
-    pub controller: Option<String>,
-
-    /// Controller bearer secret [env: CORDTUI_SECRET]
-    #[arg(long, global = true, value_name = "SECRET")]
-    pub secret: Option<String>,
-
-    /// Path to concord executable for config validation [env: CORDTUI_CONCORD_BIN]
+    /// Path to concord executable for `upgrade` [env: CORDTUI_CONCORD_BIN]
     #[arg(long, global = true, value_name = "PATH")]
     pub concord_bin: Option<PathBuf>,
 
@@ -88,14 +76,14 @@ pub enum Command {
         #[arg(long)]
         unset: bool,
     },
-    /// Manage profiles and subscriptions
+    /// Manage profiles and subscriptions via cordd
     Profile {
         #[command(subcommand)]
         action: ProfileAction,
     },
-    /// Upgrade cordtui and/or upstream concord kernel in place
+    /// Upgrade cordtui, cordd, and/or upstream concord kernel in place
     Upgrade(UpgradeArgs),
-    /// Uninstall cordtui, concord kernel, and systemd services
+    /// Uninstall system cordtui, cordd, concord kernel, and cordd.service
     Uninstall(UninstallArgs),
 }
 
@@ -109,15 +97,15 @@ pub struct UpgradeArgs {
     #[arg(long, value_name = "TAG")]
     pub concord_version: Option<String>,
 
-    /// Upgrade cordtui only (skip concord)
+    /// Upgrade cordtui/cordd only (skip concord)
     #[arg(long, conflicts_with = "concord_only")]
     pub cordtui_only: bool,
 
-    /// Upgrade upstream concord kernel only (skip cordtui)
+    /// Upgrade upstream concord kernel only (skip cordtui/cordd)
     #[arg(long, conflicts_with = "cordtui_only")]
     pub concord_only: bool,
 
-    /// Override path to concord executable (default: from app.toml [backend].concord_bin)
+    /// Override path to concord executable
     #[arg(long = "concord-bin", value_name = "PATH")]
     pub concord_bin: Option<PathBuf>,
 
@@ -129,7 +117,7 @@ pub struct UpgradeArgs {
     #[arg(long, value_name = "OWNER/NAME")]
     pub concord_repo: Option<String>,
 
-    /// Do not restart concord.service automatically after upgrading concord
+    /// Do not restart cordd.service automatically after upgrading
     #[arg(long)]
     pub skip_restart: bool,
 
@@ -138,20 +126,8 @@ pub struct UpgradeArgs {
     pub dry_run: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
-pub enum UninstallModeArg {
-    #[default]
-    Auto,
-    System,
-    User,
-}
-
 #[derive(Debug, Clone, Args, Default)]
 pub struct UninstallArgs {
-    /// Uninstall target mode: auto | system | user
-    #[arg(long, value_enum, default_value_t = UninstallModeArg::Auto)]
-    pub mode: UninstallModeArg,
-
     /// Permanently remove configuration, subscription data, logs, and cordtui system user/group
     #[arg(long)]
     pub purge: bool,
@@ -167,21 +143,6 @@ pub struct UninstallArgs {
     /// Print planned removal actions without deleting any files
     #[arg(long)]
     pub dry_run: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub enum BackendModeArg {
-    Rest,
-    Daemon,
-}
-
-impl BackendModeArg {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Rest => "rest",
-            Self::Daemon => "daemon",
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]

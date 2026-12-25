@@ -125,7 +125,7 @@ fn map_modal_key(modal: &ModalState, key: KeyEvent) -> Action {
                 _ => Action::Noop,
             }
         }
-        ModalState::EditPort { .. } => {
+        ModalState::EditPort { .. } | ModalState::EditUpdateInterval { .. } => {
             if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('u') {
                 return Action::InputClear;
             }
@@ -438,7 +438,7 @@ pub fn map_mouse_event(
                 MouseTarget::LogsSearchButton => Action::EnterSearch,
                 MouseTarget::LogsClearButton => Action::ClearLogs,
 
-                // Tools -> Tailscale & MITM（路线 2）
+                // Tools -> Tailscale & MITM
                 MouseTarget::ToolsTailnetPeerRow(index) => Action::SelectTailnetPeer {
                     index: *index,
                     toggle_exit_node: true,
@@ -447,6 +447,10 @@ pub fn map_mouse_event(
                 MouseTarget::ToolsMitmToggleCaptureButton => Action::ToggleMitmCapture,
                 MouseTarget::ToolsMitmGenerateCaButton => Action::GenerateMitmCa,
                 MouseTarget::ToolsMitmExchangeRow(index) => Action::SelectMitmExchange(*index),
+                MouseTarget::ToolsUpdateIntervalPreset(secs) => {
+                    Action::SetSubscriptionUpdateInterval(*secs)
+                }
+                MouseTarget::ToolsUpdateIntervalCustom => Action::OpenUpdateIntervalModal,
                 MouseTarget::ScrollArea(_) => Action::Noop,
             }
         }

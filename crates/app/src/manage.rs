@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{Context, Result, bail};
 
-use crate::cli::{UninstallArgs, UninstallModeArg, UpgradeArgs};
+use crate::cli::{UninstallArgs, UpgradeArgs};
 use crate::sanitize::redact_text;
 
 pub const DEFAULT_CORDTUI_REPO: &str = "Hero2633/cordtui";
@@ -27,12 +27,7 @@ pub const DEFAULT_ALPINE_BRANCH: &str = "v3.21";
 pub const DEFAULT_ALPINE_MIRROR: &str = "https://dl-cdn.alpinelinux.org/alpine";
 const MIN_CONCORD_GNU_GLIBC: (u32, u32) = (2, 39);
 
-const SYSTEMD_UNITS: [&str; 4] = [
-    "cordtui-update.timer",
-    "cordtui-update.service",
-    "cordd.service",
-    "concord.service",
-];
+const SYSTEMD_UNITS: [&str; 1] = ["cordd.service"];
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -156,17 +151,6 @@ impl ManageContext {
         self.root.join(abs_without_leading_slash)
     }
 
-    fn user_cfg_dir(&self) -> Result<PathBuf> {
-        let base = match (&self.xdg_config_home, &self.home) {
-            (Some(xdg), _) => xdg.clone(),
-            (None, Some(home)) => home.join(".config"),
-            (None, None) => {
-                bail!("cannot resolve user config directory: HOME and XDG_CONFIG_HOME are unset")
-            }
-        };
-        Ok(base.join("cordtui"))
-    }
-
     fn user_state_dir(&self) -> Result<PathBuf> {
         let base = match (&self.xdg_state_home, &self.home) {
             (Some(xdg), _) => xdg.clone(),
@@ -178,42 +162,8 @@ impl ManageContext {
         Ok(base.join("cordtui"))
     }
 
-    fn user_data_dir(&self) -> Result<PathBuf> {
-        let base = match (&self.xdg_data_home, &self.home) {
-            (Some(xdg), _) => xdg.clone(),
-            (None, Some(home)) => home.join(".local").join("share"),
-            (None, None) => {
-                bail!("cannot resolve user data directory: HOME and XDG_DATA_HOME are unset")
-            }
-        };
-        Ok(base.join("cordtui"))
-    }
-
-    fn user_bin_dir(&self) -> Result<PathBuf> {
-        let Some(home) = &self.home else {
-            bail!("cannot resolve user bin directory: HOME is unset");
-        };
-        Ok(home.join(".local").join("bin"))
-    }
-
     fn is_system_root(&self) -> bool {
         self.root == Path::new("/")
-    }
-}
-
-/// 部署模式（内部使用）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TargetMode {
-    System,
-    User,
-}
-
-impl TargetMode {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::System => "system",
-            Self::User => "user",
-        }
     }
 }
 
@@ -285,30 +235,23 @@ fn run_upgrade(
         Some(path) => path.clone(),
         None => bail!("cannot determine current cordtui executable path"),
     };
-    let mode = infer_upgrade_mode(&current_exe, configured_concord_bin, ctx);
-
     writeln!(
         out,
-        "Upgrade target: arch={arch}, mode={}, dry_run={}",
-        mode.as_str(),
+        "Upgrade target: arch={arch}, mode=system, dry_run={}",
         args.dry_run
     )?;
 
     let mut summary: Vec<String> = Vec::new();
 
     if !args.concord_only {
-        let msg = upgrade_cordtui(args, ctx, arch, cordtui_repo, mode, &current_exe, out)?;
+        let msg = upgrade_cordtui(args, ctx, arch, cordtui_repo, &current_exe, out)?;
         summary.push(format!("cordtui: {msg}"));
     }
 
     if !args.cordtui_only {
-        let concord_entry = resolve_concord_bin(
-            args.concord_bin.as_deref(),
-            configured_concord_bin,
-            mode,
-            ctx,
-        );
-        let msg = upgrade_concord(args, ctx, arch, concord_repo, mode, &concord_entry, out)?;
+        let concord_entry =
+            resolve_concord_bin(args.concord_bin.as_deref(), configured_concord_bin, ctx);
+        let msg = upgrade_concord(args, ctx, arch, concord_repo, &concord_entry, out)?;
         summary.push(format!("concord: {msg}"));
     }
 
@@ -319,33 +262,9 @@ fn run_upgrade(
     Ok(())
 }
 
-fn infer_upgrade_mode(
-    current_exe: &Path,
-    configured_concord_bin: Option<&Path>,
-    ctx: &ManageContext,
-) -> TargetMode {
-    let sys_cordtui = ctx.root_join("usr/local/bin/cordtui");
-    let sys_concord = ctx.root_join("usr/local/bin/concord");
-    let sys_service = ctx.root_join("etc/systemd/system/concord.service");
-    let sys_cordd_service = ctx.root_join("etc/systemd/system/cordd.service");
-
-    if current_exe == sys_cordtui
-        || current_exe.starts_with(ctx.root_join("usr/local/bin"))
-        || current_exe.starts_with(ctx.root_join("usr/bin"))
-        || configured_concord_bin.is_some_and(|p| p == sys_concord)
-        || sys_service.exists()
-        || sys_cordd_service.exists()
-    {
-        TargetMode::System
-    } else {
-        TargetMode::User
-    }
-}
-
 fn resolve_concord_bin(
     cli_bin: Option<&Path>,
     cfg_bin: Option<&Path>,
-    mode: TargetMode,
     ctx: &ManageContext,
 ) -> PathBuf {
     if let Some(path) = cli_bin {
@@ -356,30 +275,10 @@ fn resolve_concord_bin(
             return path.to_path_buf();
         }
     }
-    match mode {
-        TargetMode::System => ctx.root_join("usr/local/bin/concord"),
-        TargetMode::User => {
-            if let Ok(bin_dir) = ctx.user_bin_dir() {
-                let candidate = bin_dir.join("concord");
-                if candidate.exists() {
-                    return candidate;
-                }
-            }
-            if let Some(found) = find_in_path("concord") {
-                return found;
-            }
-            ctx.user_bin_dir()
-                .map(|dir| dir.join("concord"))
-                .unwrap_or_else(|_| PathBuf::from("concord"))
-        }
-    }
+    ctx.root_join("usr/local/bin/concord")
 }
 
-fn infer_concord_root(
-    concord_entry: &Path,
-    mode: TargetMode,
-    ctx: &ManageContext,
-) -> Option<PathBuf> {
+fn infer_concord_root(concord_entry: &Path, ctx: &ManageContext) -> Option<PathBuf> {
     if let Ok(target) = fs::read_link(concord_entry) {
         let resolved = if target.is_absolute() {
             target
@@ -406,13 +305,6 @@ fn infer_concord_root(
     if concord_entry == ctx.root_join("usr/local/bin/concord") {
         return Some(ctx.root_join("opt/concord"));
     }
-    if mode == TargetMode::User {
-        if let (Ok(bin_dir), Ok(data_dir)) = (ctx.user_bin_dir(), ctx.user_data_dir()) {
-            if concord_entry == bin_dir.join("concord") {
-                return Some(data_dir.join("concord"));
-            }
-        }
-    }
     None
 }
 
@@ -429,7 +321,6 @@ fn upgrade_cordtui(
     ctx: &ManageContext,
     arch: &str,
     repo: &str,
-    mode: TargetMode,
     current_exe: &Path,
     out: &mut dyn Write,
 ) -> Result<String> {
@@ -526,11 +417,7 @@ fn upgrade_cordtui(
         if let Some(bin_dir) = current_exe.parent() {
             let cordd_dest = bin_dir.join("cordd");
             let cordd_ver = atomic_replace_binary(&extracted_cordd, &cordd_dest, &["--version"])?;
-            let restarted = if mode == TargetMode::System {
-                maybe_restart_unit("cordd.service", args.skip_restart, ctx, out)
-            } else {
-                false
-            };
+            let restarted = maybe_restart_unit("cordd.service", args.skip_restart, ctx, out);
             cordd_note = if restarted {
                 format!(", cordd updated ({cordd_ver}, service restarted)")
             } else {
@@ -553,7 +440,6 @@ fn upgrade_concord(
     ctx: &ManageContext,
     arch: &str,
     repo: &str,
-    mode: TargetMode,
     concord_entry: &Path,
     out: &mut dyn Write,
 ) -> Result<String> {
@@ -576,10 +462,10 @@ fn upgrade_concord(
             args.concord_version.as_deref().unwrap_or("latest"),
             concord_entry.display()
         )?;
-        if mode == TargetMode::System && !args.skip_restart {
+        if !args.skip_restart {
             writeln!(
                 out,
-                "[DRY-RUN] concord: would run `systemctl restart concord.service` / `cordd.service` if active"
+                "[DRY-RUN] concord: would run `systemctl restart cordd.service` if active"
             )?;
         }
         return Ok(format!(
@@ -622,7 +508,7 @@ fn upgrade_concord(
         )?;
     }
 
-    let concord_root = infer_concord_root(concord_entry, mode, ctx);
+    let concord_root = infer_concord_root(concord_entry, ctx);
     let mut verified_ver: Option<String> = None;
 
     // 新 glibc 环境优先尝试 gnu 包，失败或旧 glibc 自动切换 musl 兼容模式（与 install.sh 一致）。
@@ -692,7 +578,7 @@ fn upgrade_concord(
     }
 
     let final_ver = verified_ver.unwrap_or_else(|| display_tag(&release.tag));
-    let restarted = maybe_restart_concord_service(mode, args.skip_restart, ctx, out);
+    let restarted = maybe_restart_unit("cordd.service", args.skip_restart, ctx, out);
     let restart_note = if restarted {
         " (service restarted)"
     } else {
@@ -997,35 +883,15 @@ fn maybe_restart_unit(
     }
 }
 
-fn maybe_restart_concord_service(
-    mode: TargetMode,
-    skip_restart: bool,
-    ctx: &ManageContext,
-    out: &mut dyn Write,
-) -> bool {
-    if mode != TargetMode::System {
-        return false;
-    }
-    let restarted_cordd = maybe_restart_unit("cordd.service", skip_restart, ctx, out);
-    let restarted_concord = maybe_restart_unit("concord.service", skip_restart, ctx, out);
-    restarted_cordd || restarted_concord
-}
-
-// ---------------------------------------------------------------------------
-// uninstall 实现（完整等价原 scripts/uninstall.sh）
-// ---------------------------------------------------------------------------
-
 fn run_uninstall(
     args: &UninstallArgs,
     ctx: &ManageContext,
     out: &mut dyn Write,
     input: &mut dyn BufRead,
 ) -> Result<()> {
-    let mode = resolve_uninstall_mode(args.mode, ctx, out)?;
-
-    if mode == TargetMode::System && ctx.euid != 0 && !args.dry_run && ctx.is_system_root() {
+    if ctx.euid != 0 && !args.dry_run && ctx.is_system_root() {
         bail!(
-            "uninstalling system deployment requires root privileges; please re-run with `sudo cordtui uninstall` (or pass `--mode user`)"
+            "uninstalling system deployment requires root privileges; please re-run with `sudo cordtui uninstall`"
         );
     }
 
@@ -1034,20 +900,9 @@ fn run_uninstall(
             out,
             "\n[WARNING] --purge will permanently delete the following data:"
         )?;
-        match mode {
-            TargetMode::System => {
-                writeln!(out, "  - {}", ctx.root_join("etc/cordtui").display())?;
-                writeln!(out, "  - {}", ctx.root_join("var/lib/cordtui").display())?;
-                writeln!(out, "  - system user/group cordtui")?;
-            }
-            TargetMode::User => {
-                writeln!(out, "  - {}", ctx.user_cfg_dir()?.display())?;
-                writeln!(out, "  - {}", ctx.user_state_dir()?.display())?;
-                if !args.keep_concord {
-                    writeln!(out, "  - {}", ctx.user_data_dir()?.display())?;
-                }
-            }
-        }
+        writeln!(out, "  - {}", ctx.root_join("etc/cordtui").display())?;
+        writeln!(out, "  - {}", ctx.root_join("var/lib/cordtui").display())?;
+        writeln!(out, "  - system user/group cordtui")?;
 
         if !ctx.stdin_is_tty {
             bail!("--purge in non-interactive mode requires explicit `--yes` confirmation");
@@ -1068,16 +923,11 @@ fn run_uninstall(
 
     writeln!(
         out,
-        "[INFO] Starting uninstall (mode={}, purge={}, keep_concord={})",
-        mode.as_str(),
-        args.purge,
-        args.keep_concord
+        "[INFO] Starting uninstall (mode=system, purge={}, keep_concord={})",
+        args.purge, args.keep_concord
     )?;
 
-    match mode {
-        TargetMode::System => uninstall_system(args, ctx, out)?,
-        TargetMode::User => uninstall_user(args, ctx, out)?,
-    }
+    uninstall_system(args, ctx, out)?;
 
     if args.dry_run {
         writeln!(
@@ -1088,68 +938,6 @@ fn run_uninstall(
         writeln!(out, "[INFO] cordtui uninstall complete.")?;
     }
     Ok(())
-}
-
-fn resolve_uninstall_mode(
-    requested: UninstallModeArg,
-    ctx: &ManageContext,
-    out: &mut dyn Write,
-) -> Result<TargetMode> {
-    let mode = match requested {
-        UninstallModeArg::System => TargetMode::System,
-        UninstallModeArg::User => TargetMode::User,
-        UninstallModeArg::Auto => {
-            let sys_found = has_system_install(ctx);
-            let user_found = has_user_install(ctx);
-            let detected = if sys_found && !user_found {
-                TargetMode::System
-            } else if user_found && !sys_found {
-                TargetMode::User
-            } else if ctx.euid == 0 {
-                TargetMode::System
-            } else {
-                TargetMode::User
-            };
-            writeln!(
-                out,
-                "[INFO] Auto-detected uninstall mode: {}",
-                detected.as_str()
-            )?;
-            detected
-        }
-    };
-    Ok(mode)
-}
-
-fn has_system_install(ctx: &ManageContext) -> bool {
-    let checks = [
-        "usr/local/bin/cordtui",
-        "usr/local/bin/cordd",
-        "etc/systemd/system/cordd.service",
-        "etc/systemd/system/concord.service",
-        "etc/systemd/system/cordtui-update.service",
-        "etc/systemd/system/cordtui-update.timer",
-        "etc/cordtui",
-        "var/lib/cordtui",
-        "opt/concord",
-    ];
-    checks
-        .iter()
-        .any(|rel| path_exists_or_symlink(&ctx.root_join(rel)))
-}
-
-fn has_user_install(ctx: &ManageContext) -> bool {
-    let bin_exists = ctx
-        .user_bin_dir()
-        .is_ok_and(|d| path_exists_or_symlink(&d.join("cordtui")));
-    let cfg_exists = ctx.user_cfg_dir().is_ok_and(|d| path_exists_or_symlink(&d));
-    let state_exists = ctx
-        .user_state_dir()
-        .is_ok_and(|d| path_exists_or_symlink(&d));
-    let data_exists = ctx
-        .user_data_dir()
-        .is_ok_and(|d| path_exists_or_symlink(&d));
-    bin_exists || cfg_exists || state_exists || data_exists
 }
 
 fn uninstall_system(args: &UninstallArgs, ctx: &ManageContext, out: &mut dyn Write) -> Result<()> {
@@ -1187,9 +975,6 @@ fn uninstall_system(args: &UninstallArgs, ctx: &ManageContext, out: &mut dyn Wri
         let unit_path = ctx.root_join(&format!("etc/systemd/system/{unit}"));
         remove_path_if_exists(&unit_path, args.dry_run, out)?;
     }
-    // 清理 systemd 持久化定时器时间戳，避免卸载后在 /var/lib/systemd/timers 留下残留。
-    let timer_stamp = ctx.root_join("var/lib/systemd/timers/stamp-cordtui-update.timer");
-    remove_path_if_exists(&timer_stamp, args.dry_run, out)?;
 
     if has_systemctl {
         if args.dry_run {
@@ -1321,154 +1106,6 @@ fn uninstall_system(args: &UninstallArgs, ctx: &ManageContext, out: &mut dyn Wri
     }
 
     Ok(())
-}
-
-fn uninstall_user(args: &UninstallArgs, ctx: &ManageContext, out: &mut dyn Write) -> Result<()> {
-    let cfg_dir = ctx.user_cfg_dir()?;
-    let state_dir = ctx.user_state_dir()?;
-    let data_dir = ctx.user_data_dir()?;
-    let bin_dir = ctx.user_bin_dir()?;
-
-    // 仅尝试终止归属当前用户配置路径的后台 concord 进程，避免误伤其他进程。
-    if args.dry_run {
-        writeln!(
-            out,
-            "[DRY-RUN] stop background concord processes owned by current user matching {}",
-            cfg_dir.display()
-        )?;
-    } else if ctx.root == Path::new("/") && find_in_path("pgrep").is_some() {
-        stop_user_concord_processes(ctx.euid, &cfg_dir, out);
-    }
-
-    let cordtui_bin = bin_dir.join("cordtui");
-    remove_path_if_exists(&cordtui_bin, args.dry_run, out)?;
-    let cordd_bin = bin_dir.join("cordd");
-    remove_path_if_exists(&cordd_bin, args.dry_run, out)?;
-    if let Some(exe) = &ctx.current_exe {
-        if exe != &cordtui_bin
-            && exe.starts_with(&bin_dir)
-            && exe.file_name().and_then(|n| n.to_str()) == Some("cordtui")
-        {
-            remove_path_if_exists(exe, args.dry_run, out)?;
-        }
-    }
-
-    let concord_bin = bin_dir.join("concord");
-    let concord_data = data_dir.join("concord");
-    if args.keep_concord {
-        writeln!(
-            out,
-            "[INFO] --keep-concord specified; preserving {} and {}.",
-            concord_bin.display(),
-            concord_data.display()
-        )?;
-    } else {
-        remove_path_if_exists(&concord_bin, args.dry_run, out)?;
-        remove_path_if_exists(&concord_data, args.dry_run, out)?;
-        if !args.dry_run && data_dir.is_dir() {
-            let _ = fs::remove_dir(&data_dir);
-        }
-    }
-
-    // 卸载时始终移除用户级代理环境变量文件，避免残留失效代理。
-    let user_proxy_file = crate::sysproxy::user_proxy_env_path(&cfg_dir);
-    remove_path_if_exists(&user_proxy_file, args.dry_run, out)?;
-    let hook_ctx = crate::sysproxy::SysProxyContext {
-        root: ctx.root.clone(),
-        home: ctx.home.clone(),
-        xdg_config_home: ctx.xdg_config_home.clone(),
-        euid: ctx.euid,
-        force_scope: Some(crate::sysproxy::SysProxyScope::User),
-        sync_desktop_proxy: false,
-    };
-    if crate::sysproxy::detect_user_bashrc_hook(&hook_ctx) {
-        if args.purge {
-            if args.dry_run {
-                writeln!(out, "[DRY-RUN] remove cordtui sysproxy hook from ~/.bashrc")?;
-            } else {
-                match crate::sysproxy::uninstall_shell_hook(&hook_ctx) {
-                    Ok((path, true)) => {
-                        writeln!(out, "[INFO] Removed sysproxy hook from {}", path.display())?;
-                    }
-                    Ok((_, false)) => {}
-                    Err(err) => {
-                        writeln!(out, "[WARN] Could not remove sysproxy hook: {err}")?;
-                    }
-                }
-            }
-        } else {
-            writeln!(
-                out,
-                "[INFO] Detected cordtui sysproxy hook in ~/.bashrc; run `cordtui sysproxy uninstall-hook` or pass --purge to remove it."
-            )?;
-        }
-    }
-
-    if args.purge {
-        remove_path_if_exists(&cfg_dir, args.dry_run, out)?;
-        remove_path_if_exists(&state_dir, args.dry_run, out)?;
-        if !args.keep_concord {
-            remove_path_if_exists(&data_dir, args.dry_run, out)?;
-        }
-    } else {
-        writeln!(
-            out,
-            "[INFO] --purge not set; preserving user configuration and state:"
-        )?;
-        writeln!(out, "  - {}", cfg_dir.display())?;
-        writeln!(out, "  - {}", state_dir.display())?;
-        writeln!(out, "[INFO] Re-run with --purge to remove everything.")?;
-    }
-
-    Ok(())
-}
-
-fn stop_user_concord_processes(euid: u32, cfg_dir: &Path, out: &mut dyn Write) {
-    let pattern = format!("concord run.*{}", escape_regex(&cfg_dir.to_string_lossy()));
-    let uid_str = euid.to_string();
-    let Ok(output) = Command::new("pgrep")
-        .args(["-u", &uid_str, "-f", &pattern])
-        .output()
-    else {
-        return;
-    };
-    if !output.status.success() {
-        return;
-    }
-    let self_pid = std::process::id();
-    let mut signaled = false;
-    for line in String::from_utf8_lossy(&output.stdout).lines() {
-        if let Ok(pid) = line.trim().parse::<u32>() {
-            if pid != self_pid {
-                let _ = Command::new("kill")
-                    .arg(pid.to_string())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status();
-                signaled = true;
-            }
-        }
-    }
-    if signaled {
-        let _ = writeln!(
-            out,
-            "[INFO] Sent termination signal to background concord process(es)."
-        );
-    }
-}
-
-fn escape_regex(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    for ch in raw.chars() {
-        if matches!(
-            ch,
-            '\\' | '.' | '^' | '$' | '*' | '+' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '|'
-        ) {
-            out.push('\\');
-        }
-        out.push(ch);
-    }
-    out
 }
 
 fn remove_path_if_exists(target: &Path, dry_run: bool, out: &mut dyn Write) -> Result<()> {
@@ -2369,10 +2006,6 @@ fn require_cmd(cmd: &str) -> Result<()> {
     } else {
         bail!("missing required command '{cmd}'; please install it and retry")
     }
-}
-
-fn path_exists_or_symlink(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok()
 }
 
 fn permission_hint(err: io::Error, target: &Path, subcommand: &str) -> anyhow::Error {

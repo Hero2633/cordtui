@@ -8,17 +8,12 @@ use tokio_util::sync::CancellationToken;
 
 #[test]
 fn capability_sets() {
-    let rest = BackendCapabilities::rest_standalone();
-    assert!(rest.supports_tun_toggle && rest.supports_config_reload);
-    assert!(!rest.supports_incremental_streams && !rest.supports_dns_watch);
-    assert!(!rest.supports_mitm && !rest.supports_tailnet);
-    assert!(!rest.supports_persistent_traffic && !rest.supports_core_uptime);
-
     let daemon = BackendCapabilities::daemon_native();
     assert!(daemon.supports_tun_toggle && daemon.supports_config_reload);
     assert!(daemon.supports_incremental_streams && daemon.supports_dns_watch);
     assert!(daemon.supports_mitm && daemon.supports_tailnet);
     assert!(daemon.supports_persistent_traffic && daemon.supports_core_uptime);
+    assert!(daemon.supports_engine_control);
 }
 
 #[test]
@@ -386,39 +381,55 @@ async fn probe_methods_use_sample_data_and_audit_calls() -> Result<(), BackendEr
 }
 
 #[tokio::test]
-async fn route2_daemon_mock_methods_and_streams() -> Result<(), BackendError> {
-    // 默认 REST 能力下，路线 2 扩展方法返回 Unsupported。
-    let rest = MockBackend::new();
-    assert_eq!(rest.capabilities(), BackendCapabilities::rest_standalone());
+async fn daemon_mock_methods_and_streams() -> Result<(), BackendError> {
+    // 显式关闭扩展能力时，对应方法返回 Unsupported。
+    let restricted = MockBackend::new().with_capabilities(BackendCapabilities {
+        supports_tun_toggle: true,
+        supports_config_reload: true,
+        ..BackendCapabilities::default()
+    });
     assert!(matches!(
-        rest.runtime_info().await,
+        restricted.runtime_info().await,
         Err(BackendError::Unsupported(_))
     ));
     assert!(matches!(
-        rest.subscribe_dns().await,
+        restricted.subscribe_dns().await,
         Err(BackendError::Unsupported(_))
     ));
     assert!(matches!(
-        rest.traffic_report(TrafficRange::Day, 0).await,
+        restricted.traffic_report(TrafficRange::Day, 0).await,
         Err(BackendError::Unsupported(_))
     ));
     assert!(matches!(
-        rest.tailnet_status().await,
+        restricted.tailnet_status().await,
         Err(BackendError::Unsupported(_))
     ));
     assert!(matches!(
-        rest.mitm_status().await,
+        restricted.mitm_status().await,
         Err(BackendError::Unsupported(_))
     ));
 
-    // Daemon 能力下全部路线 2 RPC 与按需流可用。
+    // 默认 MockBackend 使用 daemon_native() 能力集。
+    assert_eq!(
+        MockBackend::new().capabilities(),
+        BackendCapabilities::daemon_native()
+    );
+
+    // Daemon 能力下全部 RPC 与按需流可用。
     let daemon = MockBackend::with_daemon_sample_data();
     assert_eq!(daemon.capabilities(), BackendCapabilities::daemon_native());
+
+    let settings = DaemonSettings {
+        subscription_update_interval_secs: 21_600,
+    };
+    daemon.set_daemon_settings(settings).await?;
+    assert_eq!(daemon.daemon_settings().await?, settings);
 
     let runtime = daemon.runtime_info().await?;
     assert_eq!(runtime.engine_state, "running");
     assert_eq!(runtime.started_at_unix, Some(1_700_000_000));
     assert_eq!(runtime.backend_mode, "daemon");
+    assert!(runtime.has_active_profile);
 
     let overview = daemon.capture_overview().await?;
     assert_eq!(overview.http_requests, 12);

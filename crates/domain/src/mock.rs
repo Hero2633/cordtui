@@ -60,6 +60,8 @@ pub enum MockCall {
     MitmGenerateCa,
     StartEngine,
     StopEngine,
+    DaemonSettings,
+    SetDaemonSettings(DaemonSettings),
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -80,6 +82,7 @@ pub struct MockSnapshot {
     pub traffic_report: Option<TrafficStatsReport>,
     pub tailnet: Option<TailnetStatus>,
     pub mitm: Option<MitmStatus>,
+    pub daemon_settings: DaemonSettings,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -161,7 +164,7 @@ struct State {
 impl Default for State {
     fn default() -> Self {
         Self {
-            capabilities: BackendCapabilities::rest_standalone(),
+            capabilities: BackendCapabilities::daemon_native(),
             snapshot: MockSnapshot::default(),
             calls: Vec::new(),
             errors: VecDeque::new(),
@@ -243,6 +246,7 @@ impl MockBackend {
                 config_seq: 1,
                 backend_mode: "daemon".into(),
                 capabilities: BackendCapabilities::daemon_native(),
+                has_active_profile: true,
             });
             state.snapshot.capture_overview = Some(CaptureOverview {
                 http_requests: 12,
@@ -870,6 +874,7 @@ impl CoreBackend for MockBackend {
                 config_seq: 0,
                 backend_mode: "daemon".into(),
                 capabilities: state.capabilities,
+                has_active_profile: true,
             }))
     }
 
@@ -1018,6 +1023,7 @@ impl CoreBackend for MockBackend {
                 config_seq: 0,
                 backend_mode: "daemon".into(),
                 capabilities: caps,
+                has_active_profile: true,
             });
         info.engine_state = "running".into();
         info.started_at_unix = Some(now);
@@ -1040,9 +1046,23 @@ impl CoreBackend for MockBackend {
                 config_seq: 0,
                 backend_mode: "daemon".into(),
                 capabilities: caps,
+                has_active_profile: true,
             });
         info.engine_state = "stopped".into();
         info.started_at_unix = None;
+        Ok(())
+    }
+
+    async fn daemon_settings(&self) -> Result<DaemonSettings, BackendError> {
+        Ok(self
+            .begin(MockCall::DaemonSettings)?
+            .snapshot
+            .daemon_settings)
+    }
+
+    async fn set_daemon_settings(&self, settings: DaemonSettings) -> Result<(), BackendError> {
+        let mut state = self.begin(MockCall::SetDaemonSettings(settings))?;
+        state.snapshot.daemon_settings = settings;
         Ok(())
     }
 }

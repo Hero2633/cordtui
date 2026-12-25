@@ -17,7 +17,7 @@ use cordtui_domain::{
     CtlStreamKind, DnsQueryRecord, GeneralConfig, LogEntry, LogLevel, MemorySample, MitmCaInfo,
     MitmStatus, ProfileStore, ProxyCatalog, TailnetStatus, TrafficSample,
 };
-use cordtui_profile_store::{FileProfileStore, compute_file_sha256_async};
+use cordtui_profile_store::{FileProfileStore, ProfileStoreConfig, compute_file_sha256_async};
 use tokio::sync::{RwLock, broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
@@ -32,6 +32,7 @@ use crate::convert::{
 };
 use crate::ledger::{PersistentLedger, atomic_write_private_file};
 use crate::probe::{ProbeService, detect_local_intranet_ip};
+use crate::settings::PersistentSettings;
 
 const RECENT_DNS_CAPACITY: usize = 500;
 const BROADCAST_CAPACITY: usize = 128;
@@ -268,6 +269,7 @@ pub struct DaemonHub {
     paths: CorddPaths,
     profile_store: FileProfileStore,
     ledger: PersistentLedger,
+    settings: PersistentSettings,
     probes: ProbeService,
     active_client: RwLock<Option<IpcClient>>,
     session_token: StdMutex<CancellationToken>,
@@ -288,10 +290,24 @@ pub struct DaemonHub {
 }
 
 impl DaemonHub {
-    /// 创建守护进程状态中心并从磁盘恢复持久化 `TrafficLedger`。
+    /// 创建守护进程状态中心并从磁盘恢复持久化 `TrafficLedger` 与 `DaemonSettings`。
     pub fn new(paths: CorddPaths, concord_bin: std::path::PathBuf) -> Arc<Self> {
-        let profile_store = FileProfileStore::new_daemon_hosted(paths.store.clone(), concord_bin);
+        Self::new_with_default_interval(paths, concord_bin, 0)
+    }
+
+    /// 创建守护进程状态中心；仅在 `cordd-settings.json` 不存在或损坏时使用 `default_update_interval_secs`。
+    pub fn new_with_default_interval(
+        paths: CorddPaths,
+        concord_bin: std::path::PathBuf,
+        default_update_interval_secs: u64,
+    ) -> Arc<Self> {
+        let profile_store =
+            FileProfileStore::new(ProfileStoreConfig::new(paths.store.clone(), concord_bin));
         let ledger = PersistentLedger::load_or_new(paths.traffic_ledger_path.clone());
+        let settings = PersistentSettings::load_or_default(
+            paths.settings_path.clone(),
+            default_update_interval_secs,
+        );
         let (traffic_tx, _) = broadcast::channel(BROADCAST_CAPACITY);
         let (connections_tx, _) = broadcast::channel(BROADCAST_CAPACITY);
         let (dns_tx, _) = broadcast::channel(BROADCAST_CAPACITY);
@@ -300,6 +316,7 @@ impl DaemonHub {
             paths,
             profile_store,
             ledger,
+            settings,
             probes: ProbeService::new(),
             active_client: RwLock::new(None),
             session_token: StdMutex::new(CancellationToken::new()),
@@ -330,6 +347,14 @@ impl DaemonHub {
 
     pub fn ledger(&self) -> &PersistentLedger {
         &self.ledger
+    }
+
+    pub fn settings(&self) -> &PersistentSettings {
+        &self.settings
+    }
+
+    pub fn subscribe_update_interval(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.settings.subscribe_update_interval()
     }
 
     /// 返回指定日志级别当前的按需订阅引用计数（供测试验证退订释放）。
@@ -1776,6 +1801,10 @@ impl DaemonHub {
                 }))
             }
             CtlRequest::RuntimeInfo => {
+                let has_active_profile = match self.profile_store.list_profiles().await {
+                    Ok(entries) => entries.iter().any(|e| e.active),
+                    Err(_) => self.paths.store.active_config_path.is_file(),
+                };
                 let m = self.mirror.read().await;
                 Ok(CtlResponse::RuntimeInfo(CoreRuntimeInfo {
                     engine_state: m.engine_state.clone(),
@@ -1784,7 +1813,18 @@ impl DaemonHub {
                     config_seq: m.config_seq,
                     backend_mode: "daemon".to_string(),
                     capabilities: m.capabilities,
+                    has_active_profile,
                 }))
+            }
+            CtlRequest::GetDaemonSettings => Ok(CtlResponse::DaemonSettings(self.settings.get())),
+            CtlRequest::SetDaemonSettings { settings } => {
+                self.settings
+                    .set(settings)
+                    .await
+                    .map_err(|err| BackendError::Internal {
+                        message: format!("failed to persist cordd settings: {err}"),
+                    })?;
+                Ok(CtlResponse::Ack)
             }
             CtlRequest::General => {
                 let client = self.require_client().await?;
@@ -2112,7 +2152,7 @@ impl DaemonHub {
                 Ok(CtlResponse::Ack)
             }
 
-            // 探针与路线 2 扩展能力
+            // 探针与扩展能力
             CtlRequest::ProbeExitIp => {
                 let client = self.active_client.read().await.clone();
                 let (mixed_port, proxy_name) = {

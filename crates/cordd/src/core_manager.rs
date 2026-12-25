@@ -163,32 +163,50 @@ pub fn spawn_ledger_flusher(
     })
 }
 
-/// 若配置了 `--update-interval-secs > 0`，启动后台定时订阅更新与活跃配置热重载任务。
+/// 启动支持动态重设间隔的后台定时订阅更新任务（`interval_secs == 0` 时暂停等待变更）。
 pub fn spawn_subscription_updater(
     hub: Arc<DaemonHub>,
-    interval_secs: u64,
+    mut interval_rx: tokio::sync::watch::Receiver<u64>,
     shutdown: CancellationToken,
-) -> Option<tokio::task::JoinHandle<()>> {
-    if interval_secs == 0 {
-        return None;
-    }
-
-    Some(tokio::spawn(async move {
-        let mut ticker = tokio::time::interval(Duration::from_secs(interval_secs));
-        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        // 跳过启动瞬间，待首个周期后再执行更新
-        ticker.tick().await;
-
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
         loop {
-            tokio::select! {
-                biased;
-                () = shutdown.cancelled() => return,
-                _ = ticker.tick() => {
-                    run_scheduled_subscription_update(&hub).await;
+            let interval_secs = *interval_rx.borrow_and_update();
+            if interval_secs == 0 {
+                tokio::select! {
+                    biased;
+                    () = shutdown.cancelled() => return,
+                    res = interval_rx.changed() => {
+                        if res.is_err() {
+                            return;
+                        }
+                    }
+                }
+                continue;
+            }
+
+            let mut ticker = tokio::time::interval(Duration::from_secs(interval_secs));
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            // 跳过启动或重设瞬间，待首个完整周期后再执行远端拉取。
+            ticker.tick().await;
+
+            loop {
+                tokio::select! {
+                    biased;
+                    () = shutdown.cancelled() => return,
+                    res = interval_rx.changed() => {
+                        if res.is_err() {
+                            return;
+                        }
+                        break;
+                    }
+                    _ = ticker.tick() => {
+                        run_scheduled_subscription_update(&hub).await;
+                    }
                 }
             }
         }
-    }))
+    })
 }
 
 async fn run_scheduled_subscription_update(hub: &Arc<DaemonHub>) {

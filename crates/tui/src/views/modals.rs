@@ -68,6 +68,16 @@ pub fn render(frame: &mut Frame<'_>, full_area: Rect, state: &AppState, hit_map:
         ModalState::EditPort { value, error } => {
             render_edit_port_modal(frame, full_area, value, error.as_deref(), lang, hit_map);
         }
+        ModalState::EditUpdateInterval { value, error } => {
+            render_edit_update_interval_modal(
+                frame,
+                full_area,
+                value,
+                error.as_deref(),
+                lang,
+                hit_map,
+            );
+        }
         ModalState::DnsQuery {
             domain,
             record_type,
@@ -690,6 +700,79 @@ fn render_edit_port_modal(
     frame.render_widget(
         Paragraph::new(Span::styled(
             t(lang, "端口号 (0..65535)", "Port (0..65535)"),
+            theme::secondary_text_style(),
+        ))
+        .style(theme::modal_style()),
+        chunks[0],
+    );
+    frame.render_widget(
+        Paragraph::new(Span::styled(
+            format!(" {value}_"),
+            theme::active_tint_style(),
+        ))
+        .style(theme::active_tint_style()),
+        chunks[1],
+    );
+
+    if let Some(err) = error {
+        frame.render_widget(
+            Paragraph::new(Span::styled(format!(" {err}"), theme::status_error_style()))
+                .style(theme::modal_style()),
+            chunks[2],
+        );
+    }
+
+    render_cancel_confirm_buttons(
+        frame,
+        chunks[3],
+        &format!("[ {} (Esc) ]", t(lang, "取消", "Cancel")),
+        &format!("[ {} (Enter) ]", t(lang, "保存", "Save")),
+        true,
+        hit_map,
+    );
+}
+
+fn render_edit_update_interval_modal(
+    frame: &mut Frame<'_>,
+    full_area: Rect,
+    value: &str,
+    error: Option<&str>,
+    lang: UiLanguage,
+    hit_map: &mut HitMap,
+) {
+    let popup = centered_rect(full_area, 54, 10);
+    let inner = render_modal_shell(
+        frame,
+        popup,
+        t(
+            lang,
+            "自定义订阅自动更新间隔",
+            "Custom Subscription Auto-Update Interval",
+        ),
+        theme::ACCENT,
+        hit_map,
+    );
+    if inner.height < 4 || inner.width < 12 {
+        return;
+    }
+
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Min(1),
+            Constraint::Length(1),
+        ])
+        .split(inner);
+
+    frame.render_widget(
+        Paragraph::new(Span::styled(
+            t(
+                lang,
+                "间隔小时数 (0..720，0 表示关闭自动更新)",
+                "Interval in hours (0..720, 0 = off)",
+            ),
             theme::secondary_text_style(),
         ))
         .style(theme::modal_style()),

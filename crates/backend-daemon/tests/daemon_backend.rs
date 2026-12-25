@@ -424,6 +424,12 @@ async fn handle_unary(
         CtlRequest::MitmGenerateCa => {
             to_resp(backend.mitm_generate_ca().await, CtlResponse::MitmCa)
         }
+        CtlRequest::GetDaemonSettings => {
+            to_resp(backend.daemon_settings().await, CtlResponse::DaemonSettings)
+        }
+        CtlRequest::SetDaemonSettings { settings } => {
+            to_ack(backend.set_daemon_settings(settings).await)
+        }
         CtlRequest::ProfileList => to_resp(profiles.list_profiles().await, CtlResponse::Profiles),
         CtlRequest::ProfileImportUrl { name, url } => {
             to_resp(profiles.import_url(&name, &url).await, CtlResponse::Profile)
@@ -478,7 +484,7 @@ async fn unary_rpc_capabilities_errors_and_profile_store_proxy() -> Result<(), B
     let backend = DaemonBackend::connect(DaemonBackendConfig {
         socket_path: server.sock_path.clone(),
         request_timeout_ms: 3000,
-        fallback_capabilities: BackendCapabilities::rest_standalone(),
+        fallback_capabilities: BackendCapabilities::default(),
     })
     .await?;
 
@@ -498,6 +504,16 @@ async fn unary_rpc_capabilities_errors_and_profile_store_proxy() -> Result<(), B
 
     backend.start_engine().await?;
     let restarted_runtime = backend.runtime_info().await?;
+    assert_eq!(restarted_runtime.engine_state, "running");
+
+    // 守护进程运行设置（订阅自动更新间隔）读写 RPC
+    let initial_settings = backend.daemon_settings().await?;
+    assert_eq!(initial_settings.subscription_update_interval_secs, 0);
+    let updated_settings = DaemonSettings {
+        subscription_update_interval_secs: 21_600,
+    };
+    backend.set_daemon_settings(updated_settings).await?;
+    assert_eq!(backend.daemon_settings().await?, updated_settings);
     assert_eq!(restarted_runtime.engine_state, "running");
     assert!(restarted_runtime.started_at_unix.is_some());
 

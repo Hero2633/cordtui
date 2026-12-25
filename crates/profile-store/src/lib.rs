@@ -13,7 +13,6 @@ use std::path::PathBuf;
 
 pub use error::ProfileStoreError;
 pub use fs_ops::{compute_file_sha256, compute_file_sha256_async, compute_sha256_hex};
-pub use merge::ControllerLockMode;
 pub use store::{FileProfileStore, ProfileStoreConfig};
 pub use userinfo::parse_subscription_userinfo;
 

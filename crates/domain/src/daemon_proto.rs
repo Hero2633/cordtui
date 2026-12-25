@@ -90,6 +90,7 @@ fn static_capability_label(capability: &str) -> &'static str {
         "mitm capture" => "mitm capture",
         "mitm ca generation" => "mitm ca generation",
         "engine control" => "engine control",
+        "daemon settings" => "daemon settings",
         "exit ip probe" => "exit ip probe",
         "manual selection" => "manual selection",
         "unfix" => "unfix",
@@ -251,7 +252,7 @@ pub enum CtlRequest {
     FlushDnsCache,
     FlushFakeipCache,
 
-    // 探针与路线 2 扩展能力
+    // 探针与扩展能力
     ProbeExitIp,
     ProbeServiceDelay {
         target: ServiceProbeTarget,
@@ -275,6 +276,10 @@ pub enum CtlRequest {
         enabled: bool,
     },
     MitmGenerateCa,
+    GetDaemonSettings,
+    SetDaemonSettings {
+        settings: DaemonSettings,
+    },
 
     // ProfileStore 远程代理
     ProfileList,
@@ -339,6 +344,7 @@ pub enum CtlResponse {
     TailnetStatus(TailnetStatus),
     MitmStatus(MitmStatus),
     MitmCa(MitmCaInfo),
+    DaemonSettings(DaemonSettings),
     Profiles(Vec<ProfileEntry>),
     Profile(ProfileEntry),
     ProfileValidation(ProfileValidationReport),
@@ -483,6 +489,12 @@ mod tests {
             },
             CtlRequest::SetMitmCapture { enabled: true },
             CtlRequest::MitmGenerateCa,
+            CtlRequest::GetDaemonSettings,
+            CtlRequest::SetDaemonSettings {
+                settings: DaemonSettings {
+                    subscription_update_interval_secs: 21_600,
+                },
+            },
             CtlRequest::ProfileImportLocalFile {
                 name: "local".into(),
                 path: PathBuf::from("sample.yaml"),
@@ -517,6 +529,10 @@ mod tests {
                 config_seq: 7,
                 backend_mode: "daemon".into(),
                 capabilities: BackendCapabilities::daemon_native(),
+                has_active_profile: true,
+            }),
+            CtlResponse::DaemonSettings(DaemonSettings {
+                subscription_update_interval_secs: 43_200,
             }),
             CtlResponse::CaptureOverview(CaptureOverview {
                 http_requests: 120,

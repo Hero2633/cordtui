@@ -22,7 +22,11 @@ async fn main() -> Result<()> {
         "starting cordd daemon"
     );
 
-    let hub = DaemonHub::new(paths.clone(), cli.concord_bin.clone());
+    let hub = DaemonHub::new_with_default_interval(
+        paths.clone(),
+        cli.concord_bin.clone(),
+        cli.update_interval_secs,
+    );
     let ctl_server = CtlServer::bind(&paths.ctl_socket, hub.clone())
         .await
         .with_context(|| {
@@ -34,8 +38,11 @@ async fn main() -> Result<()> {
 
     let shutdown = CancellationToken::new();
     let flusher = spawn_ledger_flusher(hub.clone(), shutdown.clone());
-    let updater =
-        spawn_subscription_updater(hub.clone(), cli.update_interval_secs, shutdown.clone());
+    let updater = spawn_subscription_updater(
+        hub.clone(),
+        hub.subscribe_update_interval(),
+        shutdown.clone(),
+    );
 
     let core_manager = CoreManager::new(cli.concord_bin.clone(), hub.clone(), shutdown.clone());
     let core_task = tokio::spawn(core_manager.run());
@@ -54,9 +61,7 @@ async fn main() -> Result<()> {
     let _ = server_task.await;
     let _ = core_task.await;
     let _ = flusher.await;
-    if let Some(handle) = updater {
-        let _ = handle.await;
-    }
+    let _ = updater.await;
 
     // 3. 兜底再落一次账本，避免收尾瞬间流样本丢失
     if let Err(err) = hub.ledger().flush_if_dirty().await {

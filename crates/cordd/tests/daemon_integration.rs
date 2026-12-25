@@ -8,13 +8,14 @@ use cordtui_concord_ipc::{
     IpcClient, MAX_MESSAGE, MAX_REPLY, generate_session_token, handshake_initiator,
     handshake_responder, read_frame, write_frame,
 };
-use cordtui_cordd::cli::{CorddPaths, default_ctl_socket_with_runtime};
+use cordtui_cordd::cli::CorddPaths;
 use cordtui_cordd::hub::DaemonHub;
 use cordtui_cordd::ledger::PersistentLedger;
 use cordtui_cordd::server::{CtlServer, wire};
+use cordtui_cordd::settings::PersistentSettings;
 use cordtui_domain::{
     CtlEnvelope, CtlMessage, CtlRequest, CtlResponse, CtlStreamEvent, CtlStreamFrame,
-    CtlStreamKind, LogLevel, TailnetState, TrafficRange, TrafficSample,
+    CtlStreamKind, DaemonSettings, LogLevel, TailnetState, TrafficRange, TrafficSample,
 };
 use cordtui_profile_store::StorePaths;
 use serde_json::{Value, json};
@@ -535,6 +536,7 @@ async fn end_to_end_handshake_bootstrap_resync_multiclient_streams_and_ledger_pe
         ctl_socket: ctl_socket.clone(),
         core_socket: core_socket.clone(),
         traffic_ledger_path: state_dir.join("traffic_ledger.json"),
+        settings_path: state_dir.join("cordd-settings.json"),
         last_apply_meta_path: state_dir.join("last_apply.json"),
     };
 
@@ -887,6 +889,7 @@ async fn client_disconnect_releases_on_demand_stream_and_legacy_core_omits_sha25
         ctl_socket: ctl_socket.clone(),
         core_socket: core_socket.clone(),
         traffic_ledger_path: state_dir.join("traffic_ledger.json"),
+        settings_path: state_dir.join("cordd-settings.json"),
         last_apply_meta_path: state_dir.join("last_apply.json"),
     };
 
@@ -1055,8 +1058,8 @@ async fn client_disconnect_releases_on_demand_stream_and_legacy_core_omits_sha25
     let _ = std::fs::remove_dir_all(&base_dir);
 }
 
-#[test]
-fn corrupted_ledger_falls_back_cleanly_and_cli_paths_resolve_system_layout() {
+#[tokio::test]
+async fn corrupted_ledger_falls_back_cleanly_and_cli_paths_resolve_system_layout() {
     use clap::Parser;
     use cordtui_cordd::cli::Cli;
     use cordtui_cordd::probe::parse_exit_ip_body;
@@ -1074,16 +1077,11 @@ fn corrupted_ledger_falls_back_cleanly_and_cli_paths_resolve_system_layout() {
     let ledger = PersistentLedger::load_or_new(corrupt_path);
     assert_eq!(ledger.report(TrafficRange::Day, 0).total_bytes, 0);
 
-    let cli = Cli::parse_from([
-        "cordd",
-        "--config-dir",
-        "/etc/cordtui",
-        "--state-dir",
-        "/var/lib/cordtui",
-        "--socket",
-        "/run/cordtui/ctl.sock",
-    ]);
-    let resolved = CorddPaths::from_cli(&cli);
+    // 默认参数统一指向系统级路径（无 XDG 单用户推导分支）。
+    let default_cli = Cli::parse_from(["cordd"]);
+    let resolved = CorddPaths::from_cli(&default_cli);
+    assert_eq!(resolved.store.config_dir, PathBuf::from("/etc/cordtui"));
+    assert_eq!(resolved.store.state_dir, PathBuf::from("/var/lib/cordtui"));
     assert_eq!(
         resolved.store.active_config_path,
         PathBuf::from("/etc/cordtui/active.yaml")
@@ -1092,24 +1090,27 @@ fn corrupted_ledger_falls_back_cleanly_and_cli_paths_resolve_system_layout() {
         resolved.core_socket,
         PathBuf::from("/var/lib/cordtui/ipc/core.sock")
     );
+    assert_eq!(
+        resolved.settings_path,
+        PathBuf::from("/var/lib/cordtui/cordd-settings.json")
+    );
     assert_eq!(resolved.ctl_socket, PathBuf::from("/run/cordtui/ctl.sock"));
 
-    // 验证单用户默认 ctl.sock 与 cordtui / scripts/install.sh 完全对齐：
-    // 优先 $XDG_RUNTIME_DIR/cordtui/ctl.sock，未设置时统一回退 <config_dir>/ctl.sock。
-    let user_cfg = PathBuf::from("/tmp/u-cfg");
-    let user_state = PathBuf::from("/tmp/u-state");
-    assert_eq!(
-        default_ctl_socket_with_runtime(
-            &user_cfg,
-            &user_state,
-            Some(std::ffi::OsStr::new("/run/user/1000"))
-        ),
-        PathBuf::from("/run/user/1000/cordtui/ctl.sock")
-    );
-    assert_eq!(
-        default_ctl_socket_with_runtime(&user_cfg, &user_state, None),
-        PathBuf::from("/tmp/u-cfg/ctl.sock")
-    );
+    // 验证 PersistentSettings 原子持久化与重启恢复，以及已有文件优先于 CLI 默认值。
+    let settings_file = base_dir.join("cordd-settings.json");
+    let settings_store = PersistentSettings::load_or_default(settings_file.clone(), 3600);
+    assert_eq!(settings_store.get().subscription_update_interval_secs, 3600);
+    let mut rx = settings_store.subscribe_update_interval();
+    settings_store
+        .set(DaemonSettings {
+            subscription_update_interval_secs: 21_600,
+        })
+        .await
+        .expect("persist settings");
+    rx.changed().await.expect("interval watch notified");
+    assert_eq!(*rx.borrow(), 21_600);
+    let reloaded = PersistentSettings::load_or_default(settings_file, 999);
+    assert_eq!(reloaded.get().subscription_update_interval_secs, 21_600);
 
     let ip = parse_exit_ip_body(
         r#"{"ip":"203.0.113.10","country_code":"JP","country":"Japan","city":"Tokyo","asn":64512,"organization":"ExampleNet"}"#,

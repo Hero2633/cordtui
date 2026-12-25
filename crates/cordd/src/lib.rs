@@ -7,3 +7,4 @@ pub mod hub;
 pub mod ledger;
 pub mod probe;
 pub mod server;
+pub mod settings;

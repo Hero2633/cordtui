@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use cordtui_app::cli::{SysProxyAction, UninstallArgs, UninstallModeArg};
+use cordtui_app::cli::{SysProxyAction, UninstallArgs};
 use cordtui_app::commands::{execute_proxy_env_command, execute_sysproxy_command};
 use cordtui_app::manage::{ManageContext, execute_uninstall};
 use cordtui_app::sysproxy::{
@@ -300,7 +300,6 @@ async fn cli_commands_proxy_env_and_uninstall_cleanup() {
     let mut empty = Cursor::new(Vec::<u8>::new());
     execute_uninstall(
         &UninstallArgs {
-            mode: UninstallModeArg::System,
             purge: true,
             keep_concord: true,
             yes: true,

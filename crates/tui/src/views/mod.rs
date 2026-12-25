@@ -616,7 +616,11 @@ fn render_page_header(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_m
             )
         } else {
             (
-                format!(" {} {} ", icons::DOT_SOLID, t(lang, "附着采样", "Session")),
+                format!(
+                    " {} {} ",
+                    icons::DOT_SOLID,
+                    t(lang, "未启用", "Unavailable")
+                ),
                 theme::muted_style(),
             )
         };

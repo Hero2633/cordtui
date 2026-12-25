@@ -13,22 +13,19 @@ use cordtui_domain::{
 };
 
 use crate::cli::{Command, ProfileAction, SysProxyAction};
-use crate::config::BackendMode;
 use crate::sanitize::{redact_text, sanitize_url};
 use crate::sysproxy::{self, SysProxyContext};
 
 /// 执行单条非交互 CLI 子命令并将结果写入 `out`。
 pub async fn execute_command(
     command: &Command,
-    backend_mode: BackendMode,
     backend: &dyn CoreBackend,
     profiles: &dyn ProfileStore,
-    secret: Option<&str>,
     out: &mut dyn Write,
 ) -> Result<()> {
-    let secrets: Vec<&str> = secret.into_iter().collect();
+    let secrets: [&str; 0] = [];
     let result = match command {
-        Command::Status { json } => run_status(backend_mode, backend, *json, out).await,
+        Command::Status { json } => run_status(backend, *json, out).await,
         Command::Mode { value } => run_mode(backend, (*value).into(), out).await,
         Command::Switch { group, proxy } => run_switch(backend, group, proxy, out).await,
         Command::Tun { state } => run_tun(backend, state.is_enabled(), state.as_str(), out).await,
@@ -57,25 +54,19 @@ pub async fn execute_command(
     result.map_err(|err| anyhow::anyhow!("{}", redact_text(&err.to_string(), &secrets)))
 }
 
-async fn run_status(
-    backend_mode: BackendMode,
-    backend: &dyn CoreBackend,
-    json: bool,
-    out: &mut dyn Write,
-) -> Result<()> {
+async fn run_status(backend: &dyn CoreBackend, json: bool, out: &mut dyn Write) -> Result<()> {
     let (version, general, catalog, connections) = tokio::try_join!(
         backend.version(),
         backend.general(),
         backend.proxies(),
         backend.connections_snapshot()
     )?;
-    // 路线 1 下 `runtime_info()` 返回 Unsupported，优雅回退为 None，不影响 status 成功返回。
     let runtime = backend.runtime_info().await.ok();
     let effective_mode = runtime
         .as_ref()
         .map(|r| r.backend_mode.as_str())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| backend_mode.as_str());
+        .unwrap_or("daemon");
     let uptime_secs = runtime
         .as_ref()
         .and_then(|r| r.started_at_unix)

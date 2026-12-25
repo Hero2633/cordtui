@@ -4,7 +4,7 @@ use std::io::Cursor;
 use std::net::SocketAddr;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -217,14 +217,7 @@ fn upgrade_and_uninstall_dry_run_and_injection_guards() {
     assert!(up_stdout.contains("Upgrade summary:"));
 
     let un = Command::new(bin)
-        .args([
-            "uninstall",
-            "--mode",
-            "system",
-            "--purge",
-            "--yes",
-            "--dry-run",
-        ])
+        .args(["uninstall", "--purge", "--yes", "--dry-run"])
         .output()
         .expect("run uninstall --dry-run");
     assert!(
@@ -612,117 +605,7 @@ async fn upgrade_reports_already_up_to_date_and_supports_concord_upgrade() {
 }
 
 #[test]
-fn uninstall_user_modes_and_non_tty_purge_guard() {
-    let tmp = TempDirGuard::new("uninstall-user");
-    let home = tmp.path().join("home");
-    let xdg_cfg = tmp.path().join("xdg-cfg");
-    let xdg_state = tmp.path().join("xdg-state");
-    let xdg_data = tmp.path().join("xdg-data");
-    let bin_dir = home.join(".local").join("bin");
-    let cfg_dir = xdg_cfg.join("cordtui");
-    let state_dir = xdg_state.join("cordtui");
-    let data_dir = xdg_data.join("cordtui");
-    let concord_data = data_dir.join("concord");
-
-    let populate = || {
-        for d in [&bin_dir, &cfg_dir, &state_dir, &concord_data] {
-            fs::create_dir_all(d).expect("mkdir");
-        }
-        copy_test_cordtui(&bin_dir.join("cordtui"));
-        fs::write(bin_dir.join("concord"), b"fake-concord").expect("write concord");
-        fs::write(cfg_dir.join("app.toml"), b"[backend]\n").expect("write app.toml");
-        fs::write(state_dir.join("cordtui.log"), b"log").expect("write log");
-        fs::write(concord_data.join("runtime.dat"), b"rt").expect("write rt");
-    };
-
-    // 1. 非 TTY 下 --purge 未传 --yes 必须拒绝且保留所有数据
-    populate();
-    let refused = Command::new(env!("CARGO_BIN_EXE_cordtui"))
-        .stdin(Stdio::null())
-        .env("HOME", &home)
-        .env("XDG_CONFIG_HOME", &xdg_cfg)
-        .env("XDG_STATE_HOME", &xdg_state)
-        .env("XDG_DATA_HOME", &xdg_data)
-        .args(["uninstall", "--mode", "user", "--purge"])
-        .output()
-        .expect("run refused purge");
-    assert!(
-        !refused.status.success(),
-        "--purge without --yes must fail on non-TTY"
-    );
-    assert!(String::from_utf8_lossy(&refused.stderr).contains("--yes"));
-    assert!(cfg_dir.join("app.toml").exists());
-    assert!(bin_dir.join("cordtui").exists());
-
-    // 2. --mode user --keep-concord：删除 cordtui，保留 concord 与配置/状态
-    let keep = Command::new(env!("CARGO_BIN_EXE_cordtui"))
-        .stdin(Stdio::null())
-        .env("HOME", &home)
-        .env("XDG_CONFIG_HOME", &xdg_cfg)
-        .env("XDG_STATE_HOME", &xdg_state)
-        .env("XDG_DATA_HOME", &xdg_data)
-        .args(["uninstall", "--mode", "user", "--keep-concord"])
-        .output()
-        .expect("run keep-concord uninstall");
-    assert!(
-        keep.status.success(),
-        "stderr={}",
-        String::from_utf8_lossy(&keep.stderr)
-    );
-    assert!(!bin_dir.join("cordtui").exists());
-    assert!(bin_dir.join("concord").exists());
-    assert!(concord_data.exists());
-    assert!(cfg_dir.join("app.toml").exists());
-    assert!(state_dir.join("cordtui.log").exists());
-
-    // 3. 默认 --mode user（保留配置与状态，删除 cordtui 与 concord）
-    populate();
-    let default_un = Command::new(env!("CARGO_BIN_EXE_cordtui"))
-        .stdin(Stdio::null())
-        .env("HOME", &home)
-        .env("XDG_CONFIG_HOME", &xdg_cfg)
-        .env("XDG_STATE_HOME", &xdg_state)
-        .env("XDG_DATA_HOME", &xdg_data)
-        .args(["uninstall", "--mode", "user"])
-        .output()
-        .expect("run default user uninstall");
-    assert!(
-        default_un.status.success(),
-        "stderr={}",
-        String::from_utf8_lossy(&default_un.stderr)
-    );
-    assert!(!bin_dir.join("cordtui").exists());
-    assert!(!bin_dir.join("concord").exists());
-    assert!(!concord_data.exists());
-    assert!(cfg_dir.join("app.toml").exists());
-    assert!(state_dir.join("cordtui.log").exists());
-
-    // 4. --mode user --purge --yes（彻底清除所有目录与二进制；甚至直接从被删除的二进制运行自身！）
-    populate();
-    let self_bin = bin_dir.join("cordtui");
-    let purge_un = Command::new(&self_bin)
-        .stdin(Stdio::null())
-        .env("HOME", &home)
-        .env("XDG_CONFIG_HOME", &xdg_cfg)
-        .env("XDG_STATE_HOME", &xdg_state)
-        .env("XDG_DATA_HOME", &xdg_data)
-        .args(["uninstall", "--mode", "user", "--purge", "--yes"])
-        .output()
-        .expect("run purge uninstall");
-    assert!(
-        purge_un.status.success(),
-        "stderr={}",
-        String::from_utf8_lossy(&purge_un.stderr)
-    );
-    assert!(!bin_dir.join("cordtui").exists());
-    assert!(!bin_dir.join("concord").exists());
-    assert!(!cfg_dir.exists());
-    assert!(!state_dir.exists());
-    assert!(!data_dir.exists());
-}
-
-#[test]
-fn uninstall_system_isolated_root_removes_units_bins_and_purges_dirs() {
+fn uninstall_non_tty_purge_guard_and_system_isolated_root() {
     let tmp = TempDirGuard::new("uninstall-system");
     let root = tmp.path();
     let sys_units = root.join("etc/systemd/system");
@@ -740,10 +623,7 @@ fn uninstall_system_isolated_root_removes_units_bins_and_purges_dirs() {
     ] {
         fs::create_dir_all(d).expect("mkdir sys fixture");
     }
-    fs::write(sys_units.join("concord.service"), b"[Unit]\n").expect("write unit");
     fs::write(sys_units.join("cordd.service"), b"[Unit]\n").expect("write unit");
-    fs::write(sys_units.join("cordtui-update.service"), b"[Unit]\n").expect("write unit");
-    fs::write(sys_units.join("cordtui-update.timer"), b"[Unit]\n").expect("write unit");
     fs::write(local_bin.join("cordtui"), b"bin").expect("write cordtui");
     fs::write(local_bin.join("cordd"), b"bin").expect("write cordd");
     fs::write(local_bin.join("concord"), b"bin").expect("write concord");
@@ -771,19 +651,29 @@ fn uninstall_system_isolated_root_removes_units_bins_and_purges_dirs() {
         stdin_is_tty: false,
     };
 
+    // 非 TTY 下 --purge 未传 --yes 必须拒绝且保留所有数据
+    let refused_args = cordtui_app::cli::Cli::try_parse_from(["cordtui", "uninstall", "--purge"])
+        .expect("parse refused args");
+    let Some(cordtui_app::cli::Command::Uninstall(refused_uninstall)) = refused_args.command else {
+        panic!("expected Uninstall command");
+    };
+    let mut refused_out = Vec::new();
+    let mut refused_in = Cursor::new(Vec::<u8>::new());
+    let err = execute_uninstall(&refused_uninstall, &ctx, &mut refused_out, &mut refused_in)
+        .expect_err("non-tty purge without --yes must fail");
+    assert!(err.to_string().contains("--yes"));
+    assert!(local_bin.join("cordtui").exists());
+    assert!(etc_cordtui.exists());
+
     // 默认保留 /etc/cordtui 与 /var/lib/cordtui
-    let args = cordtui_app::cli::Cli::try_parse_from(["cordtui", "uninstall", "--mode", "system"])
-        .expect("parse args");
+    let args = cordtui_app::cli::Cli::try_parse_from(["cordtui", "uninstall"]).expect("parse args");
     let Some(cordtui_app::cli::Command::Uninstall(uninstall_args)) = args.command else {
         panic!("expected Uninstall command");
     };
     let mut out = Vec::new();
     let mut input = Cursor::new(Vec::<u8>::new());
     execute_uninstall(&uninstall_args, &ctx, &mut out, &mut input).expect("system uninstall");
-    assert!(!sys_units.join("concord.service").exists());
     assert!(!sys_units.join("cordd.service").exists());
-    assert!(!sys_units.join("cordtui-update.service").exists());
-    assert!(!sys_units.join("cordtui-update.timer").exists());
     assert!(!local_bin.join("cordtui").exists());
     assert!(!local_bin.join("cordd").exists());
     assert!(!local_bin.join("concord").exists());

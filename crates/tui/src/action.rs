@@ -4,11 +4,11 @@ use std::collections::HashMap;
 
 use cordtui_domain::{
     BackendError, CaptureOverview, ConfigReloadSource, ConnectionSnapshot, CoreRuntimeInfo,
-    CoreVersion, DnsQueryRecord, DnsQueryResult, ExitIpInfo, GeneralConfig, GeneralPatch, LogEntry,
-    LogLevel, MemorySample, MitmCaInfo, MitmStatus, ProfileEntry, ProfileValidationReport,
-    ProviderCatalog, ProxyCatalog, RuleItem, ServiceProbeResult, StreamEvent, SystemProxyStatus,
-    TailnetStatus, TrafficRange, TrafficSample, TrafficStatsReport, TunnelMode, UiLanguage,
-    ValidationWarning,
+    CoreVersion, DaemonSettings, DnsQueryRecord, DnsQueryResult, ExitIpInfo, GeneralConfig,
+    GeneralPatch, LogEntry, LogLevel, MemorySample, MitmCaInfo, MitmStatus, ProfileEntry,
+    ProfileValidationReport, ProviderCatalog, ProxyCatalog, RuleItem, ServiceProbeResult,
+    StreamEvent, SystemProxyStatus, TailnetStatus, TrafficRange, TrafficSample, TrafficStatsReport,
+    TunnelMode, UiLanguage, ValidationWarning,
 };
 
 use crate::hit_map::ScrollRegion;
@@ -190,6 +190,10 @@ pub enum ModalState {
         error: Option<String>,
     },
     EditPort {
+        value: String,
+        error: Option<String>,
+    },
+    EditUpdateInterval {
         value: String,
         error: Option<String>,
     },
@@ -560,18 +564,22 @@ pub enum Action {
     SetLogMinLevel(LogLevel),
     ClearLogs,
 
-    // Tools -> Tailscale 专属（路线 2）
+    // Tools -> Tailscale 专属
     SelectTailnetPeer {
         index: usize,
         toggle_exit_node: bool,
     },
     ClearTailnetExitNode,
 
-    // Tools -> MITM 专属（路线 2）
+    // Tools -> MITM 专属
     ToggleMitmCapture,
     SetMitmCapture(bool),
     GenerateMitmCa,
     SelectMitmExchange(usize),
+
+    // Tools -> 设置 -> 订阅自动更新间隔
+    SetSubscriptionUpdateInterval(u64),
+    OpenUpdateIntervalModal,
 
     // 通用滚动与终端事件
     Scroll {
@@ -701,6 +709,11 @@ pub enum BackendEvent {
         result: Result<(), BackendError>,
     },
     MitmCaGenerated(Result<MitmCaInfo, BackendError>),
+    DaemonSettingsLoaded(Result<DaemonSettings, BackendError>),
+    DaemonSettingsSaved {
+        settings: DaemonSettings,
+        result: Result<(), BackendError>,
+    },
 }
 
 /// 状态机归约产生的异步副作用指令，由 `EffectExecutor` 在后台任务执行。
@@ -797,4 +810,6 @@ pub enum Effect {
     LoadMitmStatus,
     SetMitmCapture(bool),
     GenerateMitmCa,
+    LoadDaemonSettings,
+    SetDaemonSettings(DaemonSettings),
 }

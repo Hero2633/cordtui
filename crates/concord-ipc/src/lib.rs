@@ -1,4 +1,4 @@
-//! Concord 路线 2 原生 IPC 协议客户端库。
+//! Concord 原生 IPC 协议客户端库。
 //!
 //! 精确对接上游 `concord-net/concord`（`PROTOCOL_VERSION = 1`）：
 //! - `concord-ipc/1` 双向 HMAC-SHA256 握手认证（`auth`）；

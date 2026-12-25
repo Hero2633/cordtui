@@ -11,7 +11,7 @@ use cordtui_domain::{
 
 use crate::frame::{exchange_unary, unexpected_response};
 
-/// 路线 2 守护进程远程配置仓库代理，实现 `cordtui_domain::ProfileStore`。
+/// 守护进程远程配置仓库代理，实现 `cordtui_domain::ProfileStore`。
 #[derive(Debug, Clone)]
 pub struct DaemonProfileStore {
     socket_path: PathBuf,

@@ -1,5 +1,5 @@
 //! 页面 4：请求分析工作台（Requests — 1:1 复刻 FlClash 双栏布局）。
-//! - 严格按需订阅 `/connections`（进入开启、切离立即取消）并喂入 `TrafficLedger`。
+//! - 严格按需订阅连接流（进入开启、切离立即取消）。
 //! - 左栏（34%）：`[ 连接 ]` / `[ DNS ]` 切换 + 活跃连接列表 / 主动 DNS 查询记录列表。
 //! - 右栏（66%）：行 1 抓包概览（4 等分微卡）、行 2 实时吞吐 + 分流与质量、行 3 热点主机排行（按连接/按流量）。
 
@@ -421,8 +421,8 @@ fn render_left_dns(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_
                 } else {
                     t(
                         lang,
-                        "按 n 或点击 [ + 查询 ] 发起实时解析（实时 DNS 流需路线 2）",
-                        "Press n or [ + Query ] to lookup (live DNS stream requires Route 2)",
+                        "按 n 或点击 [ + 查询 ] 发起实时解析（当前内核未启用实时 DNS 流）",
+                        "Press n or [ + Query ] to lookup (live DNS stream not enabled in core)",
                     )
                 },
                 theme::muted_style(),
@@ -566,7 +566,7 @@ fn render_right_pane(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_ma
     render_hot_hosts_card(frame, rows[2], state, hit_map);
 }
 
-/// 右栏行 1：抓包概览（4 等分微卡 + 路线 2 MITM 状态胶囊）
+/// 右栏行 1：抓包概览（4 等分微卡 + MITM 状态胶囊）
 fn render_capture_overview(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
     let lang = state.language;
     let block = theme::card_block();
@@ -604,7 +604,7 @@ fn render_capture_overview(frame: &mut Frame<'_>, area: Rect, state: &AppState) 
             format!(
                 " {} {} ",
                 icons::DOT_SOLID,
-                t(lang, "抓包已关闭 (路线 2)", "Capture Off (Route 2)")
+                t(lang, "未启用 MITM", "MITM Disabled")
             ),
             theme::TEXT_MUTED,
         )
@@ -651,17 +651,13 @@ fn render_capture_overview(frame: &mut Frame<'_>, area: Rect, state: &AppState) 
         .split(Rect::new(inner.x, grid_y, inner.width, grid_h));
 
     let active_count = state.connections.snapshot.connections.len();
-    let total_seen = state
-        .traffic_ledger
-        .total_seen_connections()
-        .max(active_count as u64);
+    let total_seen = active_count as u64
+        + state
+            .capture_overview
+            .map_or(0, |ov| ov.total_closed_connections);
     let closed_count = state
         .capture_overview
-        .map(|ov| {
-            ov.total_closed_connections
-                .max(state.traffic_ledger.closed_connections())
-        })
-        .unwrap_or_else(|| state.traffic_ledger.closed_connections());
+        .map_or(0, |ov| ov.total_closed_connections);
 
     let (http_val, http_sub, http_color) = if (state.capabilities.supports_mitm
         || state.capabilities.supports_incremental_streams)
@@ -681,7 +677,7 @@ fn render_capture_overview(frame: &mut Frame<'_>, area: Rect, state: &AppState) 
     } else {
         (
             "--".to_owned(),
-            t(lang, "路线 2 MITM", "Route 2 MITM").to_owned(),
+            t(lang, "内核未启用", "Not enabled").to_owned(),
             theme::TEXT_MUTED,
         )
     };
@@ -694,7 +690,7 @@ fn render_capture_overview(frame: &mut Frame<'_>, area: Rect, state: &AppState) 
     let closed_sub = if state.capabilities.supports_incremental_streams {
         t(lang, "内核统计", "Core")
     } else {
-        t(lang, "附着统计", "Session")
+        t(lang, "当前快照", "Snapshot")
     };
 
     let cards = [

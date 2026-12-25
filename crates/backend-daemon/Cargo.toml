@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Route 2 Unix Domain Socket client backend for cordd control plane"
+description = "Unix Domain Socket client backend for cordd control plane"
 
 [dependencies]
 async-trait = { workspace = true }

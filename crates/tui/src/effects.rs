@@ -142,10 +142,11 @@ impl EffectExecutor {
                 self.spawn_rules_load();
                 self.spawn_providers_load();
                 self.spawn_profiles_load();
-                // 轻量化拉取一次连接快照供 Dashboard 实时连接速览卡与 TrafficLedger 初始化，不开启常驻 /connections WS 流。
+                // 轻量化拉取一次连接快照供 Dashboard 实时连接速览卡初始化，不开启常驻连接流。
                 self.spawn_connections_snapshot();
                 self.spawn_dashboard_probes();
                 self.spawn_sysproxy_load();
+                self.spawn_daemon_settings_load();
                 if caps.supports_core_uptime || caps.supports_engine_control {
                     self.spawn_runtime_info_load();
                 }
@@ -591,6 +592,19 @@ impl EffectExecutor {
                     let _ = tx.send(BackendEvent::MitmCaGenerated(result)).await;
                 });
             }
+            Effect::LoadDaemonSettings => {
+                self.spawn_daemon_settings_load();
+            }
+            Effect::SetDaemonSettings(settings) => {
+                let backend = Arc::clone(&self.backend);
+                let tx = self.event_tx.clone();
+                tokio::spawn(async move {
+                    let result = backend.set_daemon_settings(settings).await;
+                    let _ = tx
+                        .send(BackendEvent::DaemonSettingsSaved { settings, result })
+                        .await;
+                });
+            }
         }
     }
 
@@ -982,6 +996,15 @@ impl EffectExecutor {
                     backend.recent_dns_queries(limit).await,
                 ))
                 .await;
+        });
+    }
+
+    fn spawn_daemon_settings_load(&self) {
+        let backend = Arc::clone(&self.backend);
+        let tx = self.event_tx.clone();
+        tokio::spawn(async move {
+            let result = backend.daemon_settings().await;
+            let _ = tx.send(BackendEvent::DaemonSettingsLoaded(result)).await;
         });
     }
 

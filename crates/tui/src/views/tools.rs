@@ -127,8 +127,8 @@ fn render_menu(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map:
                 "Tailscale",
                 t(
                     lang,
-                    "虚拟组网状态与对端节点（需路线 2 原生 IPC）",
-                    "Mesh network status (requires Route 2 IPC)",
+                    "虚拟组网状态与对端节点（取决于内核能力）",
+                    "Mesh network status (depends on core support)",
                 ),
             ),
         ],
@@ -216,8 +216,8 @@ fn render_menu(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map:
                 t(lang, "备份与恢复", "Backup & Restore"),
                 t(
                     lang,
-                    "配置重载、远程订阅批量更新与状态概览",
-                    "Reload config, batch update subscriptions",
+                    "订阅自动更新间隔、配置重载与批量更新",
+                    "Auto-update interval, reload & batch update",
                 ),
             ),
         ],
@@ -355,7 +355,7 @@ fn render_menu_item_row(
                 }
             } else {
                 (
-                    format!("{} {}", t(lang, "路线 2", "Route 2"), icons::CHEVRON_RIGHT),
+                    format!("{} {}", t(lang, "未启用", "Disabled"), icons::CHEVRON_RIGHT),
                     Style::default().fg(theme::TEXT_MUTED).bg(bg),
                 )
             };
@@ -376,7 +376,7 @@ fn render_menu_item_row(
                     );
                 }
             } else {
-                let txt = format!("{} {}", t(lang, "路线 2", "Route 2"), icons::CHEVRON_RIGHT);
+                let txt = format!("{} {}", t(lang, "未启用", "Disabled"), icons::CHEVRON_RIGHT);
                 render_right_text(
                     frame,
                     row_rect,
@@ -414,11 +414,7 @@ fn render_menu_item_row(
                 }
             } else {
                 (
-                    format!(
-                        "{} {}",
-                        t(lang, "未生成 / 路线 2", "None / Route 2"),
-                        icons::CHEVRON_RIGHT
-                    ),
+                    format!("{} {}", t(lang, "未启用", "Disabled"), icons::CHEVRON_RIGHT),
                     theme::TEXT_MUTED,
                 )
             };
@@ -434,7 +430,7 @@ fn render_menu_item_row(
             let txt = if state.capabilities.supports_mitm {
                 format!("{} {}", t(lang, "已就绪", "Ready"), icons::CHEVRON_RIGHT)
             } else {
-                format!("{} {}", t(lang, "路线 2", "Route 2"), icons::CHEVRON_RIGHT)
+                format!("{} {}", t(lang, "未启用", "Disabled"), icons::CHEVRON_RIGHT)
             };
             render_right_text(
                 frame,
@@ -1318,7 +1314,7 @@ fn tailnet_state_label(state: &TailnetState, lang: UiLanguage) -> &'static str {
     }
 }
 
-/// 二级子页 5：核心 -> Tailscale（路线 2 解锁完整组网面板与 Exit Node 切换，路线 1 展示能力说明）
+/// 二级子页 5：核心 -> Tailscale（若当前内核未启用此功能则展示中性说明）
 fn render_tailscale(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map: &mut HitMap) {
     let lang = state.language;
     if !state.capabilities.supports_tailnet {
@@ -1335,8 +1331,8 @@ fn render_tailscale(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit
                     icons::DOT_SOLID,
                     t(
                         lang,
-                        "当前处于路线 1 独立 REST/WS 模式",
-                        "Running in Route 1 standalone REST/WS mode"
+                        "当前内核未启用此功能",
+                        "This feature is not enabled in the current core"
                     )
                 ),
                 theme::status_warn_style(),
@@ -1344,13 +1340,13 @@ fn render_tailscale(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit
             Line::from(""),
             Line::from(t(
                 lang,
-                "Concord 独立 REST 控制面未暴露 mesh.watch 组网状态接口。",
-                "Standalone REST controller does not expose mesh.watch endpoints.",
+                "当前连接的 Concord 内核未报告 Tailnet 虚拟组网能力。",
+                "The connected Concord core does not advertise Tailnet mesh support.",
             )),
             Line::from(t(
                 lang,
-                "升级至路线 2（cordd 守护进程 + 原生 JSON-RPC 2.0 IPC）后，本页将自动解锁 Tailnet 本机在线状态、Peer 列表与子网路由。",
-                "Upgrade to Route 2 (cordd + native JSON-RPC 2.0 IPC) to unlock Tailnet peer status and subnet routes.",
+                "如需使用 Tailnet 在线状态、Peer 列表与出口节点切换，请升级或启用支持 mesh.watch 的内核构建。",
+                "Use a Concord build with mesh.watch enabled to unlock peer status and exit nodes.",
             )),
         ];
         frame.render_widget(
@@ -1703,7 +1699,7 @@ fn render_tailscale(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit
     }
 }
 
-/// 二级子页 6：MITM 抓包控制、CA 证书与近期 HTTP 会话（路线 2 解锁完整实视图，路线 1 展示能力说明）
+/// 二级子页 6：MITM 抓包控制、CA 证书与近期 HTTP 会话（若当前内核未启用此功能则展示中性说明）
 fn render_mitm(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map: &mut HitMap) {
     let lang = state.language;
     if !state.capabilities.supports_mitm {
@@ -1720,8 +1716,8 @@ fn render_mitm(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map:
                     icons::DOT_SOLID,
                     t(
                         lang,
-                        "MITM HTTPS 解密与抓包需路线 2 原生 IPC 解锁",
-                        "MITM HTTPS decryption requires Route 2 native IPC"
+                        "当前内核未启用此功能",
+                        "This feature is not enabled in the current core"
                     )
                 ),
                 theme::status_warn_style(),
@@ -1734,8 +1730,8 @@ fn render_mitm(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map:
             )),
             Line::from(t(
                 lang,
-                "路线 1 下可通过「请求」页实时观察连接分流、热点主机与主动 DNS 解析，或通过「工具 -> 核心 -> 运行日志」排障。",
-                "In Route 1, use Requests for live connections/hot hosts/DNS queries and Tools -> Core -> Logs for diagnostics.",
+                "当前连接的 Concord 内核未启用 MITM 能力；您仍可在「请求」页实时查看连接分流、热点主机与 DNS 解析，或在「运行日志」排障。",
+                "MITM is not enabled in the current core. You can still inspect connections, hot hosts, DNS queries, and Logs.",
             )),
         ];
         frame.render_widget(
@@ -2158,7 +2154,7 @@ fn render_keybindings(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_m
     );
 }
 
-/// 二级子页 9：设置 -> 备份与恢复（配置重载、订阅批量更新与状态）
+/// 二级子页 9：设置 -> 备份与恢复（订阅自动更新间隔、配置重载、批量更新与状态）
 fn render_backup(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_map: &mut HitMap) {
     let lang = state.language;
     let block = theme::card_block();
@@ -2174,7 +2170,19 @@ fn render_backup(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_map: &
         .iter()
         .find(|p| p.active)
         .map(|p| p.name.as_str())
-        .unwrap_or(t(lang, "未激活 / 外部配置", "None / External"));
+        .unwrap_or(t(lang, "未导入 / 未激活", "None / Not Imported"));
+
+    let interval_secs = state.daemon_settings.subscription_update_interval_secs;
+    let interval_desc = if interval_secs == 0 {
+        t(lang, "关闭", "Off").to_owned()
+    } else if interval_secs % 3600 == 0 {
+        match lang {
+            UiLanguage::ZhCn => format!("每 {} 小时", interval_secs / 3600),
+            UiLanguage::EnUs => format!("Every {}h", interval_secs / 3600),
+        }
+    } else {
+        format!("{interval_secs}s")
+    };
 
     let lines = vec![
         Line::from(Span::styled(
@@ -2190,18 +2198,76 @@ fn render_backup(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_map: &
             t(lang, "份已存储配置", "stored")
         )),
         Line::from(format!(
-            "  {}: {}",
+            "  {}: /etc/cordtui/",
             t(lang, "配置存储目录", "Config storage"),
-            "$XDG_CONFIG_HOME/cordtui/"
+        )),
+        Line::from(format!(
+            "  {}: {}",
+            t(lang, "订阅自动更新间隔", "Auto-update interval"),
+            interval_desc
         )),
     ];
     frame.render_widget(
         Paragraph::new(lines).style(theme::card_style()),
-        Rect::new(inner.x, inner.y, inner.width, 4.min(inner.height)),
+        Rect::new(inner.x, inner.y, inner.width, 5.min(inner.height)),
     );
 
-    if inner.height >= 6 {
-        let btn_y = inner.y + 5;
+    // 订阅自动更新间隔预设胶囊（持久化到 cordd，键盘 h/l/Enter 与鼠标均可操作）
+    if inner.height >= 7 {
+        let interval_y = inner.y + 6;
+        let presets: &[(u64, &str)] = &[
+            (0, t(lang, "关闭", "Off")),
+            (21_600, "6h"),
+            (43_200, "12h"),
+            (86_400, "24h"),
+        ];
+        let mut x = inner.x;
+        let max_x = inner.x + inner.width;
+        let label = format!("  {} ", t(lang, "自动更新:", "Auto-update:"));
+        let label_w = (theme::display_width(&label) as u16).min(max_x.saturating_sub(x));
+        if label_w > 0 {
+            frame.render_widget(
+                Paragraph::new(Span::styled(label, theme::secondary_text_style()))
+                    .style(theme::card_style()),
+                Rect::new(x, interval_y, label_w, 1),
+            );
+            x = x.saturating_add(label_w);
+        }
+
+        let is_preset = presets.iter().any(|(secs, _)| *secs == interval_secs);
+        for &(secs, text) in presets {
+            let pill = format!("[ {text} ]");
+            let w = (theme::display_width(&pill) as u16).min(max_x.saturating_sub(x));
+            if w == 0 {
+                break;
+            }
+            let st = if interval_secs == secs {
+                theme::pill_accent_style()
+            } else {
+                theme::pill_subtle_style()
+            };
+            let rect = Rect::new(x, interval_y, w, 1);
+            frame.render_widget(Paragraph::new(Span::styled(pill, st)), rect);
+            hit_map.register(rect, MouseTarget::ToolsUpdateIntervalPreset(secs));
+            x = x.saturating_add(w).saturating_add(1);
+        }
+
+        let custom_label = format!("[ {} ]", t(lang, "自定义", "Custom"));
+        let cw = (theme::display_width(&custom_label) as u16).min(max_x.saturating_sub(x));
+        if cw > 0 {
+            let st = if !is_preset && interval_secs > 0 {
+                theme::pill_accent_style()
+            } else {
+                theme::pill_subtle_style()
+            };
+            let rect = Rect::new(x, interval_y, cw, 1);
+            frame.render_widget(Paragraph::new(Span::styled(custom_label, st)), rect);
+            hit_map.register(rect, MouseTarget::ToolsUpdateIntervalCustom);
+        }
+    }
+
+    if inner.height >= 9 {
+        let btn_y = inner.y + 8;
         let btns = [
             (
                 format!("[ {} ]", t(lang, "重载当前配置", "Reload Active")),

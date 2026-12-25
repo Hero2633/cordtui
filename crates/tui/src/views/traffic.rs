@@ -1,5 +1,5 @@
-//! 页面 5：流量统计大屏（Traffic — 1:1 复刻 FlClash 日/周/月 + 双色堆叠柱状图 + 应用/域名/节点三榜）。
-//! 由 `crates/domain` `TrafficLedger` 实时聚合驱动，客户端附着采样口径清晰标注。
+//! 页面 5：流量统计大屏（Traffic — 日/周/月 + 双色堆叠柱状图 + 应用/域名/节点三榜）。
+//! 由 `cordd` 守护进程持久化 24h 流量账本驱动。
 
 use cordtui_domain::{
     TrafficBucket, TrafficRange, TrafficRankItem, TrafficStatsReport, UiLanguage,

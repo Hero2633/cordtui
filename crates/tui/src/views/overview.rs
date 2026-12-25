@@ -267,7 +267,7 @@ fn render_status_card(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_m
         );
     }
 
-    // 底部行：内核精确运行时长（路线 2）或会话时长（路线 1）+ 组织 / 引擎异常摘要
+    // 底部行：内核精确运行时长 + 组织 / 引擎异常摘要
     if content_area.height >= 4 {
         let foot_y = content_area.y + content_area.height - 1;
         let foot_row = Rect::new(content_area.x, foot_y, content_area.width, 1);
@@ -279,10 +279,7 @@ fn render_status_card(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_m
         } else {
             match state.core_uptime_secs() {
                 Some(secs) => (t(lang, "内核", "Core"), theme::format_duration_hms(secs)),
-                None => (
-                    t(lang, "时长", "Session"),
-                    theme::format_duration_hms(state.session_uptime_secs()),
-                ),
+                None => (t(lang, "内核", "Core"), "--".to_owned()),
             }
         };
         let fault_hint = state
@@ -321,7 +318,7 @@ fn render_status_card(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_m
         );
     }
 
-    // 右侧纯色块暖琥珀橙运行状态方块徽章（零框线字符，路线 2 点击启停核心引擎）
+    // 右侧纯色块暖琥珀橙运行状态方块徽章（零框线字符，点击启停核心引擎）
     if let Some(emblem) = emblem_area {
         let (fg, bg, label) = if engine_running {
             (theme::TEXT_ON_ACCENT, theme::ACCENT, "  ON ")
@@ -777,6 +774,44 @@ fn render_profile_card(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_
         .iter()
         .find(|p| p.active)
         .or_else(|| state.profiles.entries.first());
+
+    if state.has_no_profiles() {
+        hit_map.register(area, MouseTarget::Tab(crate::action::Tab::Profiles));
+        let title = t(lang, "尚未导入配置", "No Profile Imported");
+        frame.render_widget(
+            Paragraph::new(Span::styled(
+                theme::truncate_display(title, usize::from(inner.width)),
+                theme::status_warn_style(),
+            ))
+            .style(theme::card_style()),
+            Rect::new(inner.x, inner.y, inner.width, 1),
+        );
+        if inner.height >= 2 {
+            let hint = t(
+                lang,
+                "请到「配置」页导入订阅",
+                "Go to Profiles to import a subscription",
+            );
+            frame.render_widget(
+                Paragraph::new(Span::styled(
+                    theme::truncate_display(hint, usize::from(inner.width)),
+                    theme::muted_style(),
+                ))
+                .style(theme::card_style()),
+                Rect::new(inner.x, inner.y + 1, inner.width, 1),
+            );
+        }
+        if inner.height >= 4 {
+            let btn = format!("[ {} › ]", t(lang, "前往配置页", "Open Profiles"));
+            let btn_y = inner.y + inner.height - 1;
+            let btn_w = (theme::display_width(&btn) as u16).min(inner.width);
+            frame.render_widget(
+                Paragraph::new(Span::styled(btn, theme::pill_accent_style())),
+                Rect::new(inner.x, btn_y, btn_w, 1),
+            );
+        }
+        return;
+    }
 
     let refresh_label = format!("[ {} ]", t(lang, "更新", "Upd"));
     let refresh_w = theme::display_width(&refresh_label) as u16;
@@ -1311,7 +1346,7 @@ fn render_activity_preview_card(
                     Paragraph::new(Span::styled(
                         t(
                             lang,
-                            "附着期间暂无观察到的连接记录（点击进入请求页）",
+                            "暂无近期连接记录（点击进入请求页）",
                             "No recent requests observed yet (click for Requests)",
                         ),
                         theme::muted_style(),

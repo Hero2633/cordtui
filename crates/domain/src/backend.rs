@@ -27,16 +27,11 @@ pub struct BackendCapabilities {
 }
 
 impl BackendCapabilities {
-    pub fn rest_standalone() -> Self {
+    /// 守护进程原生能力基线（实际运行时由 `cordd` 按 Concord 内核真实支持情况动态裁剪）。
+    pub fn daemon_native() -> Self {
         Self {
             supports_tun_toggle: true,
             supports_config_reload: true,
-            ..Self::default()
-        }
-    }
-
-    pub fn daemon_native() -> Self {
-        Self {
             supports_incremental_streams: true,
             supports_dns_watch: true,
             supports_mitm: true,
@@ -44,7 +39,6 @@ impl BackendCapabilities {
             supports_persistent_traffic: true,
             supports_core_uptime: true,
             supports_engine_control: true,
-            ..Self::rest_standalone()
         }
     }
 }
@@ -104,7 +98,7 @@ impl<T> Drop for StreamSubscription<T> {
     }
 }
 
-/// 路线 1（REST/WS）与路线 2（Daemon/JSON-RPC）共享的统一后端契约。
+/// 对接 `cordd` 守护进程控制面的统一后端契约。
 #[async_trait]
 pub trait CoreBackend: Send + Sync {
     fn capabilities(&self) -> BackendCapabilities;
@@ -238,5 +232,13 @@ pub trait CoreBackend: Send + Sync {
 
     async fn stop_engine(&self) -> Result<(), BackendError> {
         Err(BackendError::Unsupported("engine control"))
+    }
+
+    async fn daemon_settings(&self) -> Result<DaemonSettings, BackendError> {
+        Err(BackendError::Unsupported("daemon settings"))
+    }
+
+    async fn set_daemon_settings(&self, _settings: DaemonSettings) -> Result<(), BackendError> {
+        Err(BackendError::Unsupported("daemon settings"))
     }
 }

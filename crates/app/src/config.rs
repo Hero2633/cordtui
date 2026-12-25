@@ -1,4 +1,5 @@
-//! 应用配置模型、`app.toml` 读写（`0600` 权限保护）及 `CLI > env > app.toml > default` 合并逻辑。
+//! 应用配置模型、可选 `app.toml` 读写（`0600` 权限保护）及 `CLI > env > app.toml > default` 合并逻辑。
+//! 系统仅通过 `/run/cordtui/ctl.sock` 连接 `cordd`；`app.toml` 完全可选，不存在时直接使用安全默认值。
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -7,16 +8,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{Context, Result, bail};
 use cordtui_backend_daemon::{DEFAULT_DAEMON_SOCKET_SYSTEM, DaemonBackendConfig};
-use cordtui_backend_rest::{RestBackendConfig, default_exit_ip_urls};
 use cordtui_domain::{BackendCapabilities, ServiceProbeTarget, UiLanguage, default_service_probes};
-use cordtui_profile_store::{ProfileStoreConfig, StorePaths};
 use cordtui_tui::TuiConfig;
 
 use crate::cli::Cli;
 
-pub const DEFAULT_BACKEND_MODE: &str = "rest";
 pub const DEFAULT_SYSTEM_DAEMON_SOCKET: &str = DEFAULT_DAEMON_SOCKET_SYSTEM;
-pub const DEFAULT_CONTROLLER_URL: &str = "http://127.0.0.1:9090";
 pub const DEFAULT_CONCORD_BIN: &str = "concord";
 pub const DEFAULT_REQUEST_TIMEOUT_MS: u64 = 10_000;
 pub const DEFAULT_DELAY_TEST_TIMEOUT_MS: u32 = 5_000;
@@ -29,68 +26,12 @@ pub const SYSTEM_APP_CONFIG_PATH: &str = "/etc/cordtui/app.toml";
 
 static SAVE_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
-/// 后端运行模式。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum BackendMode {
-    #[default]
-    Rest,
-    Daemon,
-}
-
-impl BackendMode {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Rest => "rest",
-            Self::Daemon => "daemon",
-        }
-    }
-
-    pub fn parse(raw: &str) -> Result<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "rest" => Ok(Self::Rest),
-            "daemon" => Ok(Self::Daemon),
-            other => bail!("unsupported backend.mode '{other}': expected 'rest' or 'daemon'"),
-        }
-    }
-}
-
-/// 部署目录模式：用户级 XDG 目录或系统级 systemd 目录。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum DeploymentMode {
-    #[default]
-    User,
-    System,
-}
-
-impl DeploymentMode {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::User => "user",
-            Self::System => "system",
-        }
-    }
-
-    pub fn parse(raw: &str) -> Result<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "user" => Ok(Self::User),
-            "system" => Ok(Self::System),
-            other => bail!("unsupported backend.deployment '{other}': expected 'user' or 'system'"),
-        }
-    }
-}
-
-/// `[backend]` 合并后的运行配置。
+/// `[backend]` 合并后的运行配置（仅连接 `cordd` Unix Socket）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BackendSettings {
-    pub mode: BackendMode,
     pub socket: PathBuf,
-    pub controller: String,
-    pub controller_addr: String,
-    pub secret: Option<String>,
     pub concord_bin: PathBuf,
     pub request_timeout_ms: u64,
-    pub deployment: DeploymentMode,
-    pub store_paths: StorePaths,
 }
 
 /// `[ui]` 合并后的运行配置。
@@ -103,7 +44,6 @@ pub struct UiSettings {
     pub mouse_enabled: bool,
     pub language: UiLanguage,
     pub probe_exit_ip: bool,
-    pub exit_ip_urls: Option<Vec<String>>,
     pub service_probes: Vec<ServiceProbeTarget>,
 }
 
@@ -124,22 +64,14 @@ pub struct AppConfig {
 }
 
 impl AppConfig {
-    /// 基于给定环境构造安全默认配置（不依赖磁盘上已有 `app.toml`）。
+    /// 基于给定环境构造零配置默认值（不依赖磁盘上存在 `app.toml`）。
     pub fn default_for_env(env: &EnvVars) -> Self {
-        let store_paths = StorePaths::user_from_env(env.xdg_config_home.clone(), env.home.clone());
-        let socket = default_daemon_socket_path(DeploymentMode::User, env, &store_paths, false);
         Self {
             config_path: None,
             backend: BackendSettings {
-                mode: BackendMode::Rest,
-                socket,
-                controller: DEFAULT_CONTROLLER_URL.to_owned(),
-                controller_addr: "127.0.0.1:9090".to_owned(),
-                secret: None,
+                socket: PathBuf::from(DEFAULT_SYSTEM_DAEMON_SOCKET),
                 concord_bin: PathBuf::from(DEFAULT_CONCORD_BIN),
                 request_timeout_ms: DEFAULT_REQUEST_TIMEOUT_MS,
-                deployment: DeploymentMode::User,
-                store_paths,
             },
             ui: UiSettings {
                 delay_test_url: None,
@@ -149,7 +81,6 @@ impl AppConfig {
                 mouse_enabled: DEFAULT_MOUSE_ENABLED,
                 language: UiLanguage::ZhCn,
                 probe_exit_ip: DEFAULT_PROBE_EXIT_IP,
-                exit_ip_urls: None,
                 service_probes: default_service_probes(),
             },
             logging: LoggingSettings {
@@ -159,17 +90,12 @@ impl AppConfig {
         }
     }
 
-    /// 校验当前后端模式配置是否合法（路线 1 `rest` 与路线 2 `daemon` 均已支持）。
-    pub fn ensure_supported_backend(&self) -> Result<()> {
-        match self.backend.mode {
-            BackendMode::Rest => Ok(()),
-            BackendMode::Daemon => {
-                if self.backend.socket.as_os_str().is_empty() {
-                    bail!("backend.mode = \"daemon\" requires a non-empty [backend].socket path");
-                }
-                Ok(())
-            }
+    /// 校验当前配置是否合法。
+    pub fn ensure_valid(&self) -> Result<()> {
+        if self.backend.socket.as_os_str().is_empty() {
+            bail!("a non-empty [backend].socket path is required");
         }
+        Ok(())
     }
 
     pub fn to_daemon_backend_config(&self) -> DaemonBackendConfig {
@@ -177,29 +103,6 @@ impl AppConfig {
             socket_path: self.backend.socket.clone(),
             request_timeout_ms: self.backend.request_timeout_ms,
             fallback_capabilities: BackendCapabilities::daemon_native(),
-        }
-    }
-
-    pub fn to_rest_backend_config(&self) -> RestBackendConfig {
-        RestBackendConfig {
-            base_url: self.backend.controller.clone(),
-            secret: self.backend.secret.clone(),
-            request_timeout_ms: self.backend.request_timeout_ms,
-            exit_ip_urls: self
-                .ui
-                .exit_ip_urls
-                .clone()
-                .filter(|urls| !urls.is_empty())
-                .unwrap_or_else(default_exit_ip_urls),
-        }
-    }
-
-    pub fn to_profile_store_config(&self) -> ProfileStoreConfig {
-        ProfileStoreConfig {
-            paths: self.backend.store_paths.clone(),
-            concord_bin: self.backend.concord_bin.clone(),
-            controller_addr: self.backend.controller_addr.clone(),
-            controller_secret: self.backend.secret.clone().unwrap_or_default(),
         }
     }
 
@@ -222,20 +125,9 @@ impl AppConfig {
 
         let mut backend = toml::Table::new();
         backend.insert(
-            "mode".to_owned(),
-            toml::Value::String(self.backend.mode.as_str().to_owned()),
-        );
-        backend.insert(
             "socket".to_owned(),
             toml::Value::String(self.backend.socket.to_string_lossy().into_owned()),
         );
-        backend.insert(
-            "controller".to_owned(),
-            toml::Value::String(self.backend.controller.clone()),
-        );
-        if let Some(secret) = self.backend.secret.as_deref() {
-            backend.insert("secret".to_owned(), toml::Value::String(secret.to_owned()));
-        }
         backend.insert(
             "concord_bin".to_owned(),
             toml::Value::String(self.backend.concord_bin.to_string_lossy().into_owned()),
@@ -244,40 +136,6 @@ impl AppConfig {
             "request_timeout_ms".to_owned(),
             toml::Value::Integer(
                 i64::try_from(self.backend.request_timeout_ms).unwrap_or(i64::MAX),
-            ),
-        );
-        backend.insert(
-            "deployment".to_owned(),
-            toml::Value::String(self.backend.deployment.as_str().to_owned()),
-        );
-        backend.insert(
-            "config_dir".to_owned(),
-            toml::Value::String(
-                self.backend
-                    .store_paths
-                    .config_dir
-                    .to_string_lossy()
-                    .into_owned(),
-            ),
-        );
-        backend.insert(
-            "state_dir".to_owned(),
-            toml::Value::String(
-                self.backend
-                    .store_paths
-                    .state_dir
-                    .to_string_lossy()
-                    .into_owned(),
-            ),
-        );
-        backend.insert(
-            "active_config_path".to_owned(),
-            toml::Value::String(
-                self.backend
-                    .store_paths
-                    .active_config_path
-                    .to_string_lossy()
-                    .into_owned(),
             ),
         );
         root.insert("backend".to_owned(), toml::Value::Table(backend));
@@ -313,12 +171,6 @@ impl AppConfig {
             "probe_exit_ip".to_owned(),
             toml::Value::Boolean(self.ui.probe_exit_ip),
         );
-        if let Some(urls) = self.ui.exit_ip_urls.as_ref() {
-            ui.insert(
-                "exit_ip_urls".to_owned(),
-                toml::Value::Array(urls.iter().cloned().map(toml::Value::String).collect()),
-            );
-        }
         if self.ui.service_probes != default_service_probes() {
             let probes = self
                 .ui
@@ -355,19 +207,11 @@ impl AppConfig {
 pub struct EnvVars {
     pub xdg_config_home: Option<PathBuf>,
     pub xdg_state_home: Option<PathBuf>,
-    pub xdg_runtime_dir: Option<PathBuf>,
     pub home: Option<PathBuf>,
     pub config: Option<PathBuf>,
-    pub backend_mode: Option<String>,
     pub socket: Option<PathBuf>,
-    pub controller: Option<String>,
-    pub secret: Option<String>,
     pub concord_bin: Option<PathBuf>,
     pub request_timeout_ms: Option<String>,
-    pub config_dir: Option<PathBuf>,
-    pub state_dir: Option<PathBuf>,
-    pub active_config_path: Option<PathBuf>,
-    pub deployment: Option<String>,
     pub delay_test_url: Option<String>,
     pub delay_test_timeout_ms: Option<String>,
     pub delay_test_concurrency: Option<String>,
@@ -383,19 +227,11 @@ impl EnvVars {
         Self {
             xdg_config_home: env_path("XDG_CONFIG_HOME"),
             xdg_state_home: env_path("XDG_STATE_HOME"),
-            xdg_runtime_dir: env_path("XDG_RUNTIME_DIR"),
             home: env_path("HOME"),
             config: env_path("CORDTUI_CONFIG"),
-            backend_mode: env_string("CORDTUI_BACKEND_MODE"),
             socket: env_path("CORDTUI_SOCKET"),
-            controller: env_string("CORDTUI_CONTROLLER"),
-            secret: env_string("CORDTUI_SECRET"),
             concord_bin: env_path("CORDTUI_CONCORD_BIN"),
             request_timeout_ms: env_string("CORDTUI_REQUEST_TIMEOUT_MS"),
-            config_dir: env_path("CORDTUI_CONFIG_DIR"),
-            state_dir: env_path("CORDTUI_STATE_DIR"),
-            active_config_path: env_path("CORDTUI_ACTIVE_CONFIG_PATH"),
-            deployment: env_string("CORDTUI_DEPLOYMENT"),
             delay_test_url: env_string("CORDTUI_DELAY_TEST_URL"),
             delay_test_timeout_ms: env_string("CORDTUI_DELAY_TEST_TIMEOUT_MS"),
             delay_test_concurrency: env_string("CORDTUI_DELAY_TEST_CONCURRENCY"),
@@ -408,19 +244,12 @@ impl EnvVars {
     }
 }
 
-/// 从 `app.toml` 解析得到的原始可选字段集合。
+/// 从可选 `app.toml` 解析得到的原始字段集合。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FileConfig {
-    pub backend_mode: Option<String>,
     pub socket: Option<PathBuf>,
-    pub controller: Option<String>,
-    pub secret: Option<String>,
     pub concord_bin: Option<PathBuf>,
     pub request_timeout_ms: Option<u64>,
-    pub config_dir: Option<PathBuf>,
-    pub state_dir: Option<PathBuf>,
-    pub active_config_path: Option<PathBuf>,
-    pub deployment: Option<String>,
     pub delay_test_url: Option<String>,
     pub delay_test_timeout_ms: Option<u32>,
     pub delay_test_concurrency: Option<usize>,
@@ -428,13 +257,12 @@ pub struct FileConfig {
     pub mouse_enabled: Option<bool>,
     pub language: Option<String>,
     pub probe_exit_ip: Option<bool>,
-    pub exit_ip_urls: Option<Vec<String>>,
     pub service_probes: Option<Vec<ServiceProbeTarget>>,
     pub log_file: Option<PathBuf>,
     pub log_level: Option<String>,
 }
 
-/// 加载并合并配置（使用当前进程环境变量，并启用 `/etc/cordtui/app.toml` 默认回退）。
+/// 加载并合并配置（使用当前进程环境变量，并启用 `/etc/cordtui/app.toml` 可选回退）。
 pub fn load_config(cli: &Cli) -> Result<AppConfig> {
     let env = EnvVars::from_process();
     load_config_with_env(cli, &env, Some(Path::new(SYSTEM_APP_CONFIG_PATH)))
@@ -460,10 +288,15 @@ pub fn load_config_with_env(
     merge_config(cli, env, &file_cfg, resolved_path)
 }
 
-/// 计算用户默认 `app.toml` 路径：`$XDG_CONFIG_HOME/cordtui/app.toml` 回退 `$HOME/.config/cordtui/app.toml`。
+/// 计算用户默认可选 `app.toml` 路径：`$XDG_CONFIG_HOME/cordtui/app.toml` 回退 `$HOME/.config/cordtui/app.toml`。
 pub fn default_user_config_path(env: &EnvVars) -> PathBuf {
-    let paths = StorePaths::user_from_env(env.xdg_config_home.clone(), env.home.clone());
-    paths.config_dir.join("app.toml")
+    match (&env.xdg_config_home, &env.home) {
+        (Some(xdg), _) if !xdg.as_os_str().is_empty() => xdg.join("cordtui").join("app.toml"),
+        (_, Some(home)) if !home.as_os_str().is_empty() => {
+            home.join(".config").join("cordtui").join("app.toml")
+        }
+        _ => PathBuf::from(".config").join("cordtui").join("app.toml"),
+    }
 }
 
 /// 计算默认 TUI 日志文件路径：`$XDG_STATE_HOME/cordtui/cordtui.log` 回退 `$HOME/.local/state/cordtui/cordtui.log`。
@@ -490,20 +323,10 @@ pub fn parse_app_toml(raw: &str) -> Result<FileConfig> {
     let mut cfg = FileConfig::default();
 
     if let Some(backend) = optional_table(&root, "backend")? {
-        cfg.backend_mode = optional_non_empty_string(backend, "backend", "mode")?;
         cfg.socket = optional_non_empty_string(backend, "backend", "socket")?.map(PathBuf::from);
-        cfg.controller = optional_non_empty_string(backend, "backend", "controller")?;
-        cfg.secret = optional_string_allow_empty(backend, "backend", "secret")?;
         cfg.concord_bin =
             optional_non_empty_string(backend, "backend", "concord_bin")?.map(PathBuf::from);
         cfg.request_timeout_ms = optional_u64(backend, "backend", "request_timeout_ms")?;
-        cfg.config_dir =
-            optional_non_empty_string(backend, "backend", "config_dir")?.map(PathBuf::from);
-        cfg.state_dir =
-            optional_non_empty_string(backend, "backend", "state_dir")?.map(PathBuf::from);
-        cfg.active_config_path =
-            optional_non_empty_string(backend, "backend", "active_config_path")?.map(PathBuf::from);
-        cfg.deployment = optional_non_empty_string(backend, "backend", "deployment")?;
     }
 
     if let Some(ui) = optional_table(&root, "ui")? {
@@ -514,7 +337,6 @@ pub fn parse_app_toml(raw: &str) -> Result<FileConfig> {
         cfg.mouse_enabled = optional_bool(ui, "ui", "mouse_enabled")?;
         cfg.language = optional_non_empty_string(ui, "ui", "language")?;
         cfg.probe_exit_ip = optional_bool(ui, "ui", "probe_exit_ip")?;
-        cfg.exit_ip_urls = optional_string_array(ui, "ui", "exit_ip_urls")?;
         cfg.service_probes = optional_service_probes(ui, "ui", "service_probes")?;
     }
 
@@ -526,7 +348,7 @@ pub fn parse_app_toml(raw: &str) -> Result<FileConfig> {
     Ok(cfg)
 }
 
-/// 将 `AppConfig` 原子写入磁盘并强制限制文件权限为 `0600`（防止 secret 泄露给其他本地用户）。
+/// 将 `AppConfig` 原子写入磁盘并限制权限为 `0600`。
 pub fn save_app_config(path: &Path, config: &AppConfig) -> Result<()> {
     let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
     if let Some(dir) = parent {
@@ -575,103 +397,6 @@ pub fn save_app_config(path: &Path, config: &AppConfig) -> Result<()> {
     write_res
 }
 
-/// 若目标 `app.toml` 尚不存在，则以 `0600` 权限原子写入默认配置并返回 `Ok(true)`；
-/// 若文件已存在则保持原状并返回 `Ok(false)`。
-pub fn ensure_config_file(path: &Path, config: &AppConfig) -> Result<bool> {
-    if path.exists() || fs::symlink_metadata(path).is_ok() {
-        return Ok(false);
-    }
-    save_app_config(path, config)?;
-    Ok(true)
-}
-
-/// 从完整控制器 URL 提取 `host:port`（用于 `ProfileStoreConfig.controller_addr`），
-/// 剥离 `http://`/`https://`、可选 `userinfo@` 及尾部路径/查询参数/片段。
-pub fn extract_controller_addr(controller: &str) -> Result<(String, String)> {
-    let trimmed = controller.trim();
-    if trimmed.is_empty() {
-        bail!("controller URL must not be empty");
-    }
-
-    let lower = trimmed.to_ascii_lowercase();
-    let (default_port, rest) = if lower.starts_with("http://") {
-        (80_u16, &trimmed[7..])
-    } else if lower.starts_with("https://") {
-        (443_u16, &trimmed[8..])
-    } else {
-        bail!(
-            "invalid controller URL '{}': must start with http:// or https://",
-            crate::sanitize::sanitize_url(trimmed)
-        );
-    };
-
-    if rest.contains('?') || rest.contains('#') {
-        bail!(
-            "invalid controller URL '{}': query string and fragment are not allowed",
-            crate::sanitize::sanitize_url(trimmed)
-        );
-    }
-
-    let authority = rest.split('/').next().unwrap_or("");
-    let host_port = match authority.rfind('@') {
-        Some(idx) => &authority[idx + 1..],
-        None => authority,
-    };
-
-    if host_port.is_empty() {
-        bail!(
-            "invalid controller URL '{}': missing host",
-            crate::sanitize::sanitize_url(trimmed)
-        );
-    }
-
-    let addr = normalize_host_port(host_port, default_port)?;
-    let normalized_base_url = trimmed.trim_end_matches('/').to_owned();
-    Ok((normalized_base_url, addr))
-}
-
-fn normalize_host_port(host_port: &str, default_port: u16) -> Result<String> {
-    if let Some(after_bracket) = host_port.strip_prefix('[') {
-        let Some(end_bracket) = after_bracket.find(']') else {
-            bail!("invalid IPv6 controller address '{host_port}': missing closing ']'");
-        };
-        let host = &after_bracket[..end_bracket];
-        if host.is_empty() {
-            bail!("invalid IPv6 controller address '{host_port}': empty host");
-        }
-        let remainder = &after_bracket[end_bracket + 1..];
-        if remainder.is_empty() {
-            return Ok(format!("[{host}]:{default_port}"));
-        }
-        let Some(port_str) = remainder.strip_prefix(':') else {
-            bail!("invalid IPv6 controller address '{host_port}'");
-        };
-        let port = parse_port(port_str, host_port)?;
-        return Ok(format!("[{host}]:{port}"));
-    }
-
-    match host_port.rsplit_once(':') {
-        Some((host, port_str)) => {
-            if host.is_empty() || host.contains(':') {
-                bail!("invalid controller address '{host_port}'");
-            }
-            let port = parse_port(port_str, host_port)?;
-            Ok(format!("{host}:{port}"))
-        }
-        None => Ok(format!("{host_port}:{default_port}")),
-    }
-}
-
-fn parse_port(raw: &str, context_addr: &str) -> Result<u16> {
-    let port: u16 = raw
-        .parse()
-        .with_context(|| format!("invalid port in controller address '{context_addr}'"))?;
-    if port == 0 {
-        bail!("invalid port 0 in controller address '{context_addr}'");
-    }
-    Ok(port)
-}
-
 fn resolve_config_file_path(
     cli: &Cli,
     env: &EnvVars,
@@ -708,28 +433,12 @@ fn merge_config(
     file: &FileConfig,
     config_path: Option<PathBuf>,
 ) -> Result<AppConfig> {
-    let mode_raw = cli
-        .backend_mode
-        .map(|m| m.as_str())
-        .or(env.backend_mode.as_deref())
-        .or(file.backend_mode.as_deref())
-        .unwrap_or(DEFAULT_BACKEND_MODE);
-    let mode = BackendMode::parse(mode_raw)?;
-
-    let controller_raw = cli
-        .controller
-        .as_deref()
-        .or(env.controller.as_deref())
-        .or(file.controller.as_deref())
-        .unwrap_or(DEFAULT_CONTROLLER_URL);
-    let (controller, controller_addr) = extract_controller_addr(controller_raw)?;
-
-    let secret = normalize_optional_secret(
-        cli.secret
-            .as_deref()
-            .or(env.secret.as_deref())
-            .or(file.secret.as_deref()),
-    );
+    let socket = cli
+        .socket
+        .clone()
+        .or_else(|| env.socket.clone())
+        .or_else(|| file.socket.clone())
+        .unwrap_or_else(|| PathBuf::from(DEFAULT_SYSTEM_DAEMON_SOCKET));
 
     let concord_bin = cli
         .concord_bin
@@ -746,62 +455,6 @@ fn merge_config(
             None => DEFAULT_REQUEST_TIMEOUT_MS,
         },
     };
-
-    let inferred_deployment = if config_path
-        .as_deref()
-        .is_some_and(|p| p == Path::new(SYSTEM_APP_CONFIG_PATH))
-    {
-        DeploymentMode::System
-    } else {
-        DeploymentMode::User
-    };
-    let deployment = match env.deployment.as_deref().or(file.deployment.as_deref()) {
-        Some(raw) => DeploymentMode::parse(raw)?,
-        None => inferred_deployment,
-    };
-
-    let mut store_paths = match deployment {
-        DeploymentMode::User => {
-            StorePaths::user_from_env(env.xdg_config_home.clone(), env.home.clone())
-        }
-        DeploymentMode::System => StorePaths::system_default(),
-    };
-
-    let config_dir_override = env.config_dir.clone().or_else(|| file.config_dir.clone());
-    let state_dir_override = env.state_dir.clone().or_else(|| file.state_dir.clone());
-    let active_path_override = env
-        .active_config_path
-        .clone()
-        .or_else(|| file.active_config_path.clone());
-
-    if let Some(config_dir) = config_dir_override {
-        store_paths.config_dir = config_dir.clone();
-        if state_dir_override.is_none() && deployment == DeploymentMode::User {
-            store_paths.state_dir = config_dir.clone();
-        }
-        if active_path_override.is_none() {
-            store_paths.active_config_path = match deployment {
-                DeploymentMode::User => config_dir.join("runtime").join("active.yaml"),
-                DeploymentMode::System => config_dir.join("active.yaml"),
-            };
-        }
-    }
-    if let Some(state_dir) = state_dir_override {
-        store_paths.state_dir = state_dir;
-    }
-    if let Some(active_path) = active_path_override {
-        store_paths.active_config_path = active_path;
-    }
-
-    let socket = cli
-        .socket
-        .clone()
-        .or_else(|| env.socket.clone())
-        .or_else(|| file.socket.clone())
-        .unwrap_or_else(|| {
-            let system_sock_exists = Path::new(DEFAULT_SYSTEM_DAEMON_SOCKET).exists();
-            default_daemon_socket_path(deployment, env, &store_paths, system_sock_exists)
-        });
 
     let delay_test_url = env
         .delay_test_url
@@ -854,7 +507,6 @@ fn merge_config(
     };
 
     let probe_exit_ip = file.probe_exit_ip.unwrap_or(DEFAULT_PROBE_EXIT_IP);
-    let exit_ip_urls = file.exit_ip_urls.clone().filter(|urls| !urls.is_empty());
     let service_probes = file
         .service_probes
         .clone()
@@ -877,15 +529,9 @@ fn merge_config(
     Ok(AppConfig {
         config_path,
         backend: BackendSettings {
-            mode,
             socket,
-            controller,
-            controller_addr,
-            secret,
             concord_bin,
             request_timeout_ms,
-            deployment,
-            store_paths,
         },
         ui: UiSettings {
             delay_test_url,
@@ -895,7 +541,6 @@ fn merge_config(
             mouse_enabled,
             language,
             probe_exit_ip,
-            exit_ip_urls,
             service_probes,
         },
         logging: LoggingSettings {
@@ -903,32 +548,6 @@ fn merge_config(
             level: log_level,
         },
     })
-}
-
-/// 推导路线 2 `cordd` 控制面默认 Unix Socket 路径：
-/// - 系统级部署或宿主机已存在 `/run/cordtui/ctl.sock` → `/run/cordtui/ctl.sock`；
-/// - 否则优先 `$XDG_RUNTIME_DIR/cordtui/ctl.sock`，回退 `store_paths.config_dir/ctl.sock`。
-pub fn default_daemon_socket_path(
-    deployment: DeploymentMode,
-    env: &EnvVars,
-    store_paths: &StorePaths,
-    system_socket_exists: bool,
-) -> PathBuf {
-    if deployment == DeploymentMode::System || system_socket_exists {
-        return PathBuf::from(DEFAULT_SYSTEM_DAEMON_SOCKET);
-    }
-    if let Some(runtime_dir) = env
-        .xdg_runtime_dir
-        .as_ref()
-        .filter(|p| !p.as_os_str().is_empty())
-    {
-        return runtime_dir.join("cordtui").join("ctl.sock");
-    }
-    store_paths.config_dir.join("ctl.sock")
-}
-
-fn normalize_optional_secret(raw: Option<&str>) -> Option<String> {
-    raw.filter(|s| !s.is_empty()).map(ToOwned::to_owned)
 }
 
 fn env_string(key: &str) -> Option<String> {
@@ -1012,30 +631,6 @@ fn optional_bool(table: &toml::Table, section: &str, key: &str) -> Result<Option
         Some(toml::Value::Boolean(val)) => Ok(Some(*val)),
         Some(_) => bail!("invalid [{section}].{key}: expected boolean"),
     }
-}
-
-fn optional_string_array(
-    table: &toml::Table,
-    section: &str,
-    key: &str,
-) -> Result<Option<Vec<String>>> {
-    let Some(raw) = table.get(key) else {
-        return Ok(None);
-    };
-    let toml::Value::Array(items) = raw else {
-        bail!("invalid [{section}].{key}: expected array of strings");
-    };
-    let mut out = Vec::with_capacity(items.len());
-    for item in items {
-        let toml::Value::String(s) = item else {
-            bail!("invalid [{section}].{key}: expected array of strings");
-        };
-        let trimmed = s.trim();
-        if !trimmed.is_empty() {
-            out.push(trimmed.to_owned());
-        }
-    }
-    Ok(Some(out))
 }
 
 fn optional_service_probes(
@@ -1155,58 +750,26 @@ mod tests {
     use clap::Parser;
 
     #[test]
-    fn extract_controller_addr_handles_schemes_paths_ipv6_and_userinfo() {
+    fn zero_config_defaults_point_to_system_cordd_socket() {
+        let cli = Cli::try_parse_from(["cordtui"]).unwrap();
+        let cfg = load_config_with_env(&cli, &EnvVars::default(), None).unwrap();
+        assert_eq!(cfg.config_path, None);
         assert_eq!(
-            extract_controller_addr("http://127.0.0.1:9090").unwrap(),
-            (
-                "http://127.0.0.1:9090".to_owned(),
-                "127.0.0.1:9090".to_owned()
-            )
+            cfg.backend.socket,
+            PathBuf::from(DEFAULT_SYSTEM_DAEMON_SOCKET)
         );
-        assert_eq!(
-            extract_controller_addr("https://ctl.example.com:9443/api/v1/").unwrap(),
-            (
-                "https://ctl.example.com:9443/api/v1".to_owned(),
-                "ctl.example.com:9443".to_owned()
-            )
-        );
-        assert_eq!(
-            extract_controller_addr("http://[::1]:9090/sub").unwrap(),
-            ("http://[::1]:9090/sub".to_owned(), "[::1]:9090".to_owned())
-        );
-        assert_eq!(
-            extract_controller_addr("http://user:pass@127.0.0.1:9091").unwrap(),
-            (
-                "http://user:pass@127.0.0.1:9091".to_owned(),
-                "127.0.0.1:9091".to_owned()
-            )
-        );
-        assert_eq!(
-            extract_controller_addr("https://ctl.example.com").unwrap(),
-            (
-                "https://ctl.example.com".to_owned(),
-                "ctl.example.com:443".to_owned()
-            )
-        );
-        assert!(extract_controller_addr("ftp://127.0.0.1:9090").is_err());
-        assert!(extract_controller_addr("127.0.0.1:9090").is_err());
+        assert_eq!(cfg.ui.language, UiLanguage::ZhCn);
+        assert!(cfg.ui.probe_exit_ip);
+        cfg.ensure_valid().unwrap();
     }
 
     #[test]
     fn merge_priority_is_cli_over_env_over_file_over_default() {
-        let cli = Cli::try_parse_from([
-            "cordtui",
-            "--controller",
-            "http://127.0.0.1:19090/ctl/",
-            "--secret",
-            "cli-secret",
-            "--no-mouse",
-        ])
-        .unwrap();
+        let cli = Cli::try_parse_from(["cordtui", "--socket", "/tmp/cli-ctl.sock", "--no-mouse"])
+            .unwrap();
 
         let env = EnvVars {
-            controller: Some("http://127.0.0.1:18080".to_owned()),
-            secret: Some("env-secret".to_owned()),
+            socket: Some(PathBuf::from("/tmp/env-ctl.sock")),
             concord_bin: Some(PathBuf::from("/env/bin/concord")),
             request_timeout_ms: Some("15000".to_owned()),
             delay_test_concurrency: Some("24".to_owned()),
@@ -1217,9 +780,7 @@ mod tests {
         let file = parse_app_toml(
             r#"
 [backend]
-mode = "rest"
-controller = "http://127.0.0.1:17070"
-secret = "file-secret"
+socket = "/tmp/file-ctl.sock"
 concord_bin = "/file/bin/concord"
 request_timeout_ms = 12000
 
@@ -1238,9 +799,7 @@ level = "warn"
         .unwrap();
 
         let merged = merge_config(&cli, &env, &file, None).unwrap();
-        assert_eq!(merged.backend.controller, "http://127.0.0.1:19090/ctl");
-        assert_eq!(merged.backend.controller_addr, "127.0.0.1:19090");
-        assert_eq!(merged.backend.secret.as_deref(), Some("cli-secret"));
+        assert_eq!(merged.backend.socket, PathBuf::from("/tmp/cli-ctl.sock"));
         assert_eq!(
             merged.backend.concord_bin,
             PathBuf::from("/env/bin/concord")
@@ -1259,95 +818,18 @@ level = "warn"
     }
 
     #[test]
-    fn daemon_mode_is_supported_and_socket_priority_merges_correctly() {
-        let cli = Cli::try_parse_from([
-            "cordtui",
-            "--backend-mode",
-            "daemon",
-            "--socket",
-            "/tmp/cli-ctl.sock",
-        ])
-        .unwrap();
-        let env = EnvVars {
-            backend_mode: Some("rest".to_owned()),
-            socket: Some(PathBuf::from("/tmp/env-ctl.sock")),
-            xdg_runtime_dir: Some(PathBuf::from("/run/user/1000")),
-            ..EnvVars::default()
-        };
-        let file = parse_app_toml(
-            r#"
-[backend]
-mode = "rest"
-socket = "/tmp/file-ctl.sock"
-"#,
-        )
-        .unwrap();
-
-        // CLI > env > file
-        let cfg = merge_config(&cli, &env, &file, None).unwrap();
-        assert_eq!(cfg.backend.mode, BackendMode::Daemon);
-        assert_eq!(cfg.backend.socket, PathBuf::from("/tmp/cli-ctl.sock"));
-        cfg.ensure_supported_backend().unwrap();
-        assert_eq!(
-            cfg.to_daemon_backend_config().socket_path,
-            PathBuf::from("/tmp/cli-ctl.sock")
-        );
-
-        // 默认 socket 推导：系统级与系统 socket 存在时优先 /run/cordtui/ctl.sock；用户级优先 XDG_RUNTIME_DIR，再回退 config_dir
-        let paths = StorePaths::user_from_env(Some(PathBuf::from("/xdg/cfg")), None);
-        assert_eq!(
-            default_daemon_socket_path(DeploymentMode::System, &env, &paths, false),
-            PathBuf::from(DEFAULT_SYSTEM_DAEMON_SOCKET)
-        );
-        assert_eq!(
-            default_daemon_socket_path(DeploymentMode::User, &env, &paths, true),
-            PathBuf::from(DEFAULT_SYSTEM_DAEMON_SOCKET)
-        );
-        assert_eq!(
-            default_daemon_socket_path(DeploymentMode::User, &env, &paths, false),
-            PathBuf::from("/run/user/1000/cordtui/ctl.sock")
-        );
-        assert_eq!(
-            default_daemon_socket_path(DeploymentMode::User, &EnvVars::default(), &paths, false),
-            PathBuf::from("/xdg/cfg/cordtui/ctl.sock")
-        );
-    }
-
-    #[test]
-    fn ui_language_and_probe_settings_parse_merge_and_passthrough() {
+    fn ui_language_and_probe_settings_parse_merge_and_roundtrip() {
         let cli = Cli::try_parse_from(["cordtui"]).unwrap();
 
-        // 默认值校验。
-        let defaults =
-            merge_config(&cli, &EnvVars::default(), &FileConfig::default(), None).unwrap();
-        assert_eq!(defaults.ui.language, UiLanguage::ZhCn);
-        assert!(defaults.ui.probe_exit_ip);
-        assert_eq!(defaults.ui.exit_ip_urls, None);
-        assert_eq!(defaults.ui.service_probes, default_service_probes());
-        assert_eq!(
-            defaults.to_rest_backend_config().exit_ip_urls,
-            default_exit_ip_urls()
-        );
-        let default_tui = defaults.to_tui_config();
-        assert_eq!(default_tui.language, UiLanguage::ZhCn);
-        assert!(default_tui.probe_exit_ip);
-        assert_eq!(default_tui.service_probes, default_service_probes());
-
-        // 从 app.toml 解析自定义双语、出口 IP 源与服务探针，且环境变量 CORDTUI_LANGUAGE 优先覆盖文件配置。
         let file = parse_app_toml(
             r#"
 [ui]
 language = "zh-CN"
 probe_exit_ip = false
-exit_ip_urls = ["https://geo1.example.com/json", "https://geo2.example.com/json"]
 
 [[ui.service_probes]]
 name = "Example"
 url = "https://example.com/generate_204"
-
-[[ui.service_probes]]
-name = "Docs"
-url = "https://docs.example.com"
 "#,
         )
         .unwrap();
@@ -1359,40 +841,14 @@ url = "https://docs.example.com"
         let merged = merge_config(&cli, &env, &file, None).unwrap();
         assert_eq!(merged.ui.language, UiLanguage::EnUs);
         assert!(!merged.ui.probe_exit_ip);
-        assert_eq!(
-            merged.to_rest_backend_config().exit_ip_urls,
-            vec![
-                "https://geo1.example.com/json".to_owned(),
-                "https://geo2.example.com/json".to_owned(),
-            ]
-        );
-        let tui_cfg = merged.to_tui_config();
-        assert_eq!(tui_cfg.language, UiLanguage::EnUs);
-        assert!(!tui_cfg.probe_exit_ip);
-        assert_eq!(
-            tui_cfg.service_probes,
-            vec![
-                ServiceProbeTarget {
-                    name: "Example".to_owned(),
-                    url: "https://example.com/generate_204".to_owned(),
-                },
-                ServiceProbeTarget {
-                    name: "Docs".to_owned(),
-                    url: "https://docs.example.com".to_owned(),
-                },
-            ]
-        );
 
-        // 序列化为 TOML 后再解析回来的往返一致性。
         let serialized = merged.to_toml_string();
         let reparsed = parse_app_toml(&serialized).unwrap();
         let roundtrip = merge_config(&cli, &EnvVars::default(), &reparsed, None).unwrap();
         assert_eq!(roundtrip.ui.language, UiLanguage::EnUs);
         assert!(!roundtrip.ui.probe_exit_ip);
-        assert_eq!(roundtrip.ui.exit_ip_urls, merged.ui.exit_ip_urls);
         assert_eq!(roundtrip.ui.service_probes, merged.ui.service_probes);
 
-        // 非法语言值必须报错。
         let bad_env = EnvVars {
             language: Some("jp-JP".to_owned()),
             ..EnvVars::default()

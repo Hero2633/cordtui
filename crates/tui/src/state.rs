@@ -6,10 +6,10 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use cordtui_domain::{
     BackendCapabilities, CaptureOverview, ConfigReloadSource, ConnectionItem, ConnectionSnapshot,
-    ConnectionSortField, CoreRuntimeInfo, CoreVersion, DnsQueryRecord, ExitIpInfo, GeneralConfig,
-    GeneralPatch, LogEntry, LogLevel, MemorySample, MitmStatus, ProfileEntry, ProviderCatalog,
-    ProviderItem, ProxyCatalog, ProxyMemberView, ProxySortOrder, RuleItem, ServiceProbeResult,
-    StreamEvent, SystemProxyStatus, TailnetStatus, TrafficLedger, TrafficRange, TrafficSample,
+    ConnectionSortField, CoreRuntimeInfo, CoreVersion, DaemonSettings, DnsQueryRecord, ExitIpInfo,
+    GeneralConfig, GeneralPatch, LogEntry, LogLevel, MemorySample, MitmStatus, ProfileEntry,
+    ProviderCatalog, ProviderItem, ProxyCatalog, ProxyMemberView, ProxySortOrder, RuleItem,
+    ServiceProbeResult, StreamEvent, SystemProxyStatus, TailnetStatus, TrafficRange, TrafficSample,
     TrafficStatsReport, TunPatch, TunnelMode, UiLanguage,
 };
 
@@ -221,6 +221,7 @@ impl ProxiesState {
 #[derive(Debug, Clone, Default)]
 pub struct ProfilesState {
     pub store_available: bool,
+    pub loaded: bool,
     pub entries: Vec<ProfileEntry>,
     pub selected: usize,
     pub scroll: usize,
@@ -482,13 +483,13 @@ pub struct AppState {
     pub requests: RequestsState,
     pub dns_records: VecDeque<DnsQueryRecord>,
     pub next_dns_record_id: u64,
-    pub traffic_ledger: TrafficLedger,
     pub traffic_view: TrafficViewState,
     pub runtime_info: Option<CoreRuntimeInfo>,
     pub capture_overview: Option<CaptureOverview>,
     pub persisted_traffic_report: Option<TrafficStatsReport>,
     pub tailnet_status: Option<TailnetStatus>,
     pub mitm_status: Option<MitmStatus>,
+    pub daemon_settings: DaemonSettings,
     pub logs: LogsState,
     pub tools: ToolsState,
 }
@@ -531,13 +532,13 @@ impl AppState {
             requests: RequestsState::default(),
             dns_records: VecDeque::new(),
             next_dns_record_id: 1,
-            traffic_ledger: TrafficLedger::new(),
             traffic_view: TrafficViewState::default(),
             runtime_info: None,
             capture_overview: None,
             persisted_traffic_report: None,
             tailnet_status: None,
             mitm_status: None,
+            daemon_settings: DaemonSettings::default(),
             logs: LogsState::new(config.log_buffer_capacity),
             tools: ToolsState::default(),
         }
@@ -549,8 +550,21 @@ impl AppState {
             .unwrap_or(0)
     }
 
+    /// 判断当前是否已确认没有任何订阅/激活配置（避免初始加载期间误闪提示）。
+    pub fn has_no_profiles(&self) -> bool {
+        if !self.profiles.entries.is_empty() {
+            return false;
+        }
+        if self.profiles.loaded {
+            return true;
+        }
+        self.runtime_info
+            .as_ref()
+            .is_some_and(|info| !info.has_active_profile)
+    }
+
     /// 判断核心代理引擎当前是否处于运行态。
-    /// 路线 2（`supports_engine_control`）下，若 `runtime_info.engine_state` 已拉取且不为 `"running"`，视为已停止。
+    /// 若 `runtime_info.engine_state` 已拉取且不为 `"running"`，视为已停止。
     pub fn is_engine_running(&self) -> bool {
         if !self.connected {
             return false;
@@ -563,7 +577,7 @@ impl AppState {
         true
     }
 
-    /// 路线 2 精确内核运行时长（秒）：仅当能力位开启、引擎运行中且守护进程上报 `started_at_unix` 时返回。
+    /// 精确内核运行时长（秒）：仅当能力位开启、引擎运行中且守护进程上报 `started_at_unix` 时返回。
     pub fn core_uptime_secs(&self) -> Option<u64> {
         if !self.capabilities.supports_core_uptime || !self.is_engine_running() {
             return None;
@@ -572,20 +586,17 @@ impl AppState {
         Some(now_unix_secs().saturating_sub(started))
     }
 
-    /// 返回当前流量统计报表：路线 2 持久化报表就绪且范围匹配时优先使用，否则平滑降级到本地 `TrafficLedger`。
+    /// 返回 `cordd` 持久化流量统计报表；若尚未返回或范围不匹配则展示空报表。
     pub fn active_traffic_report(&self) -> TrafficStatsReport {
-        if self.capabilities.supports_persistent_traffic {
-            if let Some(report) = &self.persisted_traffic_report {
-                if report.range == self.traffic_view.range {
-                    return report.clone();
-                }
+        if let Some(report) = &self.persisted_traffic_report {
+            if report.range == self.traffic_view.range {
+                return report.clone();
             }
         }
-        self.traffic_ledger.report(
-            self.traffic_view.range,
-            self.traffic_view.period_offset,
-            now_unix_secs(),
-        )
+        TrafficStatsReport {
+            range: self.traffic_view.range,
+            ..TrafficStatsReport::default()
+        }
     }
 
     fn push_dns_record(&mut self, record: DnsQueryRecord) {
@@ -600,7 +611,7 @@ impl AppState {
         }
     }
 
-    fn clamp_route2_selections(&mut self) {
+    fn clamp_daemon_selections(&mut self) {
         let peer_len = self
             .tailnet_status
             .as_ref()
@@ -663,6 +674,7 @@ impl AppState {
                 ModalState::CommandPalette { .. }
                     | ModalState::ImportProfile { .. }
                     | ModalState::EditPort { .. }
+                    | ModalState::EditUpdateInterval { .. }
                     | ModalState::DnsQuery { .. }
             );
         }
@@ -886,8 +898,8 @@ impl AppState {
                 if !self.capabilities.supports_engine_control {
                     self.status = Some(StatusMessage::warning(t(
                         lang,
-                        "独立模式不支持热停核心，请切换至路线 2 守护进程模式",
-                        "Engine stop/start requires Route 2 daemon mode",
+                        "当前内核不支持热停或启动核心引擎",
+                        "Current core does not support engine start/stop",
                     )));
                 } else if !self.connected {
                     self.status = Some(StatusMessage::warning(t(
@@ -1481,6 +1493,26 @@ impl AppState {
                     self.tools.mitm_selected = index;
                 }
             }
+            Action::SetSubscriptionUpdateInterval(secs) => {
+                let settings = DaemonSettings {
+                    subscription_update_interval_secs: secs,
+                };
+                self.status = Some(StatusMessage::info(t(
+                    lang,
+                    "正在保存订阅自动更新间隔...",
+                    "Saving subscription auto-update interval...",
+                )));
+                effects.push(Effect::SetDaemonSettings(settings));
+            }
+            Action::OpenUpdateIntervalModal => {
+                let current_secs = self.daemon_settings.subscription_update_interval_secs;
+                let value = if current_secs == 0 {
+                    String::new()
+                } else {
+                    (current_secs / 3600).max(1).to_string()
+                };
+                self.modal = Some(ModalState::EditUpdateInterval { value, error: None });
+            }
             Action::Scroll { region, delta } => {
                 self.apply_scroll(region, delta);
             }
@@ -1616,6 +1648,9 @@ impl AppState {
             ToolsSubpage::Mitm if self.capabilities.supports_mitm => {
                 effects.push(Effect::LoadMitmStatus);
             }
+            ToolsSubpage::Backup => {
+                effects.push(Effect::LoadDaemonSettings);
+            }
             _ => {}
         }
     }
@@ -1634,8 +1669,8 @@ impl AppState {
                 } else {
                     self.status = Some(StatusMessage::warning(t(
                         lang,
-                        "HTTPS 解密需要路线 2（cordd + 原生 IPC）解锁",
-                        "HTTPS Decrypt requires Route 2 (cordd + native IPC)",
+                        "当前内核未启用 HTTPS 解密功能",
+                        "HTTPS Decrypt is not enabled in the current core",
                     )));
                     self.set_tools_subpage(ToolsSubpage::Mitm, effects);
                 }
@@ -1898,6 +1933,7 @@ impl AppState {
                 }));
             }
             BackendEvent::ProfilesLoaded(Ok(entries)) => {
+                self.profiles.loaded = true;
                 self.profiles.entries = entries;
                 self.profiles.clamp_selection();
             }
@@ -2069,8 +2105,6 @@ impl AppState {
                 }
             },
             BackendEvent::ConnectionsSnapshotLoaded(Ok(snapshot)) => {
-                self.traffic_ledger
-                    .record_snapshot(&snapshot, now_unix_secs());
                 self.connections.apply_snapshot(snapshot, Instant::now());
             }
             BackendEvent::ConnectionsSnapshotLoaded(Err(err)) => {
@@ -2304,8 +2338,6 @@ impl AppState {
                     self.mark_connected();
                     self.stream_notice = None;
                     self.overview.push_traffic(sample);
-                    self.traffic_ledger
-                        .record_traffic_sample(sample, now_unix_secs());
                 }
                 StreamEvent::Reconnecting { attempt, reason } => {
                     self.stream_notice = Some(stream_reconnecting_notice(
@@ -2357,8 +2389,6 @@ impl AppState {
                 StreamEvent::Data(snapshot) => {
                     self.mark_connected();
                     self.stream_notice = None;
-                    self.traffic_ledger
-                        .record_snapshot(&snapshot, now_unix_secs());
                     self.connections.apply_snapshot(snapshot, Instant::now());
                 }
                 StreamEvent::Reconnecting { attempt, reason } => {
@@ -2452,7 +2482,7 @@ impl AppState {
                 StreamEvent::Data(status) => {
                     self.mark_connected();
                     self.tailnet_status = Some(status);
-                    self.clamp_route2_selections();
+                    self.clamp_daemon_selections();
                 }
                 StreamEvent::Reconnecting { attempt, reason } => {
                     self.stream_notice = Some(stream_reconnecting_notice(
@@ -2550,7 +2580,7 @@ impl AppState {
             BackendEvent::TailnetStatusLoaded(result) => match result {
                 Ok(status) => {
                     self.tailnet_status = Some(status);
-                    self.clamp_route2_selections();
+                    self.clamp_daemon_selections();
                 }
                 Err(err) => {
                     if self.active_tab == Tab::Tools
@@ -2590,7 +2620,7 @@ impl AppState {
                         overview.mitm_enabled = status.capture_enabled;
                     }
                     self.mitm_status = Some(status);
-                    self.clamp_route2_selections();
+                    self.clamp_daemon_selections();
                 }
                 Err(err) => {
                     if self.active_tab == Tab::Tools && self.tools.subpage == ToolsSubpage::Mitm {
@@ -2640,6 +2670,45 @@ impl AppState {
                     self.status = Some(StatusMessage::error(match lang {
                         UiLanguage::ZhCn => format!("生成 MITM CA 证书失败：{err}"),
                         UiLanguage::EnUs => format!("Failed to generate MITM CA: {err}"),
+                    }));
+                }
+            },
+            BackendEvent::DaemonSettingsLoaded(Ok(settings)) => {
+                self.daemon_settings = settings;
+            }
+            BackendEvent::DaemonSettingsLoaded(Err(_)) => {}
+            BackendEvent::DaemonSettingsSaved { settings, result } => match result {
+                Ok(()) => {
+                    self.daemon_settings = settings;
+                    self.status = Some(StatusMessage::success(match lang {
+                        UiLanguage::ZhCn => {
+                            if settings.subscription_update_interval_secs == 0 {
+                                "已关闭订阅自动更新".to_owned()
+                            } else {
+                                format!(
+                                    "订阅自动更新间隔已保存：每 {} 小时",
+                                    settings.subscription_update_interval_secs / 3600
+                                )
+                            }
+                        }
+                        UiLanguage::EnUs => {
+                            if settings.subscription_update_interval_secs == 0 {
+                                "Subscription auto-update disabled".to_owned()
+                            } else {
+                                format!(
+                                    "Auto-update interval saved: every {}h",
+                                    settings.subscription_update_interval_secs / 3600
+                                )
+                            }
+                        }
+                    }));
+                }
+                Err(err) => {
+                    self.status = Some(StatusMessage::error(match lang {
+                        UiLanguage::ZhCn => format!("保存订阅自动更新间隔失败：{err}"),
+                        UiLanguage::EnUs => {
+                            format!("Failed to save auto-update interval: {err}")
+                        }
                     }));
                 }
             },
@@ -2823,6 +2892,12 @@ impl AppState {
                     value.push(ch);
                     *error = None;
                 }
+                ModalState::EditUpdateInterval { value, error }
+                    if ch.is_ascii_digit() && value.len() < 4 =>
+                {
+                    value.push(ch);
+                    *error = None;
+                }
                 _ => {}
             }
             return;
@@ -2873,7 +2948,8 @@ impl AppState {
                         }
                     }
                 }
-                ModalState::EditPort { value, error } => {
+                ModalState::EditPort { value, error }
+                | ModalState::EditUpdateInterval { value, error } => {
                     value.pop();
                     *error = None;
                 }
@@ -2919,7 +2995,8 @@ impl AppState {
                         DnsQueryField::RecordType => record_type.clear(),
                     }
                 }
-                ModalState::EditPort { value, error } => {
+                ModalState::EditPort { value, error }
+                | ModalState::EditUpdateInterval { value, error } => {
                     value.clear();
                     *error = None;
                 }
@@ -2977,7 +3054,7 @@ impl AppState {
                 ModalState::Confirm { focus_confirm, .. } => {
                     *focus_confirm = !*focus_confirm;
                 }
-                ModalState::EditPort { .. } => {}
+                ModalState::EditPort { .. } | ModalState::EditUpdateInterval { .. } => {}
             }
             return;
         }
@@ -3209,6 +3286,25 @@ impl AppState {
                 self.tools.resources_tab = self.tools.resources_tab.toggle();
                 self.tools.rule_searching = false;
             }
+            Tab::Tools if self.tools.subpage == ToolsSubpage::Backup => {
+                const PRESETS: [u64; 4] = [0, 21_600, 43_200, 86_400];
+                let current = self.daemon_settings.subscription_update_interval_secs;
+                let idx = PRESETS.iter().position(|&v| v == current).unwrap_or(0);
+                let next_idx = if left {
+                    (idx + PRESETS.len() - 1) % PRESETS.len()
+                } else {
+                    (idx + 1) % PRESETS.len()
+                };
+                let secs = PRESETS[next_idx];
+                self.status = Some(StatusMessage::info(t(
+                    self.language,
+                    "正在保存订阅自动更新间隔...",
+                    "Saving subscription auto-update interval...",
+                )));
+                effects.push(Effect::SetDaemonSettings(DaemonSettings {
+                    subscription_update_interval_secs: secs,
+                }));
+            }
             _ => {}
         }
     }
@@ -3320,6 +3416,15 @@ impl AppState {
                 },
                 ToolsSubpage::Tailscale => self.toggle_selected_tailnet_exit_node(effects),
                 ToolsSubpage::Mitm => self.toggle_mitm_capture(effects),
+                ToolsSubpage::Backup => {
+                    let current_secs = self.daemon_settings.subscription_update_interval_secs;
+                    let value = if current_secs == 0 {
+                        String::new()
+                    } else {
+                        (current_secs / 3600).max(1).to_string()
+                    };
+                    self.modal = Some(ModalState::EditUpdateInterval { value, error: None });
+                }
                 _ => {}
             },
         }
@@ -3721,6 +3826,36 @@ impl AppState {
                                     lang,
                                     "端口必须为 0 到 65535 之间的整数",
                                     "Port must be an integer between 0 and 65535",
+                                )
+                                .into(),
+                            );
+                        }
+                    }
+                }
+            }
+            ModalState::EditUpdateInterval { value, .. } => {
+                let parsed = value.trim().parse::<u64>();
+                match parsed {
+                    Ok(hours) if hours <= 720 => {
+                        let secs = hours.saturating_mul(3600);
+                        self.modal = None;
+                        self.status = Some(StatusMessage::info(t(
+                            lang,
+                            "正在保存订阅自动更新间隔...",
+                            "Saving subscription auto-update interval...",
+                        )));
+                        effects.push(Effect::SetDaemonSettings(DaemonSettings {
+                            subscription_update_interval_secs: secs,
+                        }));
+                    }
+                    _ => {
+                        if let Some(ModalState::EditUpdateInterval { error, .. }) = &mut self.modal
+                        {
+                            *error = Some(
+                                t(
+                                    lang,
+                                    "请输入 0 到 720 之间的整数小时（0 表示关闭）",
+                                    "Enter integer hours between 0 and 720 (0 = off)",
                                 )
                                 .into(),
                             );

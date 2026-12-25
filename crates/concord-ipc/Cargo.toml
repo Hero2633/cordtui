@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Route 2 native Concord IPC transport, HMAC-SHA256 handshake, JSON-RPC 2.0 client, and managed process helper"
+description = "Native Concord IPC transport, HMAC-SHA256 handshake, JSON-RPC 2.0 client, and managed process helper"
 
 [dependencies]
 hex = { workspace = true }

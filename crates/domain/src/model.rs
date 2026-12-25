@@ -862,7 +862,7 @@ pub struct ServiceProbeResult {
     pub ok: bool,
 }
 
-/// 路线 2 守护进程上报的内核运行态与精确启动元信息。
+/// `cordd` 守护进程上报的内核运行态与精确启动元信息。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CoreRuntimeInfo {
     #[serde(default)]
@@ -877,9 +877,19 @@ pub struct CoreRuntimeInfo {
     pub backend_mode: String,
     #[serde(default)]
     pub capabilities: BackendCapabilities,
+    #[serde(default)]
+    pub has_active_profile: bool,
 }
 
-/// 「请求」页抓包概览聚合统计（供路线 2 增量连接流与 MITM 能力填充）。
+/// 持久化于 `cordd` 的运行设置（当前包含后台自动更新远端订阅间隔）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DaemonSettings {
+    /// 定时更新所有远端订阅的间隔秒数；`0` 表示关闭自动更新。
+    #[serde(default)]
+    pub subscription_update_interval_secs: u64,
+}
+
+/// 「请求」页抓包概览聚合统计（由增量连接流与 MITM 能力填充）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CaptureOverview {
     #[serde(default)]

@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Route 2 resident daemon managing Concord via native IPC and serving multi-client ctl.sock"
+description = "Resident daemon managing Concord via native IPC and serving multi-client ctl.sock"
 
 [[bin]]
 name = "cordd"

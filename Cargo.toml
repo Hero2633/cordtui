@@ -4,7 +4,6 @@ members = [
     "crates/domain",
     "crates/concord-ipc",
     "crates/cordd",
-    "crates/backend-rest",
     "crates/backend-daemon",
     "crates/profile-store",
     "crates/tui",
@@ -21,7 +20,6 @@ publish = false
 [workspace.dependencies]
 cordtui-domain = { path = "crates/domain" }
 cordtui-concord-ipc = { path = "crates/concord-ipc" }
-cordtui-backend-rest = { path = "crates/backend-rest" }
 cordtui-backend-daemon = { path = "crates/backend-daemon" }
 cordtui-profile-store = { path = "crates/profile-store" }
 cordtui-tui = { path = "crates/tui" }
@@ -42,7 +40,6 @@ serde_yaml_ng = "0.10"
 sha2 = "0.10"
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "process", "signal"] }
-tokio-tungstenite = { version = "0.26", features = ["rustls-tls-native-roots"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 toml = "0.8"
 tracing = "0.1"

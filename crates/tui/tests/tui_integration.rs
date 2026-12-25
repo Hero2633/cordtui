@@ -6,7 +6,7 @@
 //! 4. Profiles 3 列紧凑配置卡片 + 导入/校验/激活/删除/脱敏；
 //! 5. Requests 双栏（连接/DNS + 真实 `dns_query` + 抓包概览 + 分流比例 + 热点主机）+ 按需 `/connections` 0→1→0；
 //! 6. Traffic 日/周/月 + 周期翻页 + 堆叠柱图 + 应用/域名/节点三榜；
-//! 7. Tools 分组菜单 + 二级子页 + `Esc`/`‹ 返回` + `Tools -> 日志` 按需 `/logs` 0→1→0 + 路线 2 能力提示；
+//! 7. Tools 分组菜单 + 二级子页 + `Esc`/`‹ 返回` + `Tools -> 日志` 按需 `/logs` 0→1→0 + 内核未启用能力中性提示；
 //! 8. 并发测速 `Semaphore` 与非 TTY 快速退出。
 
 use std::collections::HashMap;
@@ -742,48 +742,58 @@ async fn requests_dual_pane_dns_query_hot_hosts_and_on_demand_connections_stream
 
 #[tokio::test]
 async fn traffic_page_ranges_paging_stacked_chart_and_three_rankings() {
-    let backend = Arc::new(MockBackend::with_sample_data());
-    backend
-        .push_connections(ConnectionSnapshot {
-            download_total: 10_000_000,
-            upload_total: 2_000_000,
-            connections: vec![
-                ConnectionItem {
-                    id: "t1".into(),
-                    host: "video.example.com".into(),
-                    destination_port: "443".into(),
-                    network: "tcp".into(),
-                    rule: "MATCH".into(),
-                    chains: vec!["HK-01".into()],
-                    download_bytes: 8_000_000,
-                    upload_bytes: 1_000_000,
-                    start_rfc3339: "2026-12-25T08:00:00Z".into(),
-                    process: Some("chrome".into()),
-                    ..ConnectionItem::default()
-                },
-                ConnectionItem {
-                    id: "t2".into(),
-                    host: "mirror.example.org".into(),
-                    destination_port: "443".into(),
-                    network: "tcp".into(),
-                    rule: "DIRECT".into(),
-                    chains: vec!["DIRECT".into()],
-                    download_bytes: 2_000_000,
-                    upload_bytes: 1_000_000,
-                    start_rfc3339: "2026-12-25T08:01:00Z".into(),
-                    process: Some("apt".into()),
-                    ..ConnectionItem::default()
-                },
-            ],
-        })
-        .await;
+    let mut snapshot = MockBackend::with_sample_data().snapshot();
+    let sample_conns = ConnectionSnapshot {
+        download_total: 10_000_000,
+        upload_total: 2_000_000,
+        connections: vec![
+            ConnectionItem {
+                id: "t1".into(),
+                host: "video.example.com".into(),
+                destination_port: "443".into(),
+                network: "tcp".into(),
+                rule: "MATCH".into(),
+                chains: vec!["HK-01".into()],
+                download_bytes: 8_000_000,
+                upload_bytes: 1_000_000,
+                start_rfc3339: "2026-12-25T08:00:00Z".into(),
+                process: Some("chrome".into()),
+                ..ConnectionItem::default()
+            },
+            ConnectionItem {
+                id: "t2".into(),
+                host: "mirror.example.org".into(),
+                destination_port: "443".into(),
+                network: "tcp".into(),
+                rule: "DIRECT".into(),
+                chains: vec!["DIRECT".into()],
+                download_bytes: 2_000_000,
+                upload_bytes: 1_000_000,
+                start_rfc3339: "2026-12-25T08:01:00Z".into(),
+                process: Some("apt".into()),
+                ..ConnectionItem::default()
+            },
+        ],
+    };
+    let mut ledger = cordtui_domain::TrafficLedger::new();
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(1_700_000_000, |d| d.as_secs());
+    ledger.record_snapshot(&sample_conns, now_secs);
+    snapshot.traffic_report = Some(ledger.report(TrafficRange::Day, 0, now_secs));
+    snapshot.connections = sample_conns;
+    let backend = Arc::new(MockBackend::from_snapshot(snapshot));
 
     let config = TuiConfig::default();
     let mut state = AppState::new(&config, false, backend.capabilities());
     let (tx, mut rx) = mpsc::channel(128);
     let executor = EffectExecutor::new(backend.clone(), None, config, tx);
 
-    // 切入 Traffic 页：拉取轻量 snapshot 填充三榜，绝不开启常驻 /connections WS！
+    // 切入 Traffic 页并加载 cordd 持久化报表，绝不开启常驻连接流！
+    executor.dispatch(Effect::LoadTrafficReport {
+        range: TrafficRange::Day,
+        period_offset: 0,
+    });
     let effects = state.reduce(Action::SwitchTab(Tab::Traffic));
     executor.dispatch_all(effects);
     drain_events(&mut state, &executor, &mut rx, 80).await;
@@ -852,6 +862,18 @@ async fn traffic_page_ranges_paging_stacked_chart_and_three_rankings() {
     ));
     assert_eq!(state.traffic_view.period_offset, 0);
 
+    // 切回 Day 以确保渲染包含 mock 持久化 Day 报表中的排行榜明细按钮
+    let (day_x, day_y) = hit_map
+        .center_of(&MouseTarget::TrafficRangeOption(TrafficRange::Day))
+        .expect("TrafficRangeOption(Day) registered");
+    state.reduce(map_mouse_event(
+        &hit_map,
+        &mut dbl,
+        mouse_click(day_x, day_y),
+        t0 + Duration::from_millis(1400),
+    ));
+    render_test_frame(&mut terminal, &mut state, &mut hit_map);
+
     // 点击底部 [ 全部应用 N › ] 弹出真实排行榜明细弹窗并校验零违禁符号
     let (det_x, det_y) = hit_map
         .center_of(&MouseTarget::TrafficRankDetailButton(
@@ -886,8 +908,15 @@ async fn traffic_page_ranges_paging_stacked_chart_and_three_rankings() {
 }
 
 #[tokio::test]
-async fn tools_grouped_menu_subpages_on_demand_logs_zero_one_zero_and_route2_notices() {
-    let backend = Arc::new(MockBackend::with_sample_data());
+async fn tools_grouped_menu_subpages_on_demand_logs_zero_one_zero_and_disabled_capability_notices()
+{
+    let backend = Arc::new(MockBackend::with_sample_data().with_capabilities(
+        BackendCapabilities {
+            supports_tun_toggle: true,
+            supports_config_reload: true,
+            ..BackendCapabilities::default()
+        },
+    ));
     let config = TuiConfig {
         log_buffer_capacity: 25,
         ..TuiConfig::default()
@@ -997,11 +1026,11 @@ async fn tools_grouped_menu_subpages_on_demand_logs_zero_one_zero_and_route2_not
     assert_eq!(state.tools.subpage, ToolsSubpage::Menu);
     assert!(wait_until(200, || backend.active_logs_subscriptions() == 0).await);
 
-    // 3) 进入 Tailscale 与 MITM 子页展示路线 2 友好提示，点击 [ ‹ 返回工具 ] 回到主菜单
+    // 3) 进入 Tailscale 与 MITM 子页展示内核未启用中性提示，点击 [ ‹ 返回工具 ] 回到主菜单
     let effects = state.reduce(Action::OpenToolsSubpage(ToolsSubpage::Tailscale));
     executor.dispatch_all(effects);
     let ts_screen = render_test_frame(&mut terminal, &mut state, &mut hit_map);
-    assert!(ts_screen.contains("路线 2"));
+    assert!(ts_screen.contains("当前内核未启用此功能"));
     let (back_x, back_y) = hit_map
         .center_of(&MouseTarget::ToolsBackButton)
         .expect("ToolsBackButton registered");
@@ -1017,7 +1046,7 @@ async fn tools_grouped_menu_subpages_on_demand_logs_zero_one_zero_and_route2_not
     let effects = state.reduce(Action::OpenToolsSubpage(ToolsSubpage::Mitm));
     executor.dispatch_all(effects);
     let mitm_screen = render_test_frame(&mut terminal, &mut state, &mut hit_map);
-    assert!(mitm_screen.contains("MITM") && mitm_screen.contains("路线 2"));
+    assert!(mitm_screen.contains("MITM") && mitm_screen.contains("当前内核未启用此功能"));
 
     // 4) 进入 Network 子页修改 Allow LAN 与 Mixed Port
     let effects = state.reduce(Action::OpenToolsSubpage(ToolsSubpage::Network));
@@ -2256,7 +2285,7 @@ async fn route2_daemon_capabilities_unlock_all_six_views_and_on_demand_streams()
 }
 
 #[tokio::test]
-async fn dashboard_engine_toggle_route2_and_route1_guard() {
+async fn dashboard_engine_toggle_supported_and_disabled_guard() {
     // 1) 路线 2：点击状态卡右侧 ON/OFF 按钮热停与热启核心引擎
     let backend = Arc::new(MockBackend::with_daemon_sample_data());
     let config = TuiConfig {
@@ -2338,19 +2367,25 @@ async fn dashboard_engine_toggle_route2_and_route1_guard() {
     assert!(restarted_frame.contains("ON"));
     executor.shutdown();
 
-    // 2) 路线 1：点击右侧 ON 按钮仅给出友好提示，不触发启停 RPC 且不崩溃
-    let rest_backend = Arc::new(MockBackend::with_sample_data());
-    let mut rest_state = AppState::new(&config, false, rest_backend.capabilities());
+    // 2) 当内核未启用引擎启停能力时：点击右侧 ON 按钮仅给出中性提示，不触发启停 RPC 且不崩溃
+    let limited_backend = Arc::new(MockBackend::with_sample_data().with_capabilities(
+        BackendCapabilities {
+            supports_tun_toggle: true,
+            supports_config_reload: true,
+            ..BackendCapabilities::default()
+        },
+    ));
+    let mut rest_state = AppState::new(&config, false, limited_backend.capabilities());
     assert!(!rest_state.capabilities.supports_engine_control);
     let (tx1, mut rx1) = mpsc::channel(128);
-    let exec1 = EffectExecutor::new(rest_backend.clone(), None, config.clone(), tx1);
+    let exec1 = EffectExecutor::new(limited_backend.clone(), None, config.clone(), tx1);
     exec1.dispatch(Effect::LoadInitialData);
     drain_events(&mut rest_state, &exec1, &mut rx1, 60).await;
 
     render_test_frame(&mut terminal, &mut rest_state, &mut hit_map);
     let (rx_btn, ry_btn) = hit_map
         .center_of(&MouseTarget::OverviewToggleEngine)
-        .expect("OverviewToggleEngine registered in route 1");
+        .expect("OverviewToggleEngine registered");
     let effects = rest_state.reduce(map_mouse_event(
         &hit_map,
         &mut dbl,
@@ -2362,10 +2397,10 @@ async fn dashboard_engine_toggle_route2_and_route1_guard() {
         rest_state
             .status
             .as_ref()
-            .is_some_and(|s| s.text.contains("独立模式不支持热停核心"))
+            .is_some_and(|s| s.text.contains("当前内核不支持热停或启动核心引擎"))
     );
     assert!(
-        !rest_backend
+        !limited_backend
             .recorded_calls()
             .contains(&MockCall::StopEngine)
     );
@@ -2377,7 +2412,7 @@ async fn dashboard_engine_toggle_route2_and_route1_guard() {
         rest_state
             .status
             .as_ref()
-            .is_some_and(|s| s.text.contains("Route 2 daemon mode"))
+            .is_some_and(|s| s.text.contains("does not support engine start/stop"))
     );
     exec1.shutdown();
 }
@@ -2473,6 +2508,101 @@ async fn sysproxy_startup_and_toggle_keeps_footer_clean_while_preserving_errors(
             .as_ref()
             .is_some_and(|s| s.text.contains("permission denied"))
     );
+
+    executor.shutdown();
+}
+
+#[tokio::test]
+async fn empty_profiles_dashboard_hint_without_modal_and_update_interval_persistence() {
+    let backend = Arc::new(MockBackend::with_daemon_sample_data());
+    let profiles = Arc::new(MockProfileStore::new());
+    let config = TuiConfig::default();
+    let mut state = AppState::new(&config, true, backend.capabilities());
+    let (tx, mut rx) = mpsc::channel(128);
+    let executor = EffectExecutor::new(backend.clone(), Some(profiles), config, tx);
+
+    executor.dispatch(Effect::LoadInitialData);
+    drain_events(&mut state, &executor, &mut rx, 80).await;
+
+    // 1) 没有任何订阅时不弹窗，仅在仪表盘展示中英双语提示
+    assert!(state.modal.is_none(), "must not show onboarding modal");
+    assert!(state.has_no_profiles());
+
+    let mut terminal = Terminal::new(TestBackend::new(136, 40)).expect("TestBackend");
+    let mut hit_map = HitMap::new();
+    let mut dbl = DoubleClickTracker::new();
+    let t0 = Instant::now();
+
+    let zh_frame = render_test_frame(&mut terminal, &mut state, &mut hit_map);
+    assert!(zh_frame.contains("尚未导入配置"), "zh_frame=\n{zh_frame}");
+    assert!(zh_frame.contains("配置"));
+
+    state.language = UiLanguage::EnUs;
+    let en_frame = render_test_frame(&mut terminal, &mut state, &mut hit_map);
+    assert!(
+        en_frame.contains("No Profile Imported"),
+        "en_frame=\n{en_frame}"
+    );
+    state.language = UiLanguage::ZhCn;
+
+    // 2) 工具 -> 设置 -> 备份与恢复：点击 6h 预设与自定义弹窗均持久化到 cordd
+    let effects = state.reduce(Action::SwitchTab(Tab::Tools));
+    executor.dispatch_all(effects);
+    let effects = state.reduce(Action::OpenToolsSubpage(ToolsSubpage::Backup));
+    executor.dispatch_all(effects);
+    drain_events(&mut state, &executor, &mut rx, 60).await;
+
+    let backup_frame = render_test_frame(&mut terminal, &mut state, &mut hit_map);
+    assert!(
+        backup_frame.contains("订阅自动更新间隔"),
+        "backup_frame=\n{backup_frame}"
+    );
+
+    let (px, py) = hit_map
+        .center_of(&MouseTarget::ToolsUpdateIntervalPreset(21_600))
+        .expect("6h preset button registered");
+    let effects = state.reduce(map_mouse_event(&hit_map, &mut dbl, mouse_click(px, py), t0));
+    executor.dispatch_all(effects);
+    drain_events(&mut state, &executor, &mut rx, 60).await;
+    assert_eq!(
+        backend
+            .snapshot()
+            .daemon_settings
+            .subscription_update_interval_secs,
+        21_600
+    );
+    assert_eq!(
+        state.daemon_settings.subscription_update_interval_secs,
+        21_600
+    );
+
+    let (cx, cy) = hit_map
+        .center_of(&MouseTarget::ToolsUpdateIntervalCustom)
+        .expect("custom button registered");
+    state.reduce(map_mouse_event(
+        &hit_map,
+        &mut dbl,
+        mouse_click(cx, cy),
+        t0 + Duration::from_millis(500),
+    ));
+    assert!(matches!(
+        state.modal,
+        Some(ModalState::EditUpdateInterval { .. })
+    ));
+    state.reduce(Action::InputClear);
+    state.reduce(Action::InputChar('1'));
+    state.reduce(Action::InputChar('2'));
+    let effects = state.reduce(Action::ModalConfirm);
+    executor.dispatch_all(effects);
+    drain_events(&mut state, &executor, &mut rx, 60).await;
+    assert_eq!(
+        backend
+            .snapshot()
+            .daemon_settings
+            .subscription_update_interval_secs,
+        43_200
+    );
+    assert!(state.modal.is_none());
 
     executor.shutdown();
 }
