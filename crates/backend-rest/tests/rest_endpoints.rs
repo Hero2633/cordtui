@@ -1,5 +1,7 @@
 use std::collections::HashMap;
+use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -715,4 +717,150 @@ async fn maps_http_errors_protocol_errors_timeouts_and_unreachable() {
         dead_backend.version().await,
         Err(BackendError::Unreachable { .. })
     ));
+}
+
+static TEMP_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
+
+struct ScopedTempDir {
+    path: PathBuf,
+}
+
+impl ScopedTempDir {
+    fn new(label: &str) -> Self {
+        let seq = TEMP_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "cordtui-rest-test-{label}-{}-{seq}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).unwrap();
+        Self { path }
+    }
+}
+
+impl Drop for ScopedTempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+#[tokio::test]
+async fn reload_config_falls_back_to_payload_on_400_permission_denied() {
+    let temp_dir = ScopedTempDir::new("reload-fallback");
+    let yaml_content = "mixed-port: 7890\nmode: rule\nexternal-controller: 127.0.0.1:9090\n";
+    let active_path = temp_dir.path.join("active.yaml");
+    fs::write(&active_path, yaml_content).unwrap();
+
+    let server = MockHttpServer::start(Arc::new(|req| {
+        if req.method == "PUT" && req.target == "/configs?force=true" {
+            let body: Value = serde_json::from_str(&req.body).unwrap();
+            if body.get("path").is_some() {
+                return MockResponse::json(
+                    400,
+                    json!({ "message": "open /sandbox/outside/active.yaml: Permission Denied" }),
+                );
+            }
+            if body.get("payload").is_some() {
+                return MockResponse::empty(204);
+            }
+        }
+        MockResponse::json(404, json!({ "message": "unexpected request" }))
+    }))
+    .await;
+
+    let backend = RestBackend::new(RestBackendConfig::new(server.base_url.clone(), None)).unwrap();
+    backend
+        .reload_config(ConfigReloadSource::Path(active_path.clone()))
+        .await
+        .unwrap();
+
+    let reqs = server.take_requests();
+    assert_eq!(reqs.len(), 2);
+    assert_eq!(reqs[0].method, "PUT");
+    assert_eq!(reqs[0].target, "/configs?force=true");
+    assert_eq!(
+        serde_json::from_str::<Value>(&reqs[0].body).unwrap(),
+        json!({ "path": active_path.to_str().unwrap() })
+    );
+    assert_eq!(reqs[1].method, "PUT");
+    assert_eq!(reqs[1].target, "/configs?force=true");
+    assert_eq!(
+        serde_json::from_str::<Value>(&reqs[1].body).unwrap(),
+        json!({ "payload": yaml_content })
+    );
+}
+
+#[tokio::test]
+async fn reload_config_does_not_fall_back_on_other_400_errors() {
+    let temp_dir = ScopedTempDir::new("reload-no-fallback");
+    let active_path = temp_dir.path.join("active.yaml");
+    fs::write(&active_path, "mode: rule\n").unwrap();
+
+    let server = MockHttpServer::start(Arc::new(|req| {
+        if req.method == "PUT" && req.target == "/configs?force=true" {
+            return MockResponse::json(400, json!({ "message": "invalid configuration format" }));
+        }
+        MockResponse::json(404, json!({ "message": "unexpected request" }))
+    }))
+    .await;
+
+    let backend = RestBackend::new(RestBackendConfig::new(server.base_url.clone(), None)).unwrap();
+    let err = backend
+        .reload_config(ConfigReloadSource::Path(active_path))
+        .await
+        .unwrap_err();
+
+    assert!(matches!(
+        err,
+        BackendError::Rejected {
+            status: Some(400),
+            message,
+            ..
+        } if message == "invalid configuration format"
+    ));
+
+    // 非 permission denied 的 400 错误不得触发二次 payload 回退。
+    let reqs = server.take_requests();
+    assert_eq!(reqs.len(), 1);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn reload_config_payload_fallback_rejects_symlink_path() {
+    use std::os::unix::fs::symlink;
+
+    let temp_dir = ScopedTempDir::new("reload-symlink");
+    let secret_target = temp_dir.path.join("outside.yaml");
+    fs::write(&secret_target, "mode: rule\n").unwrap();
+    let link_path = temp_dir.path.join("active.yaml");
+    symlink(&secret_target, &link_path).unwrap();
+
+    let server = MockHttpServer::start(Arc::new(|req| {
+        if req.method == "PUT" && req.target == "/configs?force=true" {
+            return MockResponse::json(
+                400,
+                json!({ "message": "open active.yaml: permission denied" }),
+            );
+        }
+        MockResponse::json(404, json!({ "message": "unexpected request" }))
+    }))
+    .await;
+
+    let backend = RestBackend::new(RestBackendConfig::new(server.base_url.clone(), None)).unwrap();
+    let err = backend
+        .reload_config(ConfigReloadSource::Path(link_path))
+        .await
+        .unwrap_err();
+
+    assert!(matches!(
+        err,
+        BackendError::Rejected {
+            code: Some(ref code),
+            ..
+        } if code == "symlink_rejected"
+    ));
+
+    // 符号链接在本地即被拦截，不应发起第二次 payload 请求。
+    let reqs = server.take_requests();
+    assert_eq!(reqs.len(), 1);
 }

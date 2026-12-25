@@ -26,6 +26,9 @@ use crate::validator::run_concord_validate;
 
 const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_SUBSCRIPTION_BYTES: usize = 32 * 1024 * 1024;
+/// 部分订阅面板按 Clash Meta User-Agent 返回 YAML 配置，默认携带兼容标识。
+const DEFAULT_SUBSCRIPTION_USER_AGENT: &str =
+    concat!("clash.meta/1.18.0 cordtui/", env!("CARGO_PKG_VERSION"));
 static ID_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// `FileProfileStore` 运行配置。
@@ -60,7 +63,7 @@ impl FileProfileStore {
     pub fn new(config: ProfileStoreConfig) -> Self {
         let http_client = Client::builder()
             .timeout(HTTP_TIMEOUT)
-            .user_agent(concat!("cordtui/", env!("CARGO_PKG_VERSION")))
+            .user_agent(DEFAULT_SUBSCRIPTION_USER_AGENT)
             .build()
             .map_err(|err| err.to_string());
 

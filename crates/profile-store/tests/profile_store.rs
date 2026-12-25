@@ -1,7 +1,8 @@
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use cordtui_domain::{BackendError, ConfigReloadSource, ProfileStore, SubscriptionUserInfo};
 use cordtui_profile_store::{
@@ -77,6 +78,7 @@ struct MockHttpResponse {
 
 struct MockHttpServer {
     addr: String,
+    request_headers: Arc<Mutex<Vec<HashMap<String, String>>>>,
     shutdown: Option<oneshot::Sender<()>>,
 }
 
@@ -89,6 +91,8 @@ impl MockHttpServer {
         let (tx, mut rx) = oneshot::channel();
         let responses = Arc::new(responses);
         let cursor = Arc::new(AtomicUsize::new(0));
+        let request_headers = Arc::new(Mutex::new(Vec::new()));
+        let recorded_headers = Arc::clone(&request_headers);
 
         tokio::spawn(async move {
             loop {
@@ -100,9 +104,21 @@ impl MockHttpServer {
                         };
                         let responses = Arc::clone(&responses);
                         let cursor = Arc::clone(&cursor);
+                        let recorded_headers = Arc::clone(&recorded_headers);
                         tokio::spawn(async move {
                             let mut buf = [0u8; 4096];
-                            let _ = stream.read(&mut buf).await;
+                            let n = stream.read(&mut buf).await.unwrap_or(0);
+                            let req_text = String::from_utf8_lossy(&buf[..n]);
+                            let mut headers = HashMap::new();
+                            for line in req_text.split("\r\n").skip(1) {
+                                if line.is_empty() {
+                                    break;
+                                }
+                                if let Some((k, v)) = line.split_once(':') {
+                                    headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_owned());
+                                }
+                            }
+                            recorded_headers.lock().expect("lock headers").push(headers);
                             let idx = cursor.fetch_add(1, Ordering::Relaxed);
                             let resp = responses
                                 .get(idx)
@@ -129,12 +145,17 @@ impl MockHttpServer {
 
         Self {
             addr,
+            request_headers,
             shutdown: Some(tx),
         }
     }
 
     fn url(&self, path: &str) -> String {
         format!("http://{}{}", self.addr, path)
+    }
+
+    fn recorded_headers(&self) -> Vec<HashMap<String, String>> {
+        self.request_headers.lock().expect("lock headers").clone()
     }
 }
 
@@ -466,6 +487,57 @@ async fn import_url_and_update_profile_with_mock_http_server() {
     )
     .expect("read updated source");
     assert!(stored.contains("mixed-port: 8899"));
+
+    // 验证订阅请求默认携带兼容主流 Clash Meta 面板的 User-Agent。
+    let headers = server.recorded_headers();
+    assert_eq!(headers.len(), 2);
+    for req_headers in &headers {
+        assert_eq!(
+            req_headers.get("user-agent").map(String::as_str),
+            Some("clash.meta/1.18.0 cordtui/0.1.0")
+        );
+    }
+}
+
+#[tokio::test]
+async fn import_url_accepts_valid_yaml_with_text_html_content_type() {
+    let dir = TestDir::new("http-text-html-yaml");
+    let store = make_store(&dir, PathBuf::from("concord"));
+
+    let server = MockHttpServer::start(vec![MockHttpResponse {
+        status_line: "200 OK",
+        headers: vec![
+            ("Content-Type".into(), "text/html; charset=UTF-8".into()),
+            (
+                "Subscription-Userinfo".into(),
+                "upload=12; download=34; total=5678; expire=1900000000".into(),
+            ),
+        ],
+        body: format!("\u{feff}{}", sample_yaml()),
+    }])
+    .await;
+
+    let entry = store
+        .import_url("Compat PHP Panel", &server.url("/api/v1/client/subscribe"))
+        .await
+        .expect("valid YAML with text/html Content-Type must import cleanly");
+
+    assert_eq!(entry.name, "Compat PHP Panel");
+    assert_eq!(
+        entry.subscription_info,
+        Some(SubscriptionUserInfo {
+            upload_bytes: 12,
+            download_bytes: 34,
+            total_bytes: 5678,
+            expire_unix: Some(1_900_000_000),
+        })
+    );
+
+    let headers = server.recorded_headers();
+    assert_eq!(
+        headers[0].get("user-agent").map(String::as_str),
+        Some("clash.meta/1.18.0 cordtui/0.1.0")
+    );
 }
 
 #[tokio::test]
@@ -473,24 +545,33 @@ async fn import_url_rejects_html_error_page_and_http_errors() {
     let dir = TestDir::new("http-errors");
     let store = make_store(&dir, PathBuf::from("concord"));
 
-    let html_server = MockHttpServer::start(vec![MockHttpResponse {
-        status_line: "200 OK",
-        headers: vec![("Content-Type".into(), "text/html; charset=utf-8".into())],
-        body: "<!DOCTYPE html><html><body>Subscription expired</body></html>".into(),
-    }])
+    let html_server = MockHttpServer::start(vec![
+        MockHttpResponse {
+            status_line: "200 OK",
+            headers: vec![("Content-Type".into(), "text/html; charset=utf-8".into())],
+            body: "<!DOCTYPE html><html><body>Subscription expired</body></html>".into(),
+        },
+        MockHttpResponse {
+            status_line: "200 OK",
+            headers: vec![("Content-Type".into(), "text/html; charset=UTF-8".into())],
+            body: "\u{feff}\n  <script>location.href='https://example.com/login'</script>".into(),
+        },
+    ])
     .await;
 
-    let err = store
-        .import_url("HTML Error", &html_server.url("/sub"))
-        .await
-        .expect_err("HTML 200 must be rejected");
-    assert!(matches!(
-        err,
-        BackendError::Rejected {
-            code: Some(ref code),
-            ..
-        } if code == "invalid_subscription_content"
-    ));
+    for idx in 0..2 {
+        let err = store
+            .import_url("HTML Error", &html_server.url(&format!("/sub/{idx}")))
+            .await
+            .expect_err("HTML 200 must be rejected");
+        assert!(matches!(
+            err,
+            BackendError::Rejected {
+                code: Some(ref code),
+                ..
+            } if code == "invalid_subscription_content"
+        ));
+    }
 
     let unauthorized_server = MockHttpServer::start(vec![MockHttpResponse {
         status_line: "401 Unauthorized",

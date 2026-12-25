@@ -19,19 +19,18 @@ pub(crate) fn normalize_controller_addr(addr: &str) -> Result<String, ProfileSto
 }
 
 /// 识别并拒绝 HTML 错误页等非 YAML 响应体，并校验顶层必须为非空 YAML Mapping。
+///
+/// 部分 PHP/V2Board 订阅接口在 HTTP 200 时会返回 `Content-Type: text/html; charset=UTF-8`，
+/// 但响应正文实际为合法 Clash YAML；因此不再仅凭 `Content-Type` 直接拒收，而是优先识别正文
+/// HTML/XML 特征并尝试解析 YAML Mapping，仅在正文为 HTML 或非合法 Mapping 时拒绝。
 pub(crate) fn validate_profile_yaml(
     raw: &str,
     content_type: Option<&str>,
 ) -> Result<Value, ProfileStoreError> {
-    if let Some(ct) = content_type {
+    let is_html_content_type = content_type.is_some_and(|ct| {
         let lower = ct.to_ascii_lowercase();
-        if lower.contains("text/html") || lower.contains("application/xhtml") {
-            return Err(ProfileStoreError::NonYamlResponse {
-                content_type: Some(ct.to_owned()),
-                message: "received HTML error page instead of YAML profile".into(),
-            });
-        }
-    }
+        lower.contains("text/html") || lower.contains("application/xhtml")
+    });
 
     let cleaned = raw.strip_prefix('\u{feff}').unwrap_or(raw);
     let trimmed = cleaned.trim();
@@ -41,25 +40,25 @@ pub(crate) fn validate_profile_yaml(
         });
     }
 
-    let probe_lower = trimmed
-        .chars()
-        .take(64)
-        .collect::<String>()
-        .to_ascii_lowercase();
-    if probe_lower.starts_with("<!doctype html")
-        || probe_lower.starts_with("<html")
-        || probe_lower.starts_with("<?xml")
-    {
+    if looks_like_markup(trimmed) {
         return Err(ProfileStoreError::NonYamlResponse {
             content_type: content_type.map(ToOwned::to_owned),
             message: "body appears to be an HTML/XML page rather than YAML configuration".into(),
         });
     }
 
-    let parsed: Value =
-        serde_yaml_ng::from_str(cleaned).map_err(|err| ProfileStoreError::InvalidYaml {
-            message: err.to_string(),
-        })?;
+    let parsed: Value = serde_yaml_ng::from_str(cleaned).map_err(|err| {
+        if is_html_content_type {
+            ProfileStoreError::NonYamlResponse {
+                content_type: content_type.map(ToOwned::to_owned),
+                message: format!("HTML response body is not valid YAML configuration: {err}"),
+            }
+        } else {
+            ProfileStoreError::InvalidYaml {
+                message: err.to_string(),
+            }
+        }
+    })?;
 
     match &parsed {
         Value::Mapping(map) if !map.is_empty() => Ok(parsed),
@@ -71,6 +70,38 @@ pub(crate) fn validate_profile_yaml(
             message: "profile YAML root must be a key-value mapping".into(),
         }),
     }
+}
+
+fn looks_like_markup(trimmed: &str) -> bool {
+    let probe_lower = trimmed
+        .chars()
+        .take(256)
+        .collect::<String>()
+        .to_ascii_lowercase();
+    const MARKUP_PREFIXES: &[&str] = &[
+        "<!doctype html",
+        "<!doctype ",
+        "<!--",
+        "<html",
+        "<head",
+        "<body",
+        "<script",
+        "<?xml",
+    ];
+    if MARKUP_PREFIXES
+        .iter()
+        .any(|prefix| probe_lower.starts_with(prefix))
+    {
+        return true;
+    }
+
+    // 拦截其他以 HTML 标签开头的错误片段（如 `<div class="err">error: ...</div>`），
+    // 防止文本中含 `: ` 时被 YAML 解析器误识别为单键 Mapping。
+    let bytes = probe_lower.as_bytes();
+    bytes.len() >= 3
+        && bytes[0] == b'<'
+        && bytes[1].is_ascii_alphabetic()
+        && probe_lower.contains('>')
 }
 
 /// 递归合并 YAML Mapping；标量与数组由覆写值整体替换。
@@ -141,4 +172,48 @@ pub(crate) fn merge_and_protect_config(
     serde_yaml_ng::to_string(&base).map_err(|err| ProfileStoreError::InvalidYaml {
         message: format!("failed to serialize merged configuration: {err}"),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn allows_valid_yaml_even_with_text_html_content_type() {
+        let yaml =
+            "\u{feff}mixed-port: 7890\nmode: rule\nproxies:\n  - name: demo\n    type: direct\n";
+        let value = validate_profile_yaml(yaml, Some("text/html; charset=UTF-8"))
+            .expect("valid Clash YAML with text/html header should succeed");
+        assert_eq!(value.get("mode").and_then(Value::as_str), Some("rule"));
+    }
+
+    #[test]
+    fn rejects_html_pages_and_markup_snippets_regardless_of_bom_or_whitespace() {
+        let html_samples = [
+            "<!DOCTYPE html><html><body>Expired</body></html>",
+            "\u{feff}  \n  <html lang=\"en\"><body>403</body></html>",
+            "<head><title>Login</title></head>",
+            "<body>Service Unavailable</body>",
+            "<script>window.location='/login'</script>",
+            "<?xml version=\"1.0\"?><error>denied</error>",
+            "<div class=\"err\">error: invalid token</div>",
+            "Subscription expired",
+        ];
+
+        for sample in html_samples {
+            let err = validate_profile_yaml(sample, Some("text/html; charset=UTF-8"))
+                .expect_err("HTML or non-mapping body must be rejected");
+            assert!(
+                matches!(err, ProfileStoreError::NonYamlResponse { .. }),
+                "expected NonYamlResponse for sample {sample:?}, got {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn preserves_invalid_yaml_error_for_non_html_broken_yaml() {
+        let err = validate_profile_yaml("mixed-port: [unclosed", Some("application/yaml"))
+            .expect_err("broken yaml must fail");
+        assert!(matches!(err, ProfileStoreError::InvalidYaml { .. }));
+    }
 }

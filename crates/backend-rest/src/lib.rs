@@ -6,6 +6,8 @@ mod ws;
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
+use std::io::Read as _;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -29,6 +31,7 @@ use crate::ws::spawn_ws_stream;
 
 const DEFAULT_REQUEST_TIMEOUT_MS: u64 = 10_000;
 const DELAY_TEST_TIMEOUT_BUFFER_MS: u64 = 1_000;
+const MAX_RELOAD_CONFIG_BYTES: u64 = 32 * 1024 * 1024;
 
 /// REST 后端连接配置。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -265,18 +268,36 @@ impl CoreBackend for RestBackend {
                     message: "reload config path is not valid UTF-8".to_owned(),
                 })?;
                 let body = ReloadConfigPathDto { path: path_str };
-                let _ = self
+                match self
                     .send_json(Method::PUT, "/configs?force=true", &body)
-                    .await?;
+                    .await
+                {
+                    Ok(_) => Ok(()),
+                    Err(err) if is_path_sandbox_permission_denied(&err) => {
+                        // Concord 独立模式要求 PUT /configs 的 path 位于其 -d 目录内；
+                        // 若 active.yaml 与 -d 分离触发 400 permission denied，则自动读取本地文件回退为 payload 热重载。
+                        tracing::warn!(
+                            status = 400,
+                            "PUT /configs rejected path with permission denied; falling back to inline payload reload"
+                        );
+                        let payload = read_reload_file_no_symlink(path).await?;
+                        let fallback_body = ReloadConfigPayloadDto { payload: &payload };
+                        let _ = self
+                            .send_json(Method::PUT, "/configs?force=true", &fallback_body)
+                            .await?;
+                        Ok(())
+                    }
+                    Err(err) => Err(err),
+                }
             }
             ConfigReloadSource::Payload(payload) => {
                 let body = ReloadConfigPayloadDto { payload: &payload };
                 let _ = self
                     .send_json(Method::PUT, "/configs?force=true", &body)
                     .await?;
+                Ok(())
             }
         }
-        Ok(())
     }
 
     async fn proxies(&self) -> Result<ProxyCatalog, BackendError> {
@@ -468,6 +489,106 @@ impl CoreBackend for RestBackend {
         let path = format!("/logs?level={}", percent_encode(level.as_str()));
         spawn_ws_stream::<LogEntryDto, LogEntry>(self.base_url.clone(), path, self.secret.clone())
     }
+}
+
+fn is_path_sandbox_permission_denied(err: &BackendError) -> bool {
+    matches!(
+        err,
+        BackendError::Rejected {
+            status: Some(400),
+            message,
+            ..
+        } if message.to_ascii_lowercase().contains("permission denied")
+    )
+}
+
+async fn read_reload_file_no_symlink(path: PathBuf) -> Result<String, BackendError> {
+    tokio::task::spawn_blocking(move || read_reload_file_no_symlink_sync(&path))
+        .await
+        .map_err(|err| BackendError::Internal {
+            message: format!("reload config read task panicked: {err}"),
+        })?
+}
+
+fn read_reload_file_no_symlink_sync(path: &Path) -> Result<String, BackendError> {
+    let meta = std::fs::symlink_metadata(path).map_err(|err| BackendError::Internal {
+        message: format!(
+            "failed to inspect reload config '{}' for payload fallback: {err}",
+            path.display()
+        ),
+    })?;
+
+    if meta.file_type().is_symlink() {
+        return Err(BackendError::Rejected {
+            status: None,
+            code: Some("symlink_rejected".to_owned()),
+            message: format!(
+                "refusing to follow symlink at '{}' during payload fallback",
+                path.display()
+            ),
+        });
+    }
+
+    if !meta.is_file() {
+        return Err(BackendError::Internal {
+            message: format!(
+                "reload config '{}' is not a regular file for payload fallback",
+                path.display()
+            ),
+        });
+    }
+
+    if meta.len() > MAX_RELOAD_CONFIG_BYTES {
+        return Err(BackendError::Internal {
+            message: format!(
+                "reload config '{}' exceeds {MAX_RELOAD_CONFIG_BYTES} byte limit",
+                path.display()
+            ),
+        });
+    }
+
+    let file = std::fs::File::open(path).map_err(|err| BackendError::Internal {
+        message: format!(
+            "failed to open reload config '{}' for payload fallback: {err}",
+            path.display()
+        ),
+    })?;
+
+    let opened_meta = file.metadata().map_err(|err| BackendError::Internal {
+        message: format!(
+            "failed to stat opened reload config '{}' for payload fallback: {err}",
+            path.display()
+        ),
+    })?;
+    if !opened_meta.is_file() {
+        return Err(BackendError::Internal {
+            message: format!(
+                "reload config '{}' is not a regular file for payload fallback",
+                path.display()
+            ),
+        });
+    }
+
+    let mut content = String::new();
+    file.take(MAX_RELOAD_CONFIG_BYTES.saturating_add(1))
+        .read_to_string(&mut content)
+        .map_err(|err| BackendError::Internal {
+            message: format!(
+                "failed to read reload config '{}' for payload fallback: {err}",
+                path.display()
+            ),
+        })?;
+
+    if content.len() as u64 > MAX_RELOAD_CONFIG_BYTES {
+        return Err(BackendError::Internal {
+            message: format!(
+                "reload config '{}' exceeds {MAX_RELOAD_CONFIG_BYTES} byte limit",
+                path.display()
+            ),
+        });
+    }
+
+    Ok(content)
 }
 
 #[cfg(test)]
