@@ -10,12 +10,13 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph};
 
-use crate::hit_map::HitMap;
+use crate::action::TrafficRankDimension;
+use crate::hit_map::{HitMap, MouseTarget};
 use crate::i18n::t;
 use crate::state::{AppState, now_unix_secs};
 use crate::theme::{self, icons};
 
-pub fn render(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, _hit_map: &mut HitMap) {
+pub fn render(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map: &mut HitMap) {
     if area.height < 6 || area.width < 16 {
         return;
     }
@@ -33,7 +34,7 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, _hit_map:
         .split(area);
 
     render_top_overview_and_chart(frame, rows[0], state, &report);
-    render_bottom_rankings(frame, rows[1], state, &report);
+    render_bottom_rankings(frame, rows[1], state, &report, hit_map);
 }
 
 /// 上半区：左侧周期总览 + 代理/直连占比微卡（28%）| 右侧双色堆叠柱状图（72%）
@@ -398,6 +399,7 @@ fn render_bottom_rankings(
     area: Rect,
     state: &AppState,
     report: &TrafficStatsReport,
+    hit_map: &mut HitMap,
 ) {
     let lang = state.language;
     let cols = Layout::default()
@@ -413,6 +415,7 @@ fn render_bottom_rankings(
     render_rank_card(
         frame,
         cols[0],
+        TrafficRankDimension::Apps,
         t(lang, "应用", "Apps"),
         &report.top_apps,
         report.total_app_count,
@@ -420,10 +423,12 @@ fn render_bottom_rankings(
         true,
         theme::ACCENT,
         lang,
+        hit_map,
     );
     render_rank_card(
         frame,
         cols[1],
+        TrafficRankDimension::Domains,
         t(lang, "域名", "Domains"),
         &report.top_domains,
         report.total_domain_count,
@@ -431,10 +436,12 @@ fn render_bottom_rankings(
         false,
         theme::INFO,
         lang,
+        hit_map,
     );
     render_rank_card(
         frame,
         cols[2],
+        TrafficRankDimension::Nodes,
         t(lang, "节点", "Nodes"),
         &report.top_nodes,
         report.total_node_count,
@@ -442,6 +449,7 @@ fn render_bottom_rankings(
         false,
         theme::SUCCESS,
         lang,
+        hit_map,
     );
 }
 
@@ -449,6 +457,7 @@ fn render_bottom_rankings(
 fn render_rank_card(
     frame: &mut Frame<'_>,
     area: Rect,
+    dimension: TrafficRankDimension,
     title: &str,
     items: &[TrafficRankItem],
     total_count: usize,
@@ -456,6 +465,7 @@ fn render_rank_card(
     with_initial_badge: bool,
     bar_color: Color,
     lang: crate::UiLanguage,
+    hit_map: &mut HitMap,
 ) {
     let block = theme::card_block();
     let inner = block.inner(area);
@@ -470,7 +480,7 @@ fn render_rank_card(
         Rect::new(inner.x, inner.y, inner.width, 1),
     );
 
-    // 底部汇总行：全部应用 N ›
+    // 底部汇总行：[ 全部应用 N › ] 注册真实 HitMap 点击弹出明细弹窗
     let has_footer = inner.height >= 4;
     let list_h = if has_footer {
         inner.height.saturating_sub(2)
@@ -549,14 +559,18 @@ fn render_rank_card(
     if has_footer {
         let foot_y = inner.y + inner.height - 1;
         let footer = format!("{footer_prefix} {total_count} {}", icons::CHEVRON_RIGHT);
+        let foot_rect = Rect::new(inner.x, foot_y, inner.width, 1);
         frame.render_widget(
             Paragraph::new(Span::styled(
                 theme::truncate_display(&footer, w),
-                theme::muted_style(),
+                Style::default()
+                    .fg(theme::TEXT_SECONDARY)
+                    .bg(theme::BG_CARD),
             ))
             .style(theme::card_style()),
-            Rect::new(inner.x, foot_y, inner.width, 1),
+            foot_rect,
         );
+        hit_map.register(foot_rect, MouseTarget::TrafficRankDetailButton(dimension));
     }
 }
 

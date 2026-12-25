@@ -154,7 +154,7 @@ fn map_modal_key(modal: &ModalState, key: KeyEvent) -> Action {
             }
             _ => Action::Noop,
         },
-        ModalState::Help { .. } => match key.code {
+        ModalState::Help { .. } | ModalState::TrafficRankDetail { .. } => match key.code {
             KeyCode::Esc | KeyCode::Char('?') | KeyCode::Enter | KeyCode::Char('q') => {
                 Action::ModalCancel
             }
@@ -382,6 +382,7 @@ pub fn map_mouse_event(
                 MouseTarget::ConnectionsPauseButton => Action::ToggleConnectionsPause,
                 MouseTarget::ConnectionsSearchButton => Action::EnterSearch,
                 MouseTarget::ConnectionsCloseAllButton => Action::RequestCloseAllConnections,
+                MouseTarget::ConnectionCloseSelectedButton => Action::CloseSelectedConnection,
                 MouseTarget::ConnectionRow(index) => Action::SelectConnection { index: *index },
                 MouseTarget::DnsRecordRow(index) => Action::SelectDnsRecord { index: *index },
 
@@ -389,6 +390,7 @@ pub fn map_mouse_event(
                 MouseTarget::TrafficRangeOption(range) => Action::SetTrafficRange(*range),
                 MouseTarget::TrafficPeriodPrev => Action::TrafficPeriodPrev,
                 MouseTarget::TrafficPeriodNext => Action::TrafficPeriodNext,
+                MouseTarget::TrafficRankDetailButton(dim) => Action::OpenTrafficRankDetail(*dim),
 
                 // Tools
                 MouseTarget::ToolsBackButton => Action::ToolsBackToMenu,
@@ -408,6 +410,10 @@ pub fn map_mouse_event(
                     activate: true,
                 },
                 MouseTarget::ToolsProviderRow(index) => Action::SelectProviderRow { index: *index },
+                MouseTarget::ToolsProviderUpdate(index) => Action::UpdateProviderByIndex(*index),
+                MouseTarget::ToolsProviderHealthcheck(index) => {
+                    Action::HealthcheckProviderByIndex(*index)
+                }
                 MouseTarget::ToolsFlushCacheButton => Action::FlushAllCaches,
                 MouseTarget::ToolsFlushDnsButton => Action::FlushDnsCache,
                 MouseTarget::ToolsFlushFakeipButton => Action::FlushFakeipCache,

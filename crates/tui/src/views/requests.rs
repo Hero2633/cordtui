@@ -110,13 +110,14 @@ fn render_left_connections(
         return;
     }
 
-    // 子状态条：排序 / 暂停 / 过滤词
+    // 子状态条：排序 + [ 断开 ] 单条断开按钮 + 暂停/过滤提示
     let sub_bar = Rect::new(area.x, area.y, area.width, 1);
     let sort_label = format!(
         "[ {}: {} ]",
         t(lang, "排序", "Sort"),
         i18n::conn_sort_label(state.connections.sort, lang)
     );
+    let close_label = format!("[ {} ]", t(lang, "断开", "Close"));
     let sort_w = (theme::display_width(&sort_label) as u16).min(sub_bar.width);
     if sort_w > 0 {
         let sort_rect = Rect::new(sub_bar.x, sub_bar.y, sort_w, 1);
@@ -126,7 +127,25 @@ fn render_left_connections(
         );
         hit_map.register(sort_rect, MouseTarget::ConnectionsSortButton);
     }
-    if sub_bar.width > sort_w + 1 {
+    let close_w = theme::display_width(&close_label) as u16;
+    let has_selected = state.connections.selected_connection().is_some();
+    let right_limit = if has_selected && sub_bar.width > sort_w + close_w + 1 {
+        let cx = sub_bar.x + sub_bar.width - close_w;
+        let close_rect = Rect::new(cx, sub_bar.y, close_w, 1);
+        frame.render_widget(
+            Paragraph::new(Span::styled(
+                close_label,
+                theme::pill_badge_style(theme::DANGER, theme::BG_CARD_INNER),
+            )),
+            close_rect,
+        );
+        hit_map.register(close_rect, MouseTarget::ConnectionCloseSelectedButton);
+        cx.saturating_sub(1)
+    } else {
+        sub_bar.x.saturating_add(sub_bar.width)
+    };
+    let status_x = sub_bar.x + sort_w + 1;
+    if right_limit > status_x {
         let mut status_spans = Vec::new();
         if state.connections.paused {
             status_spans.push(Span::styled(
@@ -149,12 +168,7 @@ fn render_left_connections(
         }
         frame.render_widget(
             Paragraph::new(Line::from(status_spans)).style(theme::card_style()),
-            Rect::new(
-                sub_bar.x + sort_w + 1,
-                sub_bar.y,
-                sub_bar.width - sort_w - 1,
-                1,
-            ),
+            Rect::new(status_x, sub_bar.y, right_limit - status_x, 1),
         );
     }
 

@@ -8,6 +8,7 @@ use ratatui::layout::Rect;
 
 use crate::action::{
     DashboardActivityTab, DnsQueryField, ImportField, RequestsLeftTab, ResourcesTab, Tab,
+    TrafficRankDimension,
 };
 
 /// 双击判定最大时间间隔。
@@ -26,6 +27,7 @@ pub enum ScrollRegion {
     ToolsRules,
     ToolsProviders,
     ToolsLogs,
+    ToolsInfo,
     ModalList,
 }
 
@@ -101,13 +103,15 @@ pub enum MouseTarget {
     ConnectionsPauseButton,
     ConnectionsSearchButton,
     ConnectionsCloseAllButton,
+    ConnectionCloseSelectedButton,
     ConnectionRow(usize),
     DnsRecordRow(usize),
 
-    /// Traffic 页面周期分段胶囊与翻页按钮。
+    /// Traffic 页面周期分段胶囊、翻页按钮与排行明细入口。
     TrafficRangeOption(TrafficRange),
     TrafficPeriodPrev,
     TrafficPeriodNext,
+    TrafficRankDetailButton(TrafficRankDimension),
 
     /// Tools 分组主菜单与二级子页交互目标。
     ToolsBackButton,
@@ -118,6 +122,8 @@ pub enum MouseTarget {
     ToolsNetworkRow(usize),
     ToolsRuleRow(usize),
     ToolsProviderRow(usize),
+    ToolsProviderUpdate(usize),
+    ToolsProviderHealthcheck(usize),
     ToolsFlushCacheButton,
     ToolsFlushDnsButton,
     ToolsFlushFakeipButton,
@@ -205,7 +211,11 @@ impl HitMap {
                     return Some(ScrollRegion::ToolsNetwork);
                 }
                 MouseTarget::ToolsRuleRow(_) => return Some(ScrollRegion::ToolsRules),
-                MouseTarget::ToolsProviderRow(_) => return Some(ScrollRegion::ToolsProviders),
+                MouseTarget::ToolsProviderRow(_)
+                | MouseTarget::ToolsProviderUpdate(_)
+                | MouseTarget::ToolsProviderHealthcheck(_) => {
+                    return Some(ScrollRegion::ToolsProviders);
+                }
                 _ => {}
             }
         }

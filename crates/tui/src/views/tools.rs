@@ -38,7 +38,7 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map: 
         ToolsSubpage::Tailscale => render_tailscale(frame, area, state),
         ToolsSubpage::Mitm => render_mitm(frame, area, state),
         ToolsSubpage::Theme => render_theme_info(frame, area, state),
-        ToolsSubpage::Keybindings => render_keybindings(frame, area, state),
+        ToolsSubpage::Keybindings => render_keybindings(frame, area, state, hit_map),
         ToolsSubpage::Backup => render_backup(frame, area, state, hit_map),
     }
 }
@@ -311,13 +311,23 @@ fn render_menu_item_row(
             );
         }
         5 => {
-            // MITM HTTPS 解密开关（路线 1 显示禁用态 [  OFF ]）
-            let pill = theme::toggle_pill_span(state.capabilities.supports_mitm);
-            let pw = theme::display_width(pill.content.as_ref()) as u16;
-            if right_edge >= row_rect.x + pw {
-                frame.render_widget(
-                    Paragraph::new(pill),
-                    Rect::new(right_edge - pw, row_rect.y, pw, 1),
+            if state.capabilities.supports_mitm {
+                let pill = theme::toggle_pill_span(true);
+                let pw = theme::display_width(pill.content.as_ref()) as u16;
+                if right_edge >= row_rect.x + pw {
+                    frame.render_widget(
+                        Paragraph::new(pill),
+                        Rect::new(right_edge - pw, row_rect.y, pw, 1),
+                    );
+                }
+            } else {
+                let txt = format!("{} {}", t(lang, "路线 2", "Route 2"), icons::CHEVRON_RIGHT);
+                render_right_text(
+                    frame,
+                    row_rect,
+                    right_edge,
+                    &txt,
+                    Style::default().fg(theme::TEXT_MUTED).bg(bg),
                 );
             }
         }
@@ -335,8 +345,12 @@ fn render_menu_item_row(
                 Style::default().fg(theme::TEXT_MUTED).bg(bg),
             );
         }
-        7 | 8 => {
-            let txt = format!("{} {}", t(lang, "无", "None"), icons::CHEVRON_RIGHT);
+        7..=9 => {
+            let txt = if state.capabilities.supports_mitm {
+                format!("{} {}", t(lang, "已就绪", "Ready"), icons::CHEVRON_RIGHT)
+            } else {
+                format!("{} {}", t(lang, "路线 2", "Route 2"), icons::CHEVRON_RIGHT)
+            };
             render_right_text(
                 frame,
                 row_rect,
@@ -599,7 +613,7 @@ fn render_providers_list(
 
     let selected = state.tools.provider_selected.min(total - 1);
     let scroll = compute_scroll_offset(selected, state.tools.provider_scroll, height, total);
-    let rendered: Vec<(usize, String)> = rows
+    let rendered: Vec<(usize, ProviderKind, String)> = rows
         .into_iter()
         .enumerate()
         .skip(scroll)
@@ -619,15 +633,28 @@ fn render_providers_list(
                 theme::pad_left_display(behavior, 10),
                 row.item.count
             );
-            (abs_idx, text)
+            (abs_idx, row.kind, text)
         })
         .collect();
     state.tools.provider_scroll = scroll;
 
-    for (row_idx, (abs_idx, text)) in rendered.into_iter().enumerate() {
+    for (row_idx, (abs_idx, kind, text)) in rendered.into_iter().enumerate() {
         let row_rect = Rect::new(inner.x, inner.y + row_idx as u16, inner.width, 1);
         let is_sel = abs_idx == selected;
-        let truncated = theme::truncate_display(&text, usize::from(inner.width.saturating_sub(3)));
+        let upd_lbl = format!("[ {} ]", t(lang, "更新", "Upd"));
+        let chk_lbl = format!("[ {} ]", t(lang, "检查", "Check"));
+        let uw = theme::display_width(&upd_lbl) as u16;
+        let cw = theme::display_width(&chk_lbl) as u16;
+        let has_chk = kind == ProviderKind::Proxy;
+        let btns_w = if has_chk { uw + cw + 1 } else { uw };
+        let show_btns = inner.width > btns_w + 10;
+        let text_budget = if show_btns {
+            usize::from(inner.width.saturating_sub(btns_w + 4))
+        } else {
+            usize::from(inner.width.saturating_sub(3))
+        };
+
+        let truncated = theme::truncate_display(&text, text_budget);
         let (line, bg) = if is_sel {
             (
                 Line::from(vec![
@@ -647,6 +674,27 @@ fn render_providers_list(
         };
         frame.render_widget(Paragraph::new(line).style(bg), row_rect);
         hit_map.register(row_rect, MouseTarget::ToolsProviderRow(abs_idx));
+
+        if show_btns {
+            let mut rx = row_rect.x + row_rect.width;
+            if has_chk {
+                rx = rx.saturating_sub(cw);
+                let chk_rect = Rect::new(rx, row_rect.y, cw, 1);
+                frame.render_widget(
+                    Paragraph::new(Span::styled(chk_lbl, theme::pill_subtle_style())),
+                    chk_rect,
+                );
+                hit_map.register(chk_rect, MouseTarget::ToolsProviderHealthcheck(abs_idx));
+                rx = rx.saturating_sub(1);
+            }
+            rx = rx.saturating_sub(uw);
+            let upd_rect = Rect::new(rx, row_rect.y, uw, 1);
+            frame.render_widget(
+                Paragraph::new(Span::styled(upd_lbl, theme::pill_active_tint_style())),
+                upd_rect,
+            );
+            hit_map.register(upd_rect, MouseTarget::ToolsProviderUpdate(abs_idx));
+        }
     }
 }
 
@@ -847,7 +895,7 @@ fn render_right_pill(frame: &mut Frame<'_>, row_rect: Rect, span: Span<'static>)
 }
 
 /// 二级子页 3：核心 -> DNS（清理 DNS / Fake-IP 缓存 + 快捷实时 DNS 查询）
-fn render_dns(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_map: &mut HitMap) {
+fn render_dns(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map: &mut HitMap) {
     let lang = state.language;
     let chunks = Layout::default()
         .direction(Direction::Vertical)
@@ -945,28 +993,71 @@ fn render_dns(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_map: &mut
         return;
     }
 
-    for (idx, rec) in state.dns_records.iter().take(avail).enumerate() {
-        let ans = if rec.answers.is_empty() {
-            "--".to_owned()
+    let list_area = Rect::new(inner.x, body_y, inner.width, inner.height - 1);
+    hit_map.register(
+        list_area,
+        MouseTarget::ScrollArea(ScrollRegion::RequestsDns),
+    );
+    let total = state.dns_records.len();
+    let selected = state.requests.dns_selected.min(total - 1);
+    let scroll = compute_scroll_offset(selected, state.requests.dns_scroll, avail, total);
+    state.requests.dns_scroll = scroll;
+
+    let visible: Vec<(usize, String, String, String, u32)> = state
+        .dns_records
+        .iter()
+        .enumerate()
+        .skip(scroll)
+        .take(avail)
+        .map(|(abs_idx, rec)| {
+            let ans = if rec.answers.is_empty() {
+                "--".to_owned()
+            } else {
+                rec.answers.join(", ")
+            };
+            (
+                abs_idx,
+                rec.record_type.clone(),
+                rec.domain.clone(),
+                ans,
+                rec.delay_ms,
+            )
+        })
+        .collect();
+
+    for (row_idx, (abs_idx, rtype, domain, ans, delay_ms)) in visible.into_iter().enumerate() {
+        let row_rect = Rect::new(
+            list_area.x,
+            list_area.y + row_idx as u16,
+            list_area.width,
+            1,
+        );
+        let is_sel = abs_idx == selected;
+        let row_bg = if is_sel {
+            theme::BG_ACTIVE_TINT
         } else {
-            rec.answers.join(", ")
+            theme::BG_CARD
         };
+        let row_style = Style::default().fg(theme::TEXT_PRIMARY).bg(row_bg);
         let row = format!(
             "[ {:<4} ] {}  {}  {}  {}ms",
-            rec.record_type,
-            theme::pad_left_display(&rec.domain, 26),
+            rtype,
+            theme::pad_left_display(&domain, 26),
             icons::CHEVRON_RIGHT,
-            theme::truncate_display(&ans, w.saturating_sub(48).max(12)),
-            rec.delay_ms
+            theme::truncate_display(&ans, w.saturating_sub(50).max(12)),
+            delay_ms
         );
-        frame.render_widget(
-            Paragraph::new(Span::styled(
-                theme::truncate_display(&row, w),
-                theme::primary_text_style(),
-            ))
-            .style(theme::card_style()),
-            Rect::new(inner.x, body_y + idx as u16, inner.width, 1),
-        );
+        let truncated = theme::truncate_display(&row, w.saturating_sub(3));
+        let line = if is_sel {
+            Line::from(vec![
+                theme::accent_bar_span(),
+                Span::styled(format!(" {truncated}"), theme::selected_row_style(true)),
+            ])
+        } else {
+            Line::from(Span::styled(format!("  {truncated}"), row_style))
+        };
+        frame.render_widget(Paragraph::new(line).style(row_style), row_rect);
+        hit_map.register(row_rect, MouseTarget::DnsRecordRow(abs_idx));
     }
 }
 
@@ -1260,11 +1351,12 @@ fn render_theme_info(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
 }
 
 /// 二级子页 8：设置 -> 快捷键管理
-fn render_keybindings(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
+fn render_keybindings(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_map: &mut HitMap) {
     let lang = state.language;
     let block = theme::card_block();
     let inner = block.inner(area);
     frame.render_widget(block, area);
+    hit_map.register(inner, MouseTarget::ScrollArea(ScrollRegion::ToolsInfo));
     if inner.height == 0 || inner.width == 0 {
         return;
     }

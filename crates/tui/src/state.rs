@@ -1185,6 +1185,12 @@ impl AppState {
                     self.traffic_view.period_offset += 1;
                 }
             }
+            Action::OpenTrafficRankDetail(dimension) => {
+                self.modal = Some(ModalState::TrafficRankDetail {
+                    dimension,
+                    scroll: 0,
+                });
+            }
             Action::OpenToolsSubpage(subpage) => {
                 if self.active_tab != Tab::Tools {
                     self.active_tab = Tab::Tools;
@@ -1229,6 +1235,22 @@ impl AppState {
                 if index < len {
                     self.tools.resources_tab = ResourcesTab::Providers;
                     self.tools.provider_selected = index;
+                }
+            }
+            Action::UpdateProviderByIndex(index) => {
+                let len = self.tools.provider_rows().len();
+                if index < len {
+                    self.tools.resources_tab = ResourcesTab::Providers;
+                    self.tools.provider_selected = index;
+                    self.update_selected_provider(&mut effects);
+                }
+            }
+            Action::HealthcheckProviderByIndex(index) => {
+                let len = self.tools.provider_rows().len();
+                if index < len {
+                    self.tools.resources_tab = ResourcesTab::Providers;
+                    self.tools.provider_selected = index;
+                    self.healthcheck_selected_provider(&mut effects);
                 }
             }
             Action::ToggleCurrentToolItem => match self.tools.subpage {
@@ -2376,7 +2398,7 @@ impl AppState {
                     let count = Self::filtered_commands(query).len();
                     shift_index(selected, count, delta);
                 }
-                ModalState::Help { scroll } => {
+                ModalState::Help { scroll } | ModalState::TrafficRankDetail { scroll, .. } => {
                     *scroll = shift_scroll(*scroll, 64, delta);
                 }
                 ModalState::ValidationWarnings {
@@ -2499,7 +2521,7 @@ impl AppState {
                     let count = Self::filtered_commands(query).len();
                     *selected = if top || count == 0 { 0 } else { count - 1 };
                 }
-                ModalState::Help { scroll } => {
+                ModalState::Help { scroll } | ModalState::TrafficRankDetail { scroll, .. } => {
                     *scroll = if top { 0 } else { 64 };
                 }
                 ModalState::ValidationWarnings {
@@ -2678,6 +2700,9 @@ impl AppState {
                 if len > 0 && self.logs.scroll + 1 >= len {
                     self.logs.follow_tail = true;
                 }
+            }
+            ScrollRegion::ToolsInfo => {
+                self.tools.info_scroll = shift_scroll(self.tools.info_scroll, 64, delta);
             }
         }
     }
@@ -2977,7 +3002,9 @@ impl AppState {
             return;
         };
         match modal {
-            ModalState::Help { .. } | ModalState::ValidationWarnings { .. } => {
+            ModalState::Help { .. }
+            | ModalState::TrafficRankDetail { .. }
+            | ModalState::ValidationWarnings { .. } => {
                 self.modal = None;
             }
             ModalState::CommandPalette { query, selected } => {

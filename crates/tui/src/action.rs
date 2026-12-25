@@ -156,6 +156,14 @@ pub enum DnsQueryField {
     RecordType,
 }
 
+/// Traffic 排行榜维度（用于「全部应用 / 全部域名 / 全部节点」明细弹窗）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TrafficRankDimension {
+    Apps,
+    Domains,
+    Nodes,
+}
+
 /// 弹窗覆盖层状态（任一时刻最多激活一个弹窗）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ModalState {
@@ -188,6 +196,10 @@ pub enum ModalState {
         record_type: String,
         focus: DnsQueryField,
         error: Option<String>,
+    },
+    TrafficRankDetail {
+        dimension: TrafficRankDimension,
+        scroll: usize,
     },
     ValidationWarnings {
         profile_name: String,
@@ -470,6 +482,7 @@ pub enum Action {
     CycleTrafficRange,
     TrafficPeriodPrev,
     TrafficPeriodNext,
+    OpenTrafficRankDetail(TrafficRankDimension),
 
     // Tools 分组菜单与二级子页
     OpenToolsSubpage(ToolsSubpage),
@@ -479,6 +492,8 @@ pub enum Action {
     SelectNetworkRow { index: usize, activate: bool },
     SelectRuleRow { index: usize, activate: bool },
     SelectProviderRow { index: usize },
+    UpdateProviderByIndex(usize),
+    HealthcheckProviderByIndex(usize),
     ToggleCurrentToolItem,
     UpdateSelectedProvider,
     HealthcheckSelectedProvider,

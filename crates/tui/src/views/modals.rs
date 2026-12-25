@@ -8,10 +8,10 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph, Wrap};
 
-use crate::action::{DnsQueryField, ImportField, ModalState};
+use crate::action::{DnsQueryField, ImportField, ModalState, TrafficRankDimension};
 use crate::hit_map::{HitMap, MouseTarget};
 use crate::i18n::{self, t};
-use crate::state::AppState;
+use crate::state::{AppState, now_unix_secs};
 use crate::theme::{self, icons};
 
 pub fn render(frame: &mut Frame<'_>, full_area: Rect, state: &AppState, hit_map: &mut HitMap) {
@@ -83,6 +83,9 @@ pub fn render(frame: &mut Frame<'_>, full_area: Rect, state: &AppState, hit_map:
                 lang,
                 hit_map,
             );
+        }
+        ModalState::TrafficRankDetail { dimension, scroll } => {
+            render_traffic_rank_detail_modal(frame, full_area, state, *dimension, *scroll, hit_map);
         }
         ModalState::ValidationWarnings {
             profile_name,
@@ -812,6 +815,156 @@ fn render_warnings_modal(
             close_label,
             theme::pill_badge_style(theme::TEXT_ON_ACCENT, theme::WARNING),
         )),
+        btn_rect,
+    );
+    hit_map.register(btn_rect, MouseTarget::ModalCancel);
+}
+
+fn render_traffic_rank_detail_modal(
+    frame: &mut Frame<'_>,
+    full_area: Rect,
+    state: &AppState,
+    dimension: TrafficRankDimension,
+    scroll: usize,
+    hit_map: &mut HitMap,
+) {
+    let lang = state.language;
+    let report = state.traffic_ledger.report(
+        state.traffic_view.range,
+        state.traffic_view.period_offset,
+        now_unix_secs(),
+    );
+    let (dim_title, items, total_count, accent) = match dimension {
+        TrafficRankDimension::Apps => (
+            t(lang, "应用流量排行明细", "App Traffic Ranking"),
+            &report.top_apps,
+            report.total_app_count,
+            theme::ACCENT,
+        ),
+        TrafficRankDimension::Domains => (
+            t(lang, "域名流量排行明细", "Domain Traffic Ranking"),
+            &report.top_domains,
+            report.total_domain_count,
+            theme::INFO,
+        ),
+        TrafficRankDimension::Nodes => (
+            t(lang, "节点流量排行明细", "Node Traffic Ranking"),
+            &report.top_nodes,
+            report.total_node_count,
+            theme::SUCCESS,
+        ),
+    };
+    let title = format!("{dim_title} ({} / {total_count})", items.len());
+    let popup = centered_rect(full_area, 72, 20);
+    let inner = render_modal_shell(frame, popup, &title, accent, hit_map);
+    if inner.height < 3 || inner.width < 12 {
+        return;
+    }
+
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(1),
+            Constraint::Min(2),
+            Constraint::Length(1),
+        ])
+        .split(inner);
+    hit_map.register(chunks[1], MouseTarget::ModalScrollable);
+
+    let sub = format!(
+        "{}  {}  {} {}",
+        report.period_label,
+        icons::PIPE,
+        t(lang, "周期总流量", "Period Total"),
+        theme::format_bytes(report.total_bytes)
+    );
+    frame.render_widget(
+        Paragraph::new(Span::styled(
+            theme::truncate_display(&sub, usize::from(chunks[0].width)),
+            theme::muted_style(),
+        ))
+        .style(theme::modal_style()),
+        chunks[0],
+    );
+
+    if items.is_empty() {
+        frame.render_widget(
+            Paragraph::new(Span::styled(
+                t(
+                    lang,
+                    "当前周期暂无采样数据",
+                    "No sampled data in this period",
+                ),
+                theme::muted_style(),
+            ))
+            .style(theme::modal_style()),
+            chunks[1],
+        );
+    } else {
+        let sum_total = report
+            .total_bytes
+            .max(items.iter().map(|i| i.total_bytes).sum::<u64>())
+            .max(1);
+        let w = usize::from(chunks[1].width);
+        let height = usize::from(chunks[1].height);
+        let max_scroll = items.len().saturating_sub(height);
+        let start = scroll.min(max_scroll);
+
+        for (row_idx, (abs_idx, item)) in items
+            .iter()
+            .enumerate()
+            .skip(start)
+            .take(height)
+            .enumerate()
+        {
+            let ratio_pct = (item.total_bytes as f64 * 100.0 / sum_total as f64).min(100.0);
+            let bytes_str = theme::format_bytes_compact(item.total_bytes);
+            let right = format!("{bytes_str:>8}  {ratio_pct:5.1}%");
+            let rank = format!("{:>2}. ", abs_idx + 1);
+            let name_budget = w.saturating_sub(rank.len() + right.len() + 1);
+            let name = theme::truncate_display(&item.name, name_budget);
+            let gap = w.saturating_sub(rank.len() + theme::display_width(&name) + right.len());
+
+            let row_rect = Rect::new(
+                chunks[1].x,
+                chunks[1].y + row_idx as u16,
+                chunks[1].width,
+                1,
+            );
+            let line = Line::from(vec![
+                Span::styled(rank, theme::muted_style()),
+                Span::styled(
+                    name,
+                    Style::default()
+                        .fg(if abs_idx == 0 {
+                            accent
+                        } else {
+                            theme::TEXT_PRIMARY
+                        })
+                        .bg(theme::BG_MODAL)
+                        .add_modifier(if abs_idx == 0 {
+                            Modifier::BOLD
+                        } else {
+                            Modifier::empty()
+                        }),
+                ),
+                Span::raw(" ".repeat(gap)),
+                Span::styled(right, theme::secondary_text_style()),
+            ]);
+            frame.render_widget(Paragraph::new(line).style(theme::modal_style()), row_rect);
+        }
+    }
+
+    let close_label = format!("[ {} (Esc) ]", t(lang, "关闭", "Close"));
+    let btn_w = (theme::display_width(&close_label) as u16).min(chunks[2].width);
+    let btn_rect = Rect::new(
+        chunks[2].x + chunks[2].width.saturating_sub(btn_w),
+        chunks[2].y,
+        btn_w,
+        1,
+    );
+    frame.render_widget(
+        Paragraph::new(Span::styled(close_label, theme::pill_accent_style())),
         btn_rect,
     );
     hit_map.register(btn_rect, MouseTarget::ModalCancel);

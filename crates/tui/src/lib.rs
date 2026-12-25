@@ -35,7 +35,7 @@ use tokio::time::Sleep;
 pub use action::{
     Action, BackendEvent, CommandId, CommandSpec, ConfirmAction, DashboardActivityTab,
     DnsQueryField, Effect, ImportField, ModalState, RequestsLeftTab, ResourcesTab, Tab,
-    ToolsSubpage,
+    ToolsSubpage, TrafficRankDimension,
 };
 pub use effects::EffectExecutor;
 pub use hit_map::{DoubleClickTracker, HitMap, MouseTarget, ScrollRegion};

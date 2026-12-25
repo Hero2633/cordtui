@@ -1145,10 +1145,7 @@ fn render_activity_preview_card(
             DashboardActivityTab::RecentRequests,
             format!(
                 "[ {} {} ]",
-                state
-                    .traffic_ledger
-                    .total_seen_connections()
-                    .max(state.connections.recent_requests.len() as u64),
+                state.connections.recent_requests.len(),
                 t(lang, "最近请求", "Recent")
             ),
         ),

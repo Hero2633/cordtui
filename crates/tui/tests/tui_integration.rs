@@ -27,8 +27,9 @@ use cordtui_domain::{
 use cordtui_tui::{
     Action, AppState, BackendEvent, CommandId, ConfirmAction, DashboardActivityTab,
     DoubleClickTracker, Effect, EffectExecutor, HitMap, ImportField, ModalState, MouseTarget,
-    ProxyPaneFocus, RequestsLeftTab, ResourcesTab, ScrollRegion, Tab, ToolsSubpage, TuiConfig,
-    map_key_event, map_mouse_event, render, run_with_events, theme,
+    ProxyPaneFocus, RequestsLeftTab, ResourcesTab, ScrollRegion, Tab, ToolsSubpage,
+    TrafficRankDimension, TuiConfig, map_key_event, map_mouse_event, render, run_with_events,
+    theme,
 };
 use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
@@ -304,6 +305,10 @@ async fn zero_forbidden_chars_across_all_six_pages_tools_subpages_and_modals() {
                 record_type: "A".into(),
                 focus: cordtui_tui::DnsQueryField::Domain,
                 error: None,
+            },
+            ModalState::TrafficRankDetail {
+                dimension: TrafficRankDimension::Apps,
+                scroll: 0,
             },
             ModalState::ValidationWarnings {
                 profile_name: "Demo".into(),
@@ -693,9 +698,20 @@ async fn requests_dual_pane_dns_query_hot_hosts_and_on_demand_connections_stream
     assert!(dns_screen.contains("docs.example.com"));
     assert!(dns_screen.contains("192.0.2.1"));
 
-    // x 断开选中连接，X 二次确认断开全部
+    // 鼠标点击 [ 断开 ] 单条断开按钮（真实 HitMap -> CloseSelectedConnection）
     state.requests.left_tab = RequestsLeftTab::Connections;
-    let effects = state.reduce(map_key_event(&state, key(KeyCode::Char('x'))));
+    render_test_frame(&mut terminal, &mut state, &mut hit_map);
+    let (close_x, close_y) = hit_map
+        .center_of(&MouseTarget::ConnectionCloseSelectedButton)
+        .expect("ConnectionCloseSelectedButton must be registered");
+    let close_act = map_mouse_event(
+        &hit_map,
+        &mut dbl,
+        mouse_click(close_x, close_y),
+        t0 + Duration::from_millis(800),
+    );
+    assert_eq!(close_act, Action::CloseSelectedConnection);
+    let effects = state.reduce(close_act);
     executor.dispatch_all(effects);
     drain_events(&mut state, &executor, &mut rx, 60).await;
     assert!(
@@ -834,6 +850,36 @@ async fn traffic_page_ranges_paging_stacked_chart_and_three_rankings() {
         t0 + Duration::from_millis(1200),
     ));
     assert_eq!(state.traffic_view.period_offset, 0);
+
+    // 点击底部 [ 全部应用 N › ] 弹出真实排行榜明细弹窗并校验零违禁符号
+    let (det_x, det_y) = hit_map
+        .center_of(&MouseTarget::TrafficRankDetailButton(
+            TrafficRankDimension::Apps,
+        ))
+        .expect("TrafficRankDetailButton(Apps) must be registered");
+    let det_act = map_mouse_event(
+        &hit_map,
+        &mut dbl,
+        mouse_click(det_x, det_y),
+        t0 + Duration::from_millis(1600),
+    );
+    assert_eq!(
+        det_act,
+        Action::OpenTrafficRankDetail(TrafficRankDimension::Apps)
+    );
+    state.reduce(det_act);
+    assert!(matches!(
+        state.modal,
+        Some(ModalState::TrafficRankDetail {
+            dimension: TrafficRankDimension::Apps,
+            ..
+        })
+    ));
+    let det_screen = render_test_frame(&mut terminal, &mut state, &mut hit_map);
+    assert!(det_screen.contains("chrome"));
+    assert_buffer_has_zero_forbidden_chars(&terminal, "Traffic/RankDetail");
+    state.reduce(Action::ModalCancel);
+    assert!(state.modal.is_none());
 
     executor.shutdown();
 }
@@ -1002,11 +1048,29 @@ async fn tools_grouped_menu_subpages_on_demand_logs_zero_one_zero_and_route2_not
     drain_events(&mut state, &executor, &mut rx, 60).await;
     assert!(backend.snapshot().rules[0].disabled);
 
+    // 4) 进入 Providers 子页通过真实鼠标按钮点击 [ 更新 ] 与 [ 检查 ]
     state.reduce(map_key_event(&state, key(KeyCode::Char('l'))));
     assert_eq!(state.tools.resources_tab, ResourcesTab::Providers);
-    let effects = state.reduce(map_key_event(&state, key(KeyCode::Char('u'))));
+    render_test_frame(&mut terminal, &mut state, &mut hit_map);
+    let (upd_x, upd_y) = hit_map
+        .center_of(&MouseTarget::ToolsProviderUpdate(0))
+        .expect("ToolsProviderUpdate(0) must be registered");
+    let effects = state.reduce(map_mouse_event(
+        &hit_map,
+        &mut dbl,
+        mouse_click(upd_x, upd_y),
+        t0 + Duration::from_millis(2000),
+    ));
     executor.dispatch_all(effects);
-    let effects = state.reduce(map_key_event(&state, key(KeyCode::Char('t'))));
+    let (chk_x, chk_y) = hit_map
+        .center_of(&MouseTarget::ToolsProviderHealthcheck(0))
+        .expect("ToolsProviderHealthcheck(0) must be registered");
+    let effects = state.reduce(map_mouse_event(
+        &hit_map,
+        &mut dbl,
+        mouse_click(chk_x, chk_y),
+        t0 + Duration::from_millis(2400),
+    ));
     executor.dispatch_all(effects);
     let effects = state.reduce(map_key_event(&state, key(KeyCode::Char('g'))));
     executor.dispatch_all(effects);
@@ -1015,6 +1079,37 @@ async fn tools_grouped_menu_subpages_on_demand_logs_zero_one_zero_and_route2_not
     assert!(calls.contains(&MockCall::UpdateProxyProvider("sample-proxies".into())));
     assert!(calls.contains(&MockCall::HealthcheckProxyProvider("sample-proxies".into())));
     assert!(calls.contains(&MockCall::UpdateGeo));
+
+    // 5) 验证 Tools -> DNS 子页真实注册 DnsRecordRow + ScrollArea
+    state.dns_records.push_front(DnsQueryRecord {
+        id: 42,
+        domain: "tools-dns.example.com".into(),
+        record_type: "A".into(),
+        answers: vec!["192.0.2.42".into()],
+        delay_ms: 9,
+        cached: false,
+        route_tag: "CORE".into(),
+        timestamp_rfc3339: "2026-12-25T08:00:00Z".into(),
+    });
+    let effects = state.reduce(Action::OpenToolsSubpage(ToolsSubpage::Dns));
+    executor.dispatch_all(effects);
+    render_test_frame(&mut terminal, &mut state, &mut hit_map);
+    assert!(
+        hit_map.center_of(&MouseTarget::DnsRecordRow(0)).is_some(),
+        "Tools -> DNS must register DnsRecordRow(0)"
+    );
+
+    // 6) 验证 Tools -> Keybindings 注册 ScrollArea(ToolsInfo)
+    let effects = state.reduce(Action::OpenToolsSubpage(ToolsSubpage::Keybindings));
+    executor.dispatch_all(effects);
+    render_test_frame(&mut terminal, &mut state, &mut hit_map);
+    let info_rect = hit_map
+        .find_rect(|t| *t == MouseTarget::ScrollArea(ScrollRegion::ToolsInfo))
+        .expect("Tools -> Keybindings must register ScrollArea(ToolsInfo)");
+    assert_eq!(
+        hit_map.scroll_target(info_rect.x + 1, info_rect.y + 1),
+        Some(ScrollRegion::ToolsInfo)
+    );
 
     executor.shutdown();
 }
@@ -1081,6 +1176,28 @@ async fn profiles_three_col_import_validate_warnings_activate_and_command_palett
     assert_eq!(state.profiles.grid_columns, 3);
     assert!(prof_screen.contains("WorkSub"));
     assert!(!prof_screen.contains("secret123"));
+    assert!(
+        hit_map
+            .center_of(&MouseTarget::ProfileCardUpdate(0))
+            .is_some(),
+        "remote profile card must show [更新] button"
+    );
+
+    // 验证本地 YAML 配置不显示 [更新] 按钮
+    let _ = profiles
+        .import_local_file("LocalCfg", std::path::Path::new("local.yaml"))
+        .await;
+    let effects = state.reduce(Action::RefreshCurrentView);
+    executor.dispatch_all(effects);
+    drain_events(&mut state, &executor, &mut rx, 60).await;
+    render_test_frame(&mut terminal, &mut state, &mut hit_map);
+    assert!(
+        hit_map
+            .center_of(&MouseTarget::ProfileCardUpdate(1))
+            .is_none(),
+        "local YAML profile card must hide [更新] button"
+    );
+    state.profiles.selected = 0;
 
     // 仅校验（v）
     let effects = state.reduce(map_key_event(&state, key(KeyCode::Char('v'))));
@@ -1111,7 +1228,12 @@ async fn profiles_three_col_import_validate_warnings_activate_and_command_palett
     );
     state.reduce(Action::DismissOverlay);
 
-    // 删除二次确认
+    // 删除二次确认（依次删除 WorkSub 与 LocalCfg）
+    state.reduce(map_key_event(&state, key(KeyCode::Char('d'))));
+    let effects = state.reduce(map_key_event(&state, key(KeyCode::Char('y'))));
+    executor.dispatch_all(effects);
+    drain_events(&mut state, &executor, &mut rx, 60).await;
+    assert_eq!(state.profiles.entries.len(), 1);
     state.reduce(map_key_event(&state, key(KeyCode::Char('d'))));
     let effects = state.reduce(map_key_event(&state, key(KeyCode::Char('y'))));
     executor.dispatch_all(effects);
