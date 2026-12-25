@@ -25,6 +25,9 @@ use crate::theme;
 pub const SPARKLINE_HISTORY_CAPACITY: usize = 60;
 /// 常规设置列表条目数量（含顶部的界面语言项）。
 pub const GENERAL_SETTING_COUNT: usize = 8;
+/// 连接内核前的初始状态提示文案（中/英），用于在连接就绪后精准清理。
+const CONNECTING_STATUS_ZH: &str = "正在连接内核...";
+const CONNECTING_STATUS_EN: &str = "Connecting to core...";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StatusTone {
@@ -450,8 +453,8 @@ impl AppState {
             modal: None,
             status: Some(StatusMessage::info(t(
                 lang,
-                "正在连接内核...",
-                "Connecting to core...",
+                CONNECTING_STATUS_ZH,
+                CONNECTING_STATUS_EN,
             ))),
             terminal_size: (120, 36),
             overview: OverviewState::new(config),
@@ -479,6 +482,16 @@ impl AppState {
             self.connected_since = Some(Instant::now());
         } else if self.connected_since.is_none() {
             self.connected_since = Some(Instant::now());
+        }
+        // 连接就绪后仅清除初始“正在连接内核...”提示，避免覆盖用户的其他操作或错误提示。
+        if matches!(
+            &self.status,
+            Some(StatusMessage {
+                tone: StatusTone::Info,
+                text,
+            }) if text == CONNECTING_STATUS_ZH || text == CONNECTING_STATUS_EN
+        ) {
+            self.status = None;
         }
     }
 
@@ -2887,5 +2900,54 @@ mod tests {
         assert_eq!(logs.buffer.len(), 3);
         assert_eq!(logs.buffer[0].message, "msg-2");
         assert_eq!(logs.buffer[2].message, "msg-4");
+    }
+
+    #[test]
+    fn mark_connected_clears_initial_connecting_status_and_preserves_other_messages() {
+        // 中文初始提示在连接成功后应被清空
+        let zh_cfg = TuiConfig {
+            language: UiLanguage::ZhCn,
+            ..TuiConfig::default()
+        };
+        let mut zh_state = AppState::new(&zh_cfg, false, BackendCapabilities::default());
+        assert_eq!(
+            zh_state.status,
+            Some(StatusMessage::info(CONNECTING_STATUS_ZH))
+        );
+        zh_state.mark_connected();
+        assert!(zh_state.connected);
+        assert!(zh_state.status.is_none());
+
+        // 英文初始提示在连接成功后应被清空（即使界面语言在连接前被切换）
+        let en_cfg = TuiConfig {
+            language: UiLanguage::EnUs,
+            ..TuiConfig::default()
+        };
+        let mut en_state = AppState::new(&en_cfg, false, BackendCapabilities::default());
+        assert_eq!(
+            en_state.status,
+            Some(StatusMessage::info(CONNECTING_STATUS_EN))
+        );
+        en_state.language = UiLanguage::ZhCn;
+        en_state.mark_connected();
+        assert!(en_state.connected);
+        assert!(en_state.status.is_none());
+
+        // 若已有用户操作提示或错误提示，mark_connected 不得清除
+        let mut custom_state = AppState::new(&zh_cfg, false, BackendCapabilities::default());
+        custom_state.status = Some(StatusMessage::info("正在刷新仪表盘..."));
+        custom_state.mark_connected();
+        assert_eq!(
+            custom_state.status,
+            Some(StatusMessage::info("正在刷新仪表盘..."))
+        );
+
+        let mut error_state = AppState::new(&en_cfg, false, BackendCapabilities::default());
+        error_state.status = Some(StatusMessage::error("Core error: timeout"));
+        error_state.mark_connected();
+        assert_eq!(
+            error_state.status,
+            Some(StatusMessage::error("Core error: timeout"))
+        );
     }
 }

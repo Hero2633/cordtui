@@ -299,6 +299,30 @@ pub fn format_rate(bytes_per_sec: u64) -> String {
     format!("{}/s", format_bytes(bytes_per_sec))
 }
 
+/// 紧凑字节格式化（无空格单字母单位，如 `512B` / `9.0M` / `37.4M` / `1.2G`），
+/// 适用于卡片窄列与双色图例等空间受限位置，避免数字和单位被截断。
+pub fn format_bytes_compact(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "K", "M", "G", "T"];
+    let mut value = bytes as f64;
+    let mut idx = 0usize;
+    while value >= 1024.0 && idx + 1 < UNITS.len() {
+        value /= 1024.0;
+        idx += 1;
+    }
+    if idx == 0 {
+        format!("{bytes}B")
+    } else if value >= 99.95 {
+        format!("{value:.0}{}", UNITS[idx])
+    } else {
+        format!("{value:.1}{}", UNITS[idx])
+    }
+}
+
+/// 紧凑速率格式化（如 `0B/s` / `9.0M/s` / `128K/s`）。
+pub fn format_rate_compact(bytes_per_sec: u64) -> String {
+    format!("{}/s", format_bytes_compact(bytes_per_sec))
+}
+
 pub fn format_delay(delay_ms: Option<u32>, alive: bool, lang: UiLanguage) -> String {
     if !alive {
         return match lang {
@@ -488,5 +512,18 @@ mod tests {
     fn format_duration_hms_formats_correctly() {
         assert_eq!(format_duration_hms(0), "00:00:00");
         assert_eq!(format_duration_hms(3661), "01:01:01");
+    }
+
+    #[test]
+    fn format_bytes_compact_and_rate_compact_produce_short_labels() {
+        assert_eq!(format_bytes_compact(0), "0B");
+        assert_eq!(format_bytes_compact(512), "512B");
+        assert_eq!(format_bytes_compact(9_479_127), "9.0M");
+        assert_eq!(format_bytes_compact(39_216_742), "37.4M");
+        assert_eq!(format_bytes_compact(6_890_000), "6.6M");
+        assert_eq!(format_bytes_compact(1_288_490_189), "1.2G");
+        assert_eq!(format_bytes_compact(104_857_600), "100M");
+        assert_eq!(format_rate_compact(0), "0B/s");
+        assert_eq!(format_rate_compact(9_479_127), "9.0M/s");
     }
 }

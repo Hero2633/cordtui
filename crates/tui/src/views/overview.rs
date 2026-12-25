@@ -314,19 +314,28 @@ fn render_traffic_wave_card(
         return;
     }
 
+    let w = usize::from(inner.width);
     let title_str = if is_upload {
         format!("↑ {}", t(lang, "上传", "Upload"))
     } else {
         format!("↓ {}", t(lang, "下载", "Download"))
     };
-    let peak_str = format!("{} {}", t(lang, "峰值", "Peak"), theme::format_rate(peak));
+    let peak_label = t(lang, "峰值", "Peak");
+    let peak_full = format!("{peak_label} {}", theme::format_rate(peak));
+    let peak_compact = format!("{peak_label} {}", theme::format_rate_compact(peak));
 
-    // 行 1：标题 + 右上峰值
+    // 行 1：标题 + 右上峰值（空间偏窄时自动退化为紧凑单位，避免峰值消失或截断）
     let top_row = Rect::new(inner.x, inner.y, inner.width, 1);
     let title_w = theme::display_width(&title_str);
-    let peak_w = theme::display_width(&peak_str);
-    let gap = usize::from(inner.width).saturating_sub(title_w + peak_w);
-    let header_line = if gap >= 1 {
+    let selected_peak = if title_w + 1 + theme::display_width(&peak_full) <= w {
+        Some(peak_full)
+    } else if title_w + 1 + theme::display_width(&peak_compact) <= w {
+        Some(peak_compact)
+    } else {
+        None
+    };
+    let header_line = if let Some(peak_str) = selected_peak {
+        let gap = w.saturating_sub(title_w + theme::display_width(&peak_str));
         Line::from(vec![
             Span::styled(title_str, Style::default().fg(color)),
             Span::raw(" ".repeat(gap)),
@@ -334,7 +343,7 @@ fn render_traffic_wave_card(
         ])
     } else {
         Line::from(Span::styled(
-            theme::truncate_display(&title_str, usize::from(inner.width)),
+            theme::truncate_display(&title_str, w),
             Style::default().fg(color),
         ))
     };
@@ -343,26 +352,54 @@ fn render_traffic_wave_card(
         top_row,
     );
 
-    // 行 2：醒目主速率 + 累计
+    // 行 2：醒目主速率 + 右对齐累计流量（按实际列宽分级回退紧凑单位，确保完整显示数字+单位）
     if inner.height >= 2 {
-        let rate_str = theme::format_rate(rate);
-        let total_str = format!(
-            "  {} {}",
-            t(lang, "累计", "Total"),
-            theme::format_bytes(total)
-        );
-        let val_line = Line::from(vec![
-            Span::styled(
-                rate_str,
+        let rate_full = theme::format_rate(rate);
+        let rate_compact = theme::format_rate_compact(rate);
+        let total_label = t(lang, "累计", "Total");
+        let total_full = format!("{total_label} {}", theme::format_bytes(total));
+        let total_compact = format!("{total_label} {}", theme::format_bytes_compact(total));
+        let total_bare = theme::format_bytes_compact(total);
+
+        let (rate_text, total_text) = if theme::display_width(&rate_full)
+            + 1
+            + theme::display_width(&total_full)
+            <= w
+        {
+            (rate_full, Some(total_full))
+        } else if theme::display_width(&rate_full) + 1 + theme::display_width(&total_compact) <= w {
+            (rate_full, Some(total_compact))
+        } else if theme::display_width(&rate_compact) + 1 + theme::display_width(&total_compact)
+            <= w
+        {
+            (rate_compact, Some(total_compact))
+        } else if theme::display_width(&rate_compact) + 1 + theme::display_width(&total_bare) <= w {
+            (rate_compact, Some(total_bare))
+        } else {
+            (theme::truncate_display(&rate_compact, w), None)
+        };
+
+        let val_line = if let Some(tot) = total_text {
+            let gap =
+                w.saturating_sub(theme::display_width(&rate_text) + theme::display_width(&tot));
+            Line::from(vec![
+                Span::styled(
+                    rate_text,
+                    Style::default()
+                        .fg(theme::TEXT_PRIMARY)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::raw(" ".repeat(gap)),
+                Span::styled(tot, theme::muted_style()),
+            ])
+        } else {
+            Line::from(Span::styled(
+                rate_text,
                 Style::default()
                     .fg(theme::TEXT_PRIMARY)
                     .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                theme::truncate_display(&total_str, usize::from(inner.width).saturating_sub(12)),
-                theme::muted_style(),
-            ),
-        ]);
+            ))
+        };
         frame.render_widget(
             Paragraph::new(val_line).style(theme::card_style()),
             Rect::new(inner.x, inner.y + 1, inner.width, 1),
@@ -596,10 +633,10 @@ fn render_row3(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_map: &mu
         .direction(Direction::Horizontal)
         .spacing(1)
         .constraints([
-            Constraint::Percentage(22),
+            Constraint::Percentage(19),
             Constraint::Percentage(26),
-            Constraint::Percentage(30),
-            Constraint::Percentage(22),
+            Constraint::Percentage(29),
+            Constraint::Percentage(26),
         ])
         .split(area);
 
@@ -972,22 +1009,101 @@ fn render_memory_card(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
     }
 
     if inner.height >= 4 {
+        let w = usize::from(inner.width);
+        let core_label = t(lang, "内核", "Core");
+        let app_label = t(lang, "应用", "App");
+        let core_val = theme::format_bytes_compact(core_bytes);
+        let app_val = theme::format_bytes_compact(app_bytes);
+        let core_part = format!("{core_label} {core_val}");
+        let app_part = format!("{app_label} {app_val}");
+        let core_part_w = theme::display_width(&core_part);
+        let app_part_w = theme::display_width(&app_part);
+
         let foot_y = inner.y + inner.height - 1;
-        let detail = format!(
-            "{} {} · {} {}",
-            t(lang, "内核", "Core"),
-            theme::format_bytes(core_bytes),
-            t(lang, "应用", "App"),
-            theme::format_bytes(app_bytes)
-        );
-        frame.render_widget(
-            Paragraph::new(Span::styled(
-                theme::truncate_display(&detail, usize::from(inner.width)),
-                theme::muted_style(),
-            ))
-            .style(theme::card_style()),
-            Rect::new(inner.x, foot_y, inner.width, 1),
-        );
+        // 按可用宽度自适应排布双色图例（ACCENT=内核, INFO=应用），避免末尾被截断。
+        if 2 + core_part_w + 3 + 2 + app_part_w <= w {
+            let legend = Line::from(vec![
+                Span::styled("● ", Style::default().fg(theme::ACCENT)),
+                Span::styled(core_part, theme::muted_style()),
+                Span::styled(" · ", theme::muted_style()),
+                Span::styled("● ", Style::default().fg(theme::INFO)),
+                Span::styled(app_part, theme::muted_style()),
+            ]);
+            frame.render_widget(
+                Paragraph::new(legend).style(theme::card_style()),
+                Rect::new(inner.x, foot_y, inner.width, 1),
+            );
+        } else if 2 + core_part_w + 1 + 2 + app_part_w <= w {
+            let legend = Line::from(vec![
+                Span::styled("● ", Style::default().fg(theme::ACCENT)),
+                Span::styled(core_part, theme::muted_style()),
+                Span::styled(" ", theme::muted_style()),
+                Span::styled("● ", Style::default().fg(theme::INFO)),
+                Span::styled(app_part, theme::muted_style()),
+            ]);
+            frame.render_widget(
+                Paragraph::new(legend).style(theme::card_style()),
+                Rect::new(inner.x, foot_y, inner.width, 1),
+            );
+        } else if 1 + core_part_w + 1 + 1 + app_part_w <= w {
+            let legend = Line::from(vec![
+                Span::styled("●", Style::default().fg(theme::ACCENT)),
+                Span::styled(core_part, theme::muted_style()),
+                Span::styled(" ", theme::muted_style()),
+                Span::styled("●", Style::default().fg(theme::INFO)),
+                Span::styled(app_part, theme::muted_style()),
+            ]);
+            frame.render_widget(
+                Paragraph::new(legend).style(theme::card_style()),
+                Rect::new(inner.x, foot_y, inner.width, 1),
+            );
+        } else if inner.height >= 5 {
+            // 较窄终端但高度充裕时折行展示双色图例，保持数值与单位完整可见。
+            let core_line = Line::from(vec![
+                Span::styled("● ", Style::default().fg(theme::ACCENT)),
+                Span::styled(
+                    theme::truncate_display(&core_part, w.saturating_sub(2)),
+                    theme::muted_style(),
+                ),
+            ]);
+            let app_line = Line::from(vec![
+                Span::styled("● ", Style::default().fg(theme::INFO)),
+                Span::styled(
+                    theme::truncate_display(&app_part, w.saturating_sub(2)),
+                    theme::muted_style(),
+                ),
+            ]);
+            frame.render_widget(
+                Paragraph::new(core_line).style(theme::card_style()),
+                Rect::new(inner.x, foot_y.saturating_sub(1), inner.width, 1),
+            );
+            frame.render_widget(
+                Paragraph::new(app_line).style(theme::card_style()),
+                Rect::new(inner.x, foot_y, inner.width, 1),
+            );
+        } else {
+            let bare_w =
+                1 + theme::display_width(&core_val) + 1 + 1 + theme::display_width(&app_val);
+            let line = if bare_w <= w {
+                Line::from(vec![
+                    Span::styled("●", Style::default().fg(theme::ACCENT)),
+                    Span::styled(core_val, theme::muted_style()),
+                    Span::styled(" ", theme::muted_style()),
+                    Span::styled("●", Style::default().fg(theme::INFO)),
+                    Span::styled(app_val, theme::muted_style()),
+                ])
+            } else {
+                let fallback = format!("{core_val}/{app_val}");
+                Line::from(Span::styled(
+                    theme::truncate_display(&fallback, w),
+                    theme::muted_style(),
+                ))
+            };
+            frame.render_widget(
+                Paragraph::new(line).style(theme::card_style()),
+                Rect::new(inner.x, foot_y, inner.width, 1),
+            );
+        }
     }
 }
 

@@ -1327,3 +1327,94 @@ fn terminal_guard_enter_rejects_non_tty_without_polluting_stdout() {
         "TerminalGuard::enter must not emit escape sequences in non-TTY mode: {stdout:?}"
     );
 }
+
+#[tokio::test]
+async fn dashboard_140x42_clears_connecting_status_and_avoids_card_truncation() {
+    let backend = Arc::new(MockBackend::with_sample_data());
+    let config = TuiConfig {
+        language: UiLanguage::ZhCn,
+        probe_exit_ip: false,
+        ..TuiConfig::default()
+    };
+    let mut state = AppState::new(&config, false, backend.capabilities());
+    let (tx, mut rx) = mpsc::channel(128);
+    let executor = EffectExecutor::new(backend.clone(), None, config, tx);
+
+    // 初始加载连接成功后，底栏应自动清除“正在连接内核...”初始提示
+    executor.dispatch(Effect::LoadInitialData);
+    drain_events(&mut state, &executor, &mut rx, 60).await;
+    assert!(state.connected);
+    assert!(
+        state.status.is_none(),
+        "initial connecting status should be cleared after connected, got: {:?}",
+        state.status
+    );
+
+    // 注入接近远端 140x42 实测的流量与内存数值：
+    // 下载累计 9.04 MB、上传累计 1.25 MB、内核内存 37.4 MB、应用内存 6.57 MB
+    state.overview.current_traffic = TrafficSample {
+        up_bytes_per_sec: 12_800,
+        down_bytes_per_sec: 0,
+    };
+    state.overview.peak_up = 256 * 1024;
+    state.overview.peak_down = 2 * 1024 * 1024;
+    state.connections.snapshot.upload_total = 1_310_720;
+    state.connections.snapshot.download_total = 9_479_127;
+    state.overview.current_memory = MemorySample {
+        in_use_bytes: 39_216_742,
+        os_limit_bytes: 0,
+    };
+    state.overview.app_memory_bytes = 6_890_000;
+
+    let mut terminal = Terminal::new(TestBackend::new(140, 42)).expect("140x42 TestBackend");
+    let mut hit_map = HitMap::new();
+
+    // 1) 中文界面检查
+    let zh_frame = render_test_frame(&mut terminal, &mut state, &mut hit_map);
+    assert!(
+        !zh_frame.contains("正在连接内核"),
+        "bottom bar must not keep connecting status:\n{zh_frame}"
+    );
+    assert!(zh_frame.contains("9.04 MB") || zh_frame.contains("9.0M"));
+    assert!(zh_frame.contains("内核 37.4M"));
+    assert!(zh_frame.contains("应用 6.6M"));
+
+    // 提取 Row 1 上传/下载卡（右侧两列）与 Row 3 内存卡所在行检查无省略号截断
+    let zh_lines: Vec<&str> = zh_frame.lines().collect();
+    let row1_traffic_lines: String = zh_lines[2..8].join("\n");
+    assert!(
+        !row1_traffic_lines.contains('…'),
+        "Row 1 upload/download cards must not contain truncation ellipsis:\n{row1_traffic_lines}"
+    );
+    let row3_memory_lines: String = zh_lines[13..20].join("\n");
+    assert!(
+        !row3_memory_lines.contains('…'),
+        "Row 3 memory card must not contain truncation ellipsis:\n{row3_memory_lines}"
+    );
+
+    // 2) 切换英文界面再次验证 140x42 渲染无截断且无 Connecting 残留
+    state.language = UiLanguage::EnUs;
+    state.status = None;
+    let en_frame = render_test_frame(&mut terminal, &mut state, &mut hit_map);
+    assert!(
+        !en_frame.contains("Connecting to core"),
+        "English bottom bar must not keep connecting status:\n{en_frame}"
+    );
+    assert!(en_frame.contains("9.04 MB") || en_frame.contains("9.0M"));
+    assert!(en_frame.contains("Core 37.4M"));
+    assert!(en_frame.contains("App 6.6M"));
+
+    let en_lines: Vec<&str> = en_frame.lines().collect();
+    let en_row1_lines: String = en_lines[2..8].join("\n");
+    assert!(
+        !en_row1_lines.contains('…'),
+        "English Row 1 cards must not contain truncation ellipsis:\n{en_row1_lines}"
+    );
+    let en_row3_lines: String = en_lines[13..20].join("\n");
+    assert!(
+        !en_row3_lines.contains('…'),
+        "English Row 3 memory card must not contain truncation ellipsis:\n{en_row3_lines}"
+    );
+
+    executor.shutdown();
+}
