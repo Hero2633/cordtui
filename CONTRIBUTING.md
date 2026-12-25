@@ -9,7 +9,7 @@
    - `fix/<short-name>`
    - `docs/<short-name>`
    - `refactor/<short-name>`
-2. 按模块边界完成实现并补充单元测试（参见 [docs/implementation.md](docs/implementation.md) 第 6 节）。
+2. 按模块边界完成实现并补充单元测试（参见 [docs/implementation.md](docs/implementation.md)）。
 3. 提交前执行本地检查（与 `.github/workflows/ci.yml` 保持一致）：
    ```bash
    cargo fmt --all -- --check
@@ -28,7 +28,7 @@
 ```
 
 - `type`：`feat`、`fix`、`docs`、`refactor`、`perf`、`test`、`chore`、`ci`、`build`
-- `scope`：`domain`、`concord-ipc`、`cordd`、`backend-rest`、`backend-daemon`、`profile-store`、`tui`、`app`、`packaging`、`docs`
+- `scope`：`domain`、`concord-ipc`、`cordd`、`backend-daemon`、`profile-store`、`tui`、`app`、`packaging`、`docs`
 - 示例：`feat(tui): add mouse hit-testing for proxy group list`
 - **作者签名（DCO `Signed-off-by`）**：所有提交须使用 `git commit -s` 附加作者个人签名 `Signed-off-by: <Name> <<email>>`。
 - **AI 协作署名**：若本次提交由 AI Agent 协助完成，须在提交正文后空一行的 trailer 区块中附加 `Co-authored-by: <Agent 账号名> <<GitHub 绑定邮箱>>`（优先填写该 Agent 官方 GitHub 账号/Bot 的 `<id>+<login>@users.noreply.github.com` 邮箱以便 GitHub 正常显示对应 AI 头像；多 Agent 协同时按行逐一列出，具体规则见 [AGENTS.md](AGENTS.md)）。

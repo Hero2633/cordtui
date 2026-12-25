@@ -1,106 +1,75 @@
 # cordtui
 
-面向无头 Linux Server 的高性能终端代理客户端，基于 Rust (`ratatui`) 构建，用于驱动与控制 [Concord](https://github.com/concord-net/concord) 内核。
+面向无头 Linux Server 的高性能终端代理客户端，基于 Rust (`ratatui`) 构建，通过常驻守护进程 `cordd` 与原生 IPC / JSON-RPC 2.0 驱动 [Concord](https://github.com/concord-net/concord) 内核。
 
-> **当前状态（Phase 1~3 全量完成：路线 1 REST 与路线 2 `cordd` 原生 IPC 双后端全部真机验收通过）**：已交付无硬边框暖碳黑 + 琥珀橙 FlClash 1:1 六大主页面（仪表盘 / 代理 / 配置 / 请求 / 流量统计 / 工具）、纯单宽零错位图标体系、中英双语热切换、多订阅管理、全套非交互 CLI（`status` / `mode` / `switch` / `tun` / `sysproxy` / `proxy-env` / `profile` / `upgrade` / `uninstall`）与一键安装脚本；启用 **路线 2（`cordd` + 原生 JSON-RPC 2.0）** 后进一步解锁精确内核运行时长、仪表盘右侧 `ON`/`OFF` 核心热启停、`dns.watch` 全流量实时 DNS 流、24h 持久化流量账本（跨重启恢复）、内核统一探针、Tailscale 与 MITM 面板及纯 Unix Socket 隔离（详见 [docs/route1-gaps.md](docs/route1-gaps.md) 与 [docs/roadmap.md](docs/roadmap.md)）。
+> **当前状态**：采用单一的 `cordd` 原生 IPC 守护进程架构，支持零配置一键安装。已交付无硬边框暖碳黑 + 琥珀橙 FlClash 1:1 六大主页面（仪表盘 / 代理 / 配置 / 请求 / 流量统计 / 工具）、纯单宽零错位图标体系、中英双语热切换、多订阅管理与 `cordd` 内置定时更新、精确内核运行时长、仪表盘右侧 `ON`/`OFF` 核心热启停、`dns.watch` 全流量实时 DNS 流、24h 持久化流量账本（跨重启恢复）、内核统一探针、Tailscale 与 MITM 面板、纯 Unix Socket 隔离及非交互 CLI 子命令（`status` / `mode` / `switch` / `tun` / `sysproxy` / `proxy-env` / `profile` / `upgrade` / `uninstall`）。
 >
 > 本项目为独立开源项目，采用 **GPL-3.0-or-later** 协议发布，与 Concord 及 FlClash 官方无隶属关系。
 
-## 特性目标
+## 特性亮点
 
-- **专为无头 Linux 设计**：脱离桌面与图形库依赖，后台由 `systemd` 托管 `concord.service`（路线 1）或 `cordd.service`（路线 2），TUI 随时附着与退出不中断代理。
-- **现代终端交互**：支持键盘快捷键、鼠标点击/滚轮与模糊搜索命令面板，1:1 复刻桌面代理客户端 6 大主页面（仪表盘、代理节点单击切换与并发测速、多订阅配置管理、请求分析与实时连接/DNS 流、24h 流量统计、工具二级子页含资源/网络/DNS/日志/Tailscale/MITM/设置）。
+- **零配置开箱即用**：一条命令自动安装 `concord`、`cordd`、`cordtui` 与 `cordd.service` 并立即启动服务；无需编辑配置文件或命令行导入订阅，直接运行 `cordtui` 在「配置」页导入订阅即可。
+- **专为无头 Linux 设计**：脱离桌面与图形库依赖，后台由 `systemd` 托管 `cordd.service`，TUI 随时附着与退出不中断代理。
+- **纯 Unix Socket 安全隔离**：`cordd` 通过私有 `core.sock` 与双向 HMAC 握手托管 `concord` 子进程，自动剥离外部 HTTP 控制器；客户端经 `/run/cordtui/ctl.sock`（`0660`，属组 `cordtui`）通信。
+- **现代终端交互**：支持键盘快捷键、鼠标点击/滚轮与模糊搜索命令面板，1:1 复刻桌面代理客户端 6 大主页面（仪表盘、代理节点单击切换与并发测速、多订阅配置管理、请求分析与实时连接/DNS 流、24h 持久化流量统计、工具二级子页含资源/网络/DNS/日志/Tailscale/MITM/设置）。
 - **低资源占用**：事件驱动差异渲染、按需流式订阅（退订自动 `$/cancel`）、异步并发测速。
-- **双后端无缝切换**：支持路线 1（直连本机 REST/WebSocket，默认向后兼容）与路线 2（常驻守护进程 `cordd` + Concord 原生 IPC / JSON-RPC 2.0，纯 Unix Socket 隔离无 HTTP 控制器暴露），通过 `CoreBackend` 能力协商动态解锁界面，对上游内核零侵入。
 
-## 快速安装与上手
+## 快速开始
 
-`cordtui` 负责控制面交互与多订阅配置管理，数据面由上游 [Concord](https://github.com/concord-net/concord/releases) 内核在后台独立运行（退出 TUI 或断开 SSH 不中断代理）。
+### 1. 一键安装（推荐）
 
-### 一键安装（推荐）
-
-一键脚本会自动识别架构（`x86_64` / `aarch64`）、安装并校验上游 `concord` 内核（自动兼容新旧 glibc 环境，必要时拉取独立 Alpine musl 运行库零污染运行）、安装 `cordtui`、生成随机 `secret` 与安全默认配置（幂等不覆盖已有配置）并安装 `systemd` 服务单元：
+安装脚本会自动识别架构（`x86_64` / `aarch64`）、安装并校验上游 `concord` 内核（自动兼容新旧 glibc 环境，必要时拉取独立 Alpine musl 运行库零污染运行）、安装 `cordtui` 与 `cordd`、创建 `cordtui` 系统用户/组与目录权限、自动将 `$SUDO_USER` 加入 `cordtui` 组，并安装且启用 `cordd.service`：
 
 ```bash
-# 系统级一键安装（路线 1 默认 REST 模式，包含 systemd 服务）
 curl -fsSL https://raw.githubusercontent.com/Hero2633/cordtui/main/scripts/install.sh | sudo bash
 
-# 系统级一键安装（路线 2 cordd 原生 IPC 守护进程模式，解锁全量高级特性）
-curl -fsSL https://raw.githubusercontent.com/Hero2633/cordtui/main/scripts/install.sh | sudo bash -s -- --backend daemon
-
-# 或在已克隆的仓库本地执行（离线/未发版环境可附加 --from-source）
-sudo ./scripts/install.sh --backend daemon --from-source
-
-# 单用户模式安装（无需 root，安装至 $HOME/.local/bin 与 $XDG_CONFIG_HOME/cordtui）
-curl -fsSL https://raw.githubusercontent.com/Hero2633/cordtui/main/scripts/install.sh | bash -s -- --mode user
+# 或在已克隆仓库本地从源码构建安装
+sudo ./scripts/install.sh --from-source
 ```
 
-安装完成后，只需 3 步即可开始使用：
+> 若通过 `sudo` 由非 root 用户安装，脚本会自动将该用户加入 `cordtui` 组，**重新登录 SSH（或执行 `newgrp cordtui`）** 后即可免 `sudo` 运行 `cordtui`；root 用户直接可用。
 
-**方式 A：路线 2 守护进程模式（`--backend daemon`，推荐）**
+### 2. 启动使用
 
-```bash
-# 1. 启动后台 cordd 守护进程（托管 concord 子进程并暴露 /run/cordtui/ctl.sock）
-sudo systemctl enable --now cordd.service
-
-# 2. 导入订阅
-sudo -u cordtui /usr/local/bin/cordtui --config /etc/cordtui/app.toml \
-  profile import-url my-sub "https://example.com/subscribe?token=<your-token>"
-
-# 3. 激活配置（自动剥离 external-controller 并热生效）并进入交互式 TUI
-sudo -u cordtui /usr/local/bin/cordtui --config /etc/cordtui/app.toml profile list
-sudo -u cordtui /usr/local/bin/cordtui --config /etc/cordtui/app.toml profile activate <profile-id>
-cordtui
-# 也可通过命令行显式指定模式与 Socket：
-# cordtui --backend-mode daemon --socket /run/cordtui/ctl.sock status --json
-```
-
-**方式 B：路线 1 独立 REST 模式（默认）**
+无需编辑任何配置文件：
 
 ```bash
-# 1. 导入订阅
-sudo -u cordtui /usr/local/bin/cordtui --config /etc/cordtui/app.toml \
-  profile import-url my-sub "https://example.com/subscribe?token=<your-token>"
-
-# 2. 查看 ID 并激活配置（生成 /etc/cordtui/active.yaml）
-sudo -u cordtui /usr/local/bin/cordtui --config /etc/cordtui/app.toml profile list
-sudo -u cordtui /usr/local/bin/cordtui --config /etc/cordtui/app.toml profile activate <profile-id> || true
-
-# 3. 启动后台 concord 服务并进入交互式 TUI
-sudo systemctl enable --now concord.service
 cordtui
 ```
 
-完整的安装方式（含一键脚本全部参数、手动构建与 `musl` 静态编译）、单用户与生产级 `systemd` 常驻部署、`app.toml` 全字段说明、TUI 交互与 CLI 子命令参考，请直接阅读 [**用户使用手册（docs/user-guide.md）**](docs/user-guide.md)。
+进入界面后：
+1. 按 `3`（或点击侧边栏「配置」）导入你的订阅链接或本地 YAML 文件并激活；
+2. （可选）按 `6` 进入「工具」设置订阅自动更新间隔（由 `cordd` 内置调度）。
+
+首次尚未导入订阅时，仪表盘仅显示轻量提示，不会弹出阻断式窗口。
+
+完整的安装选项、手动构建与 `musl` 静态编译、TUI 交互、CLI 子命令参考与 FAQ，请阅读 [**用户使用手册（docs/user-guide.md）**](docs/user-guide.md)。
 
 ## 升级与卸载
 
-用户只需获取 `install.sh` 完成首次安装，后续的**升级与卸载均直接通过 `cordtui` CLI 子命令完成**，无需额外脚本：
+安装完成后，升级与卸载均直接通过 `cordtui` CLI 子命令完成：
 
 ```bash
-# 一键升级 cordtui 本体与上游 concord 内核（校验 SHA256 后原子替换）
-sudo cordtui upgrade          # 系统级部署
-cordtui upgrade               # 单用户部署
-cordtui upgrade --dry-run     # 演练检查升级计划，不修改文件
+# 一键升级 cordtui、cordd 与上游 concord 内核（校验 SHA256 后原子替换）
+sudo cordtui upgrade
+sudo cordtui upgrade --dry-run
 
-# 安全卸载（默认保留配置目录与订阅数据，防止误删）
-sudo cordtui uninstall        # 系统级部署
-cordtui uninstall             # 单用户部署
+# 安全卸载（默认保留配置目录与订阅数据）
+sudo cordtui uninstall
 
 # 彻底卸载（含配置目录、订阅数据与 cordtui 系统用户；非交互管道需加 --yes）
 sudo cordtui uninstall --purge
 ```
 
-更多选项（`--cordtui-only`、`--concord-only`、`--version`、`--mode user`、`--keep-concord`、`--dry-run`）与手动步骤，请参阅 [用户使用手册 · 升级与卸载指南](docs/user-guide.md#8-升级与卸载指南)。
+更多选项与手动步骤见 [用户使用手册 · 升级与卸载指南](docs/user-guide.md#7-升级与卸载指南)。
 
 ## 文档索引
 
-- [用户使用手册（安装 / 使用 / 卸载）](docs/user-guide.md)
+- [用户使用手册（安装 / 使用 / FAQ / 卸载）](docs/user-guide.md)
 - [项目规划（Roadmap）](docs/roadmap.md)
 - [架构设计（Architecture）](docs/architecture.md)
 - [实现方案（Implementation）](docs/implementation.md)
-- [Concord 协议速查手册](docs/concord-protocol.md)
-- [路线 1 能力边界与路线 2 补齐清单](docs/route1-gaps.md)
+- [Concord 原生 IPC 与 `ctl.sock` 协议速查手册](docs/concord-protocol.md)
 - [快捷键与鼠标交互规范](docs/keybindings.md)
 - [开发与 Agent 协作规范（AGENTS.md）](AGENTS.md)
 - [贡献指南（CONTRIBUTING.md）](CONTRIBUTING.md)

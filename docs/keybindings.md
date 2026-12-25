@@ -15,7 +15,7 @@
 | `m` | `CycleMode` | 循环切换代理模式（Rule → Global → Direct） |
 | `r` | `RefreshCurrentView` | 刷新当前页面数据 |
 | `Esc` | `DismissOverlay` | 依次关闭弹窗 → 退出搜索模式 → 从工具二级子页返回菜单 → 清除临时提示 |
-| `q` | `Quit` | 无弹窗且非输入模式时退出 TUI（不影响后台内核与守护进程） |
+| `q` | `Quit` | 无弹窗且非输入模式时退出 TUI（不影响后台 `cordd` 与内核） |
 | `Ctrl+C` | `ForceQuit` | 任何状态下立即恢复终端并退出 TUI |
 
 ---
@@ -57,19 +57,18 @@
 | | `U` | 更新全部远端订阅 |
 | | `v` | 仅执行 `concord -t` 校验并查看告警明细 |
 | | `d` | 删除选中配置（需二次确认弹窗） |
-| **4 请求（Requests）** | `←` / `→` 或 `h` / `l` | 在左栏「连接」与「DNS」页签之间切换（路线 2 下 DNS 页签自动开启 `dns.watch` 全流量实时流，并加载最近历史；路线 1 展示主动查询记录） |
-| | `n` | 弹窗发起一次主动 DNS 查询（`GET /dns/query` 或 `dns.query`） |
+| **4 请求（Requests）** | `←` / `→` 或 `h` / `l` | 在左栏「连接」与「DNS」页签之间切换（DNS 页签自动开启 `dns.watch` 全流量实时流，并加载最近历史） |
+| | `n` | 弹窗发起一次主动 DNS 查询（`dns.query`） |
 | | `x` | 断开当前选中活跃连接 |
 | | `X` | 断开全部活跃连接（需二次确认弹窗） |
 | | `s` | 切换连接排序字段（开始时间 / 下载量 / 上传量 / 速率） |
 | | `Space` | 暂停/恢复连接列表刷新 |
-| **5 流量统计（Traffic）** | `v` | 循环切换统计周期（日 / 周 / 月）；路线 2 顶部显示 `24h 持久化` 徽章（读取 `cordd` 持久化账本），路线 1 显示 `附着采样` 徽章 |
+| **5 流量统计（Traffic）** | `v` | 循环切换统计周期（日 / 周 / 月）；顶部展示 `24h 持久化` 徽章（读取 `cordd` 持久化账本） |
 | | `[` / `]` | 翻页查看上一周期 / 下一周期统计报表 |
 | **6 工具 → 主菜单 / 网络** | `Enter` / `Space` | 进入二级子页；在「网络」子页开关布尔项（TUN / 系统代理 / Allow LAN / IPv6 / TCP 并发）或弹窗编辑 `mixed-port` |
 | | `f` | 清理全部 DNS & Fake-IP 缓存 |
 | | `g` | 更新 GeoIP / GeoSite 数据库 |
 | **6 工具 → 资源（Resources）** | `←` / `→` 或 `h` / `l` | 切换规则（Rules）与外部集合（Providers）页签 |
-| | `Enter` / `Space` | 在规则页签切换单条规则禁用状态（路线 1 REST 支持；路线 2 因上游原生 IPC 无 `rule.disable` 提示通过覆写处理） |
 | | `u` / `t` | 在 Providers 页签更新选中集合 / 执行代理集健康检查 |
 | | `g` | 更新 GeoIP / GeoSite 数据库 |
 | **6 工具 → 核心 → DNS** | `n` | 弹窗执行主动 DNS 查询 |
@@ -77,10 +76,11 @@
 | **6 工具 → 核心 → 日志（Logs）** | `Space` | 暂停/恢复日志滚动 |
 | | `f` | 循环切换最低日志级别（Debug / Info / Warning / Error） |
 | | `c` | 清空当前屏幕日志缓存 |
-| **6 工具 → 核心 → Tailscale**（路线 2） | `Enter` / `Space` | 将当前高亮的可用对端节点设为 / 取消 Exit Node（依赖 `supports_tailnet` 与 `mesh.watch`） |
+| **6 工具 → 核心 → Tailscale** | `Enter` / `Space` | 将当前高亮的可用对端节点设为 / 取消 Exit Node |
 | | `c` | 清除当前 Tailscale Exit Node |
-| **6 工具 → MITM**（路线 2） | `Space` | 切换 MITM HTTPS 抓包开关（依赖 `supports_mitm`） |
+| **6 工具 → MITM** | `Space` | 切换 MITM HTTPS 抓包开关 |
 | | `g` | 生成 / 刷新 MITM CA 证书 |
+| **6 工具 → 设置 → 备份与恢复** | `h` / `l` / `Enter` | 切换或自定义 `cordd` 内置订阅自动更新间隔（`关闭 / 6h / 12h / 24h / 自定义(0..720h)`，持久化至 `cordd-settings.json`） |
 
 ---
 
@@ -107,7 +107,7 @@
 | :--- | :--- | :--- |
 | **全局侧边栏与底栏** | 左键单击侧边栏导航项 | `Tab(Tab)`：切换 6 个主页面 |
 | | 左键单击页面顶栏/底栏胶囊按钮 | `RefreshButton`、`ToggleLanguageButton`、`CommandPaletteButton`、`HelpButton`、`QuitButton` |
-| **1 仪表盘（Dashboard）** | **左键单击状态卡右侧 `ON`/`OFF` 纯色块徽章** | `OverviewToggleEngine`：路线 2（`supports_engine_control`）下调用 `start_engine` / `stop_engine` 热启停核心引擎；路线 1 独立模式给出提示引导切换至路线 2 |
+| **1 仪表盘（Dashboard）** | **左键单击状态卡右侧 `ON`/`OFF` 纯色块徽章** | `OverviewToggleEngine`：调用 `start_engine` / `stop_engine` 热启停核心引擎 |
 | | 左键单击刷新出口 IP / 刷新探针 / 更新激活配置 | `OverviewRefreshExitIp`、`OverviewRefreshProbes`、`OverviewUpdateActiveProfile` |
 | | 左键单击出站模式胶囊 / 系统代理 / Allow LAN / TUN | `ModeOption(TunnelMode)`、`SystemProxyToggle`、`OverviewAllowLanToggle`、`OverviewTunToggle` |
 | | 左键单击左下 3 胶囊（连接/请求/DNS）与策略组快捷卡 | `DashboardActivityTab`、`OverviewConnectionsCard`、`OverviewDnsCard`、`OverviewProxyGroupCard` |
@@ -116,9 +116,9 @@
 | **3 配置（Profiles）** | 左键单击选中卡片 / 双击（300ms 内同坐标）激活 | `ProfileRow`：单击选中，双击直接激活；卡片内置更新/校验/删除按钮（`ProfileCardUpdate` / `ProfileCardValidate` / `ProfileCardDelete`） |
 | **4 请求（Requests）** | 左键单击「连接 / DNS」页签、发起查询、排序/暂停/搜索/断开 | `RequestsLeftTab`、`RequestsNewDnsQueryButton`、`RequestsHotHostSort`、`ConnectionsSortButton`、`ConnectionsPauseButton`、`ConnectionsSearchButton`、`ConnectionCloseSelectedButton`、`ConnectionsCloseAllButton`、`ConnectionRow`、`DnsRecordRow` |
 | **5 流量统计（Traffic）** | 左键单击「日 / 周 / 月」胶囊、前后周期翻页、三榜明细入口 | `TrafficRangeOption`、`TrafficPeriodPrev`、`TrafficPeriodNext`、`TrafficRankDetailButton` |
-| **6 工具（Tools）** | 左键单击返回菜单 / 菜单项 / 语言 / 资源页签 / 网络开关 / 日志级别 | `ToolsBackButton`、`ToolsMenuRow`、`ToolsLanguageOption`、`ToolsResourcesTab`、`ToolsModeOption`、`ToolsNetworkRow`、`ToolsRuleRow`、`ToolsProviderUpdate`、`ToolsProviderHealthcheck`、`LogLevelFilter` 等 |
-| | **工具 → 核心 → Tailscale（路线 2）** | 左键单击对端 Peer 行（`ToolsTailnetPeerRow`）设为/切换 Exit Node；单击清除按钮（`ToolsTailnetClearExitButton`）清除 Exit Node |
-| | **工具 → MITM（路线 2）** | 左键单击抓包开关（`ToolsMitmToggleCaptureButton`）、生成 CA 按钮（`ToolsMitmGenerateCaButton`）及 HTTP 交换记录行（`ToolsMitmExchangeRow`） |
+| **6 工具（Tools）** | 左键单击返回菜单 / 菜单项 / 语言 / 自动更新间隔 / 资源页签 / 网络开关 / 日志级别 | `ToolsBackButton`、`ToolsMenuRow`、`ToolsLanguageOption`、`ToolsResourcesTab`、`ToolsModeOption`、`ToolsNetworkRow`、`ToolsProviderUpdate`、`ToolsProviderHealthcheck`、`LogLevelFilter` 等 |
+| | **工具 → 核心 → Tailscale** | 左键单击对端 Peer 行（`ToolsTailnetPeerRow`）设为/切换 Exit Node；单击清除按钮（`ToolsTailnetClearExitButton`）清除 Exit Node |
+| | **工具 → MITM** | 左键单击抓包开关（`ToolsMitmToggleCaptureButton`）、生成 CA 按钮（`ToolsMitmGenerateCaButton`）及 HTTP 交换记录行（`ToolsMitmExchangeRow`） |
 | **弹窗与滚动** | 左键单击弹窗按钮 / 遮罩区 | `ModalConfirm` / `ModalCancel` 执行确认或取消；单击弹窗外 `ModalBackdrop` 关闭弹窗（等价于 `Esc`） |
 | | 滚轮上/下（`ScrollUp` / `ScrollDown`） | 按鼠标所在 `ScrollRegion` 独立滚动对应栏（步长 3 行）；弹窗打开时阻断底层列表滚动 |
 

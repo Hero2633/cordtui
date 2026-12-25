@@ -7,7 +7,7 @@
 - **Concord**
   - Repository: https://github.com/concord-net/concord
   - License: GPL-3.0-or-later
-  - 说明：`cordtui` 通过进程边界（REST/WebSocket 或原生 IPC 协议）驱动上游 Concord 二进制，不直接修改其源码。若发行包附带预编译 `concord` 二进制，将在对应 Release Notes 中注明精确版本号、Commit SHA 及源码获取地址。
+  - 说明：`cordtui` 通过进程边界（原生 IPC 协议）驱动上游 Concord 二进制，不直接修改其源码。若发行包附带预编译 `concord` 二进制，将在对应 Release Notes 中注明精确版本号、Commit SHA 及源码获取地址。
   - 协议契约测试夹具：`crates/concord-ipc/tests/fixtures/concord_api_schema.json` 来源于上游 `concord-net/concord` 仓库的 `schema/api.json`（commit `7305c410cbba7d09e75aef7f9e74c8cf85f375c3`，`GPL-3.0-or-later`），仅用于本地协议契约测试。
 - **FlClash**
   - Repository: https://github.com/concord-net/FlClash
@@ -22,7 +22,6 @@
 - `async-trait` (MIT / Apache-2.0)
 - `futures-util` (MIT / Apache-2.0)
 - `reqwest` (MIT / Apache-2.0)
-- `tokio-tungstenite` (MIT)
 - `serde` / `serde_json` / `serde_yaml_ng` / `toml` (MIT / Apache-2.0)
 - `clap` (MIT / Apache-2.0)
 - `thiserror` / `anyhow` (MIT / Apache-2.0)

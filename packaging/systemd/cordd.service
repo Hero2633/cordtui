@@ -1,8 +1,7 @@
 [Unit]
-Description=cordd Daemon for cordtui (Route 2 Native Concord IPC)
+Description=cordd Daemon for cordtui (Native Concord IPC)
 After=network-online.target nftables.service iptables.service
 Wants=network-online.target
-Conflicts=concord.service
 StartLimitIntervalSec=60
 StartLimitBurst=5
 

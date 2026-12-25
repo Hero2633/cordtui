@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# cordtui 一键安装脚本（支持系统级 systemd 与单用户模式，自动兼容新旧 glibc 环境）
+# cordtui 一键安装脚本（系统级 systemd + cordd 原生 IPC 守护进程，零配置开箱即用）
 
 set -euo pipefail
 
@@ -12,8 +12,19 @@ ALPINE_BRANCH="${ALPINE_BRANCH:-v3.21}"
 ALPINE_MIRROR="${ALPINE_MIRROR:-https://dl-cdn.alpinelinux.org/alpine}"
 MIN_CONCORD_GNU_GLIBC="2.39"
 
-MODE=""
-BACKEND_MODE="rest"
+BIN_DIR="/usr/local/bin"
+CONCORD_ROOT="/opt/concord"
+CONCORD_BIN_DIR="${CONCORD_ROOT}/bin"
+CONCORD_LIB_DIR="${CONCORD_ROOT}/lib"
+CONFIG_DIR="/etc/cordtui"
+STATE_DIR="/var/lib/cordtui"
+SYSTEMD_DIR="/etc/systemd/system"
+DAEMON_SOCKET="/run/cordtui/ctl.sock"
+
+CONCORD_ENTRY="${BIN_DIR}/concord"
+CORDTUI_ENTRY="${BIN_DIR}/cordtui"
+CORDD_ENTRY="${BIN_DIR}/cordd"
+
 CORDTUI_VERSION=""
 CONCORD_VERSION=""
 CORDTUI_BIN=""
@@ -71,67 +82,42 @@ usage() {
   cat <<'EOF'
 用法: install.sh [选项]
 
-一键安装上游 concord 内核、cordtui 客户端、目录与安全默认配置及 systemd 服务。
+一键安装上游 concord 内核、cordd 守护进程、cordtui 客户端及 cordd.service，
+安装完成后自动启用并启动 cordd.service，无需任何手动配置。
 
 选项:
-  --mode <system|user>       部署模式：
-                               system - 系统级安装（/usr/local/bin、/etc/cordtui、systemd；需 root/sudo）
-                               user   - 单用户安装（$HOME/.local/bin、$XDG_CONFIG_HOME/cordtui）
-                             默认：root/sudo 环境下自动选择 system；非 root 时需指定 --mode user 或使用 sudo。
-  --backend <rest|daemon>    后端运行模式：
-                               rest   - 路线 1 独立模式（concord.service + 本机 REST/WS，默认）
-                               daemon - 路线 2 守护进程模式（cordd.service + 原生 IPC / Unix Socket）
   --cordtui-version <tag>    指定 cordtui GitHub Release 版本号（默认自动获取最新 Release）
   --concord-version <tag>    指定 concord GitHub Release 版本号（默认自动获取最新 Release）
-  --cordtui-bin <path>       直接安装本地已有 cordtui 可执行文件（适用于离线或未发版环境）
-  --cordd-bin <path>         可选，直接安装本地已有 cordd 守护进程可执行文件
-  --from-source              在本地仓库目录执行 cargo build --release 构建安装 cordtui（及 cordd）
+  --cordtui-bin <path>       直接安装本地已有 cordtui 可执行文件（离线/未发版环境）
+  --cordd-bin <path>         直接安装本地已有 cordd 可执行文件（配合 --cordtui-bin 使用）
+  --from-source              在本地仓库目录执行 cargo build --release 构建安装 cordtui 与 cordd
   --skip-concord             跳过上游 concord 内核安装
-  --skip-systemd             跳过 systemd unit 文件安装（仅 system 模式生效）
+  --skip-systemd             跳过 cordd.service 安装与启动
   --dry-run                  演练模式：仅打印将执行的操作，不修改系统文件
   -h, --help                 显示本帮助信息
 
 环境变量:
   CORDTUI_REPO               cordtui GitHub 仓库（默认: Hero2633/cordtui）
   CONCORD_REPO               concord GitHub 仓库（默认: concord-net/concord）
+  ALPINE_BRANCH              musl 兼容运行库 Alpine 分支（默认: v3.21）
+  ALPINE_MIRROR              Alpine 镜像地址（默认: https://dl-cdn.alpinelinux.org/alpine）
   GITHUB_TOKEN               可选，用于提高 GitHub API 匿名请求限额
 
 示例:
-  # 系统级一键安装（推荐 Linux Server）
+  # 一键安装（推荐 Linux Server）
   sudo ./scripts/install.sh
-
-  # 单用户模式安装
-  ./scripts/install.sh --mode user
 
   # 本地仓库源码构建安装
   sudo ./scripts/install.sh --from-source
 
-  # 演练系统级安装流程（不修改系统）
-  ./scripts/install.sh --mode system --dry-run
+  # 演练安装流程（不修改系统）
+  ./scripts/install.sh --dry-run
 EOF
 }
 
 parse_args() {
   while [[ $# -gt 0 ]]; do
     case "$1" in
-      --mode)
-        [[ $# -ge 2 ]] || die "参数 --mode 缺少取值（需为 system 或 user）"
-        MODE="$2"
-        shift 2
-        ;;
-      --mode=*)
-        MODE="${1#*=}"
-        shift
-        ;;
-      --backend)
-        [[ $# -ge 2 ]] || die "参数 --backend 缺少取值（需为 rest 或 daemon）"
-        BACKEND_MODE="$2"
-        shift 2
-        ;;
-      --backend=*)
-        BACKEND_MODE="${1#*=}"
-        shift
-        ;;
       --cordtui-version)
         [[ $# -ge 2 ]] || die "参数 --cordtui-version 缺少版本号"
         CORDTUI_VERSION="$2"
@@ -215,27 +201,25 @@ detect_repo_root() {
   fi
 }
 
-resolve_mode() {
-  if [[ -z "${MODE}" ]]; then
-    if [[ "${EUID}" -eq 0 ]]; then
-      MODE="system"
-    else
-      die "当前为非 root 用户：如需系统级部署请使用 sudo 运行，或传入 --mode user 进行单用户安装。"
-    fi
+check_environment() {
+  if [[ "${EUID}" -ne 0 && "${DRY_RUN}" -eq 0 ]]; then
+    die "本脚本需要 root 权限，请使用 sudo 重新运行（仅预览步骤可加 --dry-run）。"
   fi
 
-  case "${MODE}" in
-    system|user) ;;
-    *) die "不支持的 --mode 取值 '${MODE}'，仅支持 system 或 user。" ;;
-  esac
-
-  case "${BACKEND_MODE}" in
-    rest|daemon) ;;
-    *) die "不支持的 --backend 取值 '${BACKEND_MODE}'，仅支持 rest 或 daemon。" ;;
-  esac
-
-  if [[ "${MODE}" == "system" && "${EUID}" -ne 0 && "${DRY_RUN}" -eq 0 ]]; then
-    die "system 模式需要 root 权限，请使用 sudo 重新运行（或传入 --mode user 进行单用户安装）。"
+  if [[ "${SKIP_SYSTEMD}" -eq 0 ]]; then
+    if ! command -v systemctl >/dev/null 2>&1; then
+      if [[ "${DRY_RUN}" -eq 1 ]]; then
+        log_warn "未检测到 systemctl，演练模式继续输出计划。"
+      else
+        die "未检测到 systemctl：cordtui 依赖 systemd 托管 cordd.service（如仅安装二进制可加 --skip-systemd）。"
+      fi
+    elif [[ ! -d /run/systemd/system ]]; then
+      if [[ "${DRY_RUN}" -eq 1 ]]; then
+        log_warn "当前环境未以 systemd 作为 PID 1 运行，演练模式继续输出计划。"
+      else
+        die "当前环境未以 systemd 作为 PID 1 运行，无法启用 cordd.service（如仅安装二进制可加 --skip-systemd）。"
+      fi
+    fi
   fi
 }
 
@@ -447,56 +431,8 @@ verify_sha256() {
   log_info "SHA256 校验通过: ${asset_name}"
 }
 
-generate_secret() {
-  if command -v openssl >/dev/null 2>&1; then
-    openssl rand -hex 16
-  elif [[ -r /dev/urandom ]]; then
-    od -An -tx1 -N16 /dev/urandom | tr -d ' \n'
-  else
-    die "无法生成随机密钥：未找到 openssl 且 /dev/urandom 不可读。"
-  fi
-}
-
 # ---------------------------------------------------------------------------
-# 步骤 1：配置部署路径
-# ---------------------------------------------------------------------------
-init_paths() {
-  if [[ "${MODE}" == "system" ]]; then
-    BIN_DIR="/usr/local/bin"
-    CONCORD_ROOT="/opt/concord"
-    CONFIG_DIR="/etc/cordtui"
-    STATE_DIR="/var/lib/cordtui"
-    APP_TOML="${CONFIG_DIR}/app.toml"
-    OVERRIDES_YAML="${CONFIG_DIR}/overrides.yaml"
-    SYSTEMD_DIR="/etc/systemd/system"
-  else
-    local xdg_cfg="${XDG_CONFIG_HOME:-${HOME}/.config}"
-    local xdg_state="${XDG_STATE_HOME:-${HOME}/.local/state}"
-    local xdg_data="${XDG_DATA_HOME:-${HOME}/.local/share}"
-    BIN_DIR="${HOME}/.local/bin"
-    CONCORD_ROOT="${xdg_data}/cordtui/concord"
-    CONFIG_DIR="${xdg_cfg}/cordtui"
-    STATE_DIR="${xdg_state}/cordtui"
-    APP_TOML="${CONFIG_DIR}/app.toml"
-    OVERRIDES_YAML="${CONFIG_DIR}/overrides.yaml"
-    SYSTEMD_DIR=""
-  fi
-  CONCORD_BIN_DIR="${CONCORD_ROOT}/bin"
-  CONCORD_LIB_DIR="${CONCORD_ROOT}/lib"
-  CONCORD_ENTRY="${BIN_DIR}/concord"
-  CORDTUI_ENTRY="${BIN_DIR}/cordtui"
-  CORDD_ENTRY="${BIN_DIR}/cordd"
-  if [[ "${MODE}" == "system" ]]; then
-    DAEMON_SOCKET="/run/cordtui/ctl.sock"
-  elif [[ -n "${XDG_RUNTIME_DIR:-}" ]]; then
-    DAEMON_SOCKET="${XDG_RUNTIME_DIR}/cordtui/ctl.sock"
-  else
-    DAEMON_SOCKET="${CONFIG_DIR}/ctl.sock"
-  fi
-}
-
-# ---------------------------------------------------------------------------
-# 步骤 2：安装上游 concord 内核（含新旧 glibc 自动兼容）
+# 步骤 1：安装上游 concord 内核（含新旧 glibc 自动兼容）
 # ---------------------------------------------------------------------------
 install_alpine_musl_runtime() {
   local index_url="${ALPINE_MIRROR}/${ALPINE_BRANCH}/main/${ARCH}/APKINDEX.tar.gz"
@@ -592,7 +528,7 @@ install_concord() {
     elif command -v concord >/dev/null 2>&1; then
       log_info "已指定 --skip-concord，检测到系统已有 concord: $(command -v concord)"
     else
-      log_warn "已指定 --skip-concord，且当前未检测到可用的 concord 二进制；请确保后续手动安装并配置 app.toml 的 concord_bin。"
+      log_warn "已指定 --skip-concord，且当前未检测到可用的 concord 二进制；请确保 /usr/local/bin/concord 或 PATH 中已安装 concord。"
     fi
     return 0
   fi
@@ -683,96 +619,91 @@ install_concord() {
 }
 
 # ---------------------------------------------------------------------------
-# 步骤 3：安装 cordtui 客户端
+# 步骤 2：安装 cordtui 客户端与 cordd 守护进程
 # ---------------------------------------------------------------------------
-build_cordtui_from_source() {
+build_from_source() {
   [[ -n "${REPO_ROOT}" ]] || die "未检测到本地 cordtui 源码仓库（缺少 Cargo.toml 与 crates/app），请先进入仓库目录再使用 --from-source。"
-  require_cmd cargo
 
-  local has_cordd=0
-  if [[ -f "${REPO_ROOT}/crates/cordd/Cargo.toml" ]]; then
-    has_cordd=1
-  fi
-
-  log_info "正在本地源码目录编译 cordtui（${REPO_ROOT}）..."
+  log_info "正在本地源码目录编译 cordtui 与 cordd（${REPO_ROOT}）..."
   if [[ "${DRY_RUN}" -eq 1 ]]; then
-    if [[ "${has_cordd}" -eq 1 ]]; then
-      log_info "[DRY-RUN] (cd ${REPO_ROOT} && cargo build --release -p cordtui-app -p cordtui-cordd)"
-      log_info "[DRY-RUN] install -m 0755 ${REPO_ROOT}/target/release/cordtui ${CORDTUI_ENTRY}"
-      log_info "[DRY-RUN] install -m 0755 ${REPO_ROOT}/target/release/cordd ${CORDD_ENTRY}"
-    else
-      log_info "[DRY-RUN] (cd ${REPO_ROOT} && cargo build --release -p cordtui-app)"
-      log_info "[DRY-RUN] install -m 0755 ${REPO_ROOT}/target/release/cordtui ${CORDTUI_ENTRY}"
-    fi
+    log_info "[DRY-RUN] (cd ${REPO_ROOT} && cargo build --release -p cordtui-app -p cordtui-cordd)"
+    log_info "[DRY-RUN] install -m 0755 ${REPO_ROOT}/target/release/cordtui ${CORDTUI_ENTRY}"
+    log_info "[DRY-RUN] install -m 0755 ${REPO_ROOT}/target/release/cordd ${CORDD_ENTRY}"
     return 0
   fi
+
+  require_cmd cargo
 
   (
     cd "${REPO_ROOT}"
-    if [[ "${has_cordd}" -eq 1 ]]; then
-      cargo build --release -p cordtui-app -p cordtui-cordd
-    else
-      cargo build --release -p cordtui-app
-    fi
+    cargo build --release -p cordtui-app -p cordtui-cordd
   )
-  local built_bin="${REPO_ROOT}/target/release/cordtui"
-  [[ -f "${built_bin}" ]] || die "编译完成后未找到产物: ${built_bin}"
+
+  local built_tui="${REPO_ROOT}/target/release/cordtui"
+  local built_cordd="${REPO_ROOT}/target/release/cordd"
+  [[ -f "${built_tui}" ]] || die "编译完成后未找到产物: ${built_tui}"
+  [[ -f "${built_cordd}" ]] || die "编译完成后未找到产物: ${built_cordd}"
 
   mkdir -p "${BIN_DIR}"
-  install -m 0755 "${built_bin}" "${CORDTUI_ENTRY}"
+  install -m 0755 "${built_tui}" "${CORDTUI_ENTRY}"
+  install -m 0755 "${built_cordd}" "${CORDD_ENTRY}"
 
-  local built_cordd="${REPO_ROOT}/target/release/cordd"
-  if [[ -f "${built_cordd}" ]]; then
-    install -m 0755 "${built_cordd}" "${CORDD_ENTRY}"
-    CORDD_INSTALLED_VER="$("${CORDD_ENTRY}" --version 2>&1 | head -n 1 || true)"
-    log_info "cordd 安装成功（源码构建）: ${CORDD_INSTALLED_VER:-${CORDD_ENTRY}}"
-  fi
+  CORDTUI_INSTALLED_VER="$("${CORDTUI_ENTRY}" --version 2>&1 | head -n 1)"
+  CORDD_INSTALLED_VER="$("${CORDD_ENTRY}" --version 2>&1 | head -n 1 || true)"
+  log_info "cordtui 安装并验证成功（源码构建）: ${CORDTUI_INSTALLED_VER}"
+  log_info "cordd 安装并验证成功（源码构建）: ${CORDD_INSTALLED_VER:-${CORDD_ENTRY}}"
 }
 
-install_local_cordd_if_specified() {
-  [[ -n "${CORDD_BIN}" ]] || return 0
+install_local_binaries() {
+  local cordd_src="${CORDD_BIN}"
+  if [[ -z "${cordd_src}" ]]; then
+    local sibling
+    sibling="$(dirname "${CORDTUI_BIN}")/cordd"
+    if [[ -f "${sibling}" ]]; then
+      cordd_src="${sibling}"
+    fi
+  fi
+
   if [[ "${DRY_RUN}" -eq 1 ]]; then
-    log_info "[DRY-RUN] 将本地二进制 ${CORDD_BIN} 安装至 ${CORDD_ENTRY} (0755)"
+    log_info "[DRY-RUN] 将本地二进制 ${CORDTUI_BIN} 安装至 ${CORDTUI_ENTRY} (0755)"
+    if [[ -n "${cordd_src}" ]]; then
+      log_info "[DRY-RUN] 将本地二进制 ${cordd_src} 安装至 ${CORDD_ENTRY} (0755)"
+    else
+      log_warn "[DRY-RUN] 未指定 --cordd-bin 且同目录未发现 cordd，实际安装时需提供 --cordd-bin。"
+    fi
     return 0
   fi
-  [[ -f "${CORDD_BIN}" ]] || die "指定的 --cordd-bin 文件不存在: ${CORDD_BIN}"
+
+  [[ -f "${CORDTUI_BIN}" ]] || die "指定的 --cordtui-bin 文件不存在: ${CORDTUI_BIN}"
+  [[ -n "${cordd_src}" && -f "${cordd_src}" ]] || die "缺少 cordd 二进制：请通过 --cordd-bin <path> 指定或将 cordd 与 cordtui 置于同一目录。"
+
   mkdir -p "${BIN_DIR}"
-  install -m 0755 "${CORDD_BIN}" "${CORDD_ENTRY}"
+  install -m 0755 "${CORDTUI_BIN}" "${CORDTUI_ENTRY}"
+  install -m 0755 "${cordd_src}" "${CORDD_ENTRY}"
+
+  CORDTUI_INSTALLED_VER="$("${CORDTUI_ENTRY}" --version 2>&1 | head -n 1 || true)"
+  [[ -n "${CORDTUI_INSTALLED_VER}" ]] || die "安装后的 ${CORDTUI_ENTRY} 无法正常执行 --version。"
   CORDD_INSTALLED_VER="$("${CORDD_ENTRY}" --version 2>&1 | head -n 1 || true)"
-  log_info "cordd 安装成功（本地二进制）: ${CORDD_INSTALLED_VER:-${CORDD_ENTRY}}"
+  log_info "cordtui 安装并验证成功（本地二进制）: ${CORDTUI_INSTALLED_VER}"
+  log_info "cordd 安装并验证成功（本地二进制）: ${CORDD_INSTALLED_VER:-${CORDD_ENTRY}}"
 }
 
-install_cordtui() {
+install_cordtui_and_cordd() {
   # 优先级 1：用户直接提供本地二进制
   if [[ -n "${CORDTUI_BIN}" ]]; then
-    if [[ "${DRY_RUN}" -eq 1 ]]; then
-      log_info "[DRY-RUN] 将本地二进制 ${CORDTUI_BIN} 安装至 ${CORDTUI_ENTRY} (0755)"
-      install_local_cordd_if_specified
-      return 0
-    fi
-    [[ -f "${CORDTUI_BIN}" ]] || die "指定的 --cordtui-bin 文件不存在: ${CORDTUI_BIN}"
-    mkdir -p "${BIN_DIR}"
-    install -m 0755 "${CORDTUI_BIN}" "${CORDTUI_ENTRY}"
-    CORDTUI_INSTALLED_VER="$("${CORDTUI_ENTRY}" --version 2>&1 | head -n 1 || true)"
-    [[ -n "${CORDTUI_INSTALLED_VER}" ]] || die "安装后的 ${CORDTUI_ENTRY} 无法正常执行 --version。"
-    log_info "cordtui 安装并验证成功（本地二进制）: ${CORDTUI_INSTALLED_VER}"
-    install_local_cordd_if_specified
+    install_local_binaries
     return 0
   fi
 
   # 优先级 2：显式指定源码构建
   if [[ "${FROM_SOURCE}" -eq 1 ]]; then
-    build_cordtui_from_source
-    if [[ "${DRY_RUN}" -eq 0 ]]; then
-      CORDTUI_INSTALLED_VER="$("${CORDTUI_ENTRY}" --version 2>&1 | head -n 1)"
-      log_info "cordtui 安装并验证成功（源码构建）: ${CORDTUI_INSTALLED_VER}"
-    fi
+    build_from_source
     return 0
   fi
 
   # 优先级 3：从 GitHub Releases 下载预编译包（优先 musl，回退 gnu）
   if [[ "${DRY_RUN}" -eq 1 ]]; then
-    log_info "[DRY-RUN] 计划从 ${CORDTUI_REPO} 下载 cordtui Release（版本: ${CORDTUI_VERSION:-latest}，优先 ${ARCH}-unknown-linux-musl，回退 gnu，校验 SHA256SUMS）并安装至 ${CORDTUI_ENTRY}"
+    log_info "[DRY-RUN] 计划从 ${CORDTUI_REPO} 下载 Release（版本: ${CORDTUI_VERSION:-latest}，优先 ${ARCH}-unknown-linux-musl，回退 gnu，校验 SHA256SUMS）并安装 cordtui 与 cordd 至 ${BIN_DIR}"
     if [[ -n "${REPO_ROOT}" ]]; then
       log_info "[DRY-RUN] 若仓库尚无公开 Release 且本机有 cargo，将自动回退源码构建（${REPO_ROOT}）"
     fi
@@ -788,12 +719,10 @@ install_cordtui() {
     # 优先级 4：未发版且处于本地源码目录且 cargo 可用时自动回退源码构建
     if [[ -z "${CORDTUI_VERSION}" && -n "${REPO_ROOT}" ]] && command -v cargo >/dev/null 2>&1; then
       log_warn "未查询到 ${CORDTUI_REPO} 公开 Release，检测到本地源码仓库与 cargo，自动回退源码构建..."
-      build_cordtui_from_source
-      CORDTUI_INSTALLED_VER="$("${CORDTUI_ENTRY}" --version 2>&1 | head -n 1)"
-      log_info "cordtui 安装并验证成功（自动回退源码构建）: ${CORDTUI_INSTALLED_VER}"
+      build_from_source
       return 0
     fi
-    die "无法从 ${CORDTUI_REPO} 获取 Release（版本: ${CORDTUI_VERSION:-latest}）。若尚未发布预编译版本，请克隆仓库后使用 --from-source，或通过 --cordtui-bin <path> 安装本地二进制。"
+    die "无法从 ${CORDTUI_REPO} 获取 Release（版本: ${CORDTUI_VERSION:-latest}）。若尚未发布预编译版本，请克隆仓库后使用 --from-source，或通过 --cordtui-bin / --cordd-bin 安装本地二进制。"
   fi
 
   local tag musl_url gnu_url chosen_url sums_file
@@ -814,7 +743,7 @@ install_cordtui() {
   local asset_name tarball
   asset_name="${chosen_url##*/}"
   tarball="${TMP_DIR}/${asset_name}"
-  log_info "下载 cordtui: ${asset_name}"
+  log_info "下载 cordtui Release 包: ${asset_name}"
   curl_download "${chosen_url}" "${tarball}"
 
   if [[ -n "${sums_file}" ]]; then
@@ -827,56 +756,31 @@ install_cordtui() {
   mkdir -p "${stage_dir}" "${BIN_DIR}"
   tar -xzf "${tarball}" -C "${stage_dir}"
 
-  local bin_found
+  local bin_found cordd_found
   bin_found="$(find "${stage_dir}" -maxdepth 2 -type f -name 'cordtui' | head -n 1 || true)"
+  cordd_found="$(find "${stage_dir}" -maxdepth 2 -type f -name 'cordd' | head -n 1 || true)"
   [[ -n "${bin_found}" ]] || die "压缩包 ${asset_name} 中未找到 cordtui 可执行文件。"
+  [[ -n "${cordd_found}" ]] || die "压缩包 ${asset_name} 中未找到 cordd 可执行文件。"
 
   install -m 0755 "${bin_found}" "${CORDTUI_ENTRY}"
-  CORDTUI_INSTALLED_VER="$("${CORDTUI_ENTRY}" --version 2>&1 | head -n 1)"
-  log_info "cordtui 安装并验证成功: ${CORDTUI_INSTALLED_VER}"
+  install -m 0755 "${cordd_found}" "${CORDD_ENTRY}"
 
-  local cordd_found
-  cordd_found="$(find "${stage_dir}" -maxdepth 2 -type f -name 'cordd' | head -n 1 || true)"
-  if [[ -n "${cordd_found}" ]]; then
-    install -m 0755 "${cordd_found}" "${CORDD_ENTRY}"
-    CORDD_INSTALLED_VER="$("${CORDD_ENTRY}" --version 2>&1 | head -n 1 || true)"
-    log_info "cordd 安装并验证成功: ${CORDD_INSTALLED_VER:-${CORDD_ENTRY}}"
-  else
-    install_local_cordd_if_specified
-  fi
+  CORDTUI_INSTALLED_VER="$("${CORDTUI_ENTRY}" --version 2>&1 | head -n 1)"
+  CORDD_INSTALLED_VER="$("${CORDD_ENTRY}" --version 2>&1 | head -n 1 || true)"
+  log_info "cordtui 安装并验证成功: ${CORDTUI_INSTALLED_VER}"
+  log_info "cordd 安装并验证成功: ${CORDD_INSTALLED_VER:-${CORDD_ENTRY}}"
 }
 
 # ---------------------------------------------------------------------------
-# 步骤 4：初始化目录、安全默认配置与 systemd（严格幂等，不覆盖已有配置）
+# 步骤 3：创建用户/目录权限、系统代理钩子与 cordd.service
 # ---------------------------------------------------------------------------
-write_overrides_template() {
+write_cordd_service_fallback() {
   local dest="$1"
   cat > "${dest}" <<'EOF'
-# cordtui 全局覆写模板（所有订阅激活前均会与此文件深度合并）
-# 说明：
-# 1. external-controller 与 secret 由 cordtui 按 app.toml 自动锁定，无需在此重复配置。
-# 2. 远程 SSH 服务器首次部署默认关闭 TUN，避免全局路由劫持导致 SSH 断联；
-#    确认代理端口与节点可用且已配置路由排除策略后，再按需将 tun.enable 改为 true。
-mixed-port: 7890
-allow-lan: false
-mode: rule
-log-level: info
-tun:
-  enable: false
-EOF
-}
-
-write_systemd_unit_fallback() {
-  local unit_name="$1"
-  local dest="$2"
-  case "${unit_name}" in
-    cordd.service)
-      cat > "${dest}" <<'EOF'
 [Unit]
-Description=cordd Daemon for cordtui (Route 2 Native Concord IPC)
+Description=cordd Daemon for cordtui (Native Concord IPC)
 After=network-online.target nftables.service iptables.service
 Wants=network-online.target
-Conflicts=concord.service
 StartLimitIntervalSec=60
 StartLimitBurst=5
 
@@ -901,128 +805,95 @@ LimitNOFILE=1048576
 [Install]
 WantedBy=multi-user.target
 EOF
-      ;;
-    concord.service)
-      cat > "${dest}" <<'EOF'
-[Unit]
-Description=Concord Proxy Core (Standalone Mode for cordtui)
-After=network-online.target nftables.service iptables.service
-Wants=network-online.target
-StartLimitIntervalSec=60
-StartLimitBurst=5
-
-[Service]
-Type=simple
-User=cordtui
-Group=cordtui
-# 属组权限 0770（安装时建议配合 `chown -R cordtui:cordtui /etc/cordtui /var/lib/cordtui && chmod 2770 ...`）
-# 使加入 cordtui 组的运维用户与 cordtui-update.service 均可安全读写并保持属组一致
-StateDirectory=cordtui
-StateDirectoryMode=0770
-ConfigurationDirectory=cordtui
-ConfigurationDirectoryMode=0770
-# 仅授予 TUN 与低端口绑定所需的最小权限，避免以完整 root 运行
-AmbientCapabilities=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
-CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
-NoNewPrivileges=true
-ExecStartPre=/usr/local/bin/concord -t -c /etc/cordtui/active.yaml
-ExecStart=/usr/local/bin/concord run -c /etc/cordtui/active.yaml -d /var/lib/cordtui
-ExecReload=/bin/kill -HUP $MAINPID
-Restart=on-failure
-RestartSec=5
-LimitNOFILE=1048576
-
-[Install]
-WantedBy=multi-user.target
-EOF
-      ;;
-    cordtui-update.service)
-      cat > "${dest}" <<'EOF'
-[Unit]
-Description=Update remote subscriptions and reload Concord via cordtui
-After=network-online.target concord.service
-Wants=network-online.target
-
-[Service]
-Type=oneshot
-User=cordtui
-Group=cordtui
-NoNewPrivileges=true
-ExecStart=/usr/local/bin/cordtui --config /etc/cordtui/app.toml profile update
-EOF
-      ;;
-    cordtui-update.timer)
-      cat > "${dest}" <<'EOF'
-[Unit]
-Description=Periodically update cordtui subscriptions (requires Phase 2 CLI subcommand)
-
-[Timer]
-Unit=cordtui-update.service
-OnCalendar=*-*-* 04:00:00
-RandomizedDelaySec=1800
-Persistent=true
-
-[Install]
-WantedBy=timers.target
-EOF
-      ;;
-    *)
-      die "未知 systemd unit: ${unit_name}"
-      ;;
-  esac
 }
 
-install_systemd_units() {
+install_proxy_hook() {
+  if [[ ! -d /etc/profile.d || -L /etc/profile.d ]]; then
+    return 0
+  fi
+  local hook_file="/etc/profile.d/cordtui-proxy-hook.sh"
+  if [[ "${DRY_RUN}" -eq 1 ]]; then
+    log_info "[DRY-RUN] 安装系统级 Bash 代理同步钩子 ${hook_file}（0644, root:root）"
+    return 0
+  fi
+  local tmp_hook="${TMP_DIR}/cordtui-proxy-hook.sh"
+  cat > "${tmp_hook}" <<'HOOK_EOF'
+# >>> cordtui sysproxy hook >>>
+# 仅在交互式 Bash 会话中启用，避免影响 POSIX /bin/sh 或非交互脚本。
+[ -n "${BASH_VERSION:-}" ] || return 0
+case "$-" in
+  *i*) ;;
+  *) return 0 ;;
+esac
+_cordtui_sync_proxy() {
+  local _cordtui_env=""
+  local _cordtui_sys="/etc/cordtui/proxy.env"
+  local _cordtui_prof="/etc/profile.d/cordtui-proxy.sh"
+  if [ -f "$_cordtui_sys" ]; then
+    _cordtui_env="$_cordtui_sys"
+  elif [ -f "$_cordtui_prof" ]; then
+    _cordtui_env="$_cordtui_prof"
+  fi
+  if [ -n "$_cordtui_env" ]; then
+    local _cordtui_sig
+    _cordtui_sig="$(cksum "$_cordtui_env" 2>/dev/null || wc -c < "$_cordtui_env" 2>/dev/null)"
+    if [ "${_CORDTUI_PROXY_SIG:-}" != "$_cordtui_env:$_cordtui_sig" ]; then
+      . "$_cordtui_env"
+      _CORDTUI_PROXY_SIG="$_cordtui_env:$_cordtui_sig"
+    fi
+  elif [ "${CORDTUI_PROXY_ACTIVE:-}" = "1" ]; then
+    unset http_proxy https_proxy all_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY no_proxy NO_PROXY CORDTUI_PROXY_ACTIVE CORDTUI_PROXY_PORT
+    unset _CORDTUI_PROXY_SIG
+  fi
+}
+case ";${PROMPT_COMMAND:-};" in
+  *";_cordtui_sync_proxy;"*) ;;
+  *) PROMPT_COMMAND="_cordtui_sync_proxy${PROMPT_COMMAND:+;${PROMPT_COMMAND}}" ;;
+esac
+_cordtui_sync_proxy
+# <<< cordtui sysproxy hook <<<
+HOOK_EOF
+  install -o root -g root -m 0644 "${tmp_hook}" "${hook_file}"
+  log_info "已安装系统级 Bash 代理同步钩子: ${hook_file}"
+}
+
+install_cordd_service() {
   if [[ "${SKIP_SYSTEMD}" -eq 1 ]]; then
-    log_info "已指定 --skip-systemd，跳过 systemd 服务文件安装。"
+    log_info "已指定 --skip-systemd，跳过 cordd.service 安装与启动。"
     return 0
   fi
 
-  if ! command -v systemctl >/dev/null 2>&1; then
-    log_warn "未检测到 systemctl，跳过 systemd 服务文件安装。"
-    return 0
+  local src_file=""
+  if [[ -n "${REPO_ROOT}" && -f "${REPO_ROOT}/packaging/systemd/cordd.service" ]]; then
+    src_file="${REPO_ROOT}/packaging/systemd/cordd.service"
   fi
-
-  local unit src_file
-  for unit in concord.service cordd.service cordtui-update.service cordtui-update.timer; do
-    src_file=""
-    if [[ -n "${REPO_ROOT}" && -f "${REPO_ROOT}/packaging/systemd/${unit}" ]]; then
-      src_file="${REPO_ROOT}/packaging/systemd/${unit}"
-    fi
-
-    if [[ "${DRY_RUN}" -eq 1 ]]; then
-      if [[ -n "${src_file}" ]]; then
-        log_info "[DRY-RUN] install -m 0644 ${src_file} ${SYSTEMD_DIR}/${unit}"
-      else
-        log_info "[DRY-RUN] 从内嵌模板写入 ${SYSTEMD_DIR}/${unit} (0644)"
-      fi
-      continue
-    fi
-
-    mkdir -p "${SYSTEMD_DIR}"
-    if [[ -n "${src_file}" ]]; then
-      install -m 0644 "${src_file}" "${SYSTEMD_DIR}/${unit}"
-    else
-      write_systemd_unit_fallback "${unit}" "${TMP_DIR}/${unit}"
-      install -m 0644 "${TMP_DIR}/${unit}" "${SYSTEMD_DIR}/${unit}"
-    fi
-    log_info "已安装 systemd unit: ${SYSTEMD_DIR}/${unit}"
-  done
 
   if [[ "${DRY_RUN}" -eq 1 ]]; then
-    log_info "[DRY-RUN] systemctl daemon-reload（不会在导入订阅前强行启动 concord.service）"
+    if [[ -n "${src_file}" ]]; then
+      log_info "[DRY-RUN] install -m 0644 ${src_file} ${SYSTEMD_DIR}/cordd.service"
+    else
+      log_info "[DRY-RUN] 从内嵌模板写入 ${SYSTEMD_DIR}/cordd.service (0644)"
+    fi
+    log_info "[DRY-RUN] systemctl daemon-reload"
+    log_info "[DRY-RUN] systemctl enable --now cordd.service"
     return 0
   fi
 
-  if [[ -d /run/systemd/system ]]; then
-    systemctl daemon-reload
-    log_info "已执行 systemctl daemon-reload（尚未导入订阅，暂不启动 concord.service）。"
+  mkdir -p "${SYSTEMD_DIR}"
+  if [[ -n "${src_file}" ]]; then
+    install -m 0644 "${src_file}" "${SYSTEMD_DIR}/cordd.service"
   else
-    log_warn "当前环境未以 systemd 作为 PID 1 运行，已跳过 systemctl daemon-reload。"
+    write_cordd_service_fallback "${TMP_DIR}/cordd.service"
+    install -m 0644 "${TMP_DIR}/cordd.service" "${SYSTEMD_DIR}/cordd.service"
   fi
+  log_info "已安装 systemd unit: ${SYSTEMD_DIR}/cordd.service"
+
+  systemctl daemon-reload
+  systemctl enable --now cordd.service
+  log_info "已启用并启动 cordd.service（Control Socket: ${DAEMON_SOCKET}）。"
 }
 
-setup_system_config() {
+setup_system() {
   # 1. 创建低权限系统用户/组 cordtui（幂等）
   if ! id -u cordtui >/dev/null 2>&1; then
     local nologin_shell="/usr/sbin/nologin"
@@ -1044,7 +915,7 @@ setup_system_config() {
   run_cmd chown -R cordtui:cordtui "${CONFIG_DIR}" "${STATE_DIR}"
   run_cmd chmod 2770 "${CONFIG_DIR}" "${STATE_DIR}"
 
-  # 若通过 sudo 运行，将原始非 root 用户加入 cordtui 组便于日常无 sudo 附着 TUI
+  # 若通过 sudo 运行，将原始非 root 用户加入 cordtui 组便于日常无 sudo 直连 ctl.sock
   if [[ -n "${SUDO_USER:-}" && "${SUDO_USER}" != "root" ]]; then
     if id -nG "${SUDO_USER}" 2>/dev/null | tr ' ' '\n' | grep -qx 'cordtui'; then
       log_info "用户 ${SUDO_USER} 已属于 cordtui 组。"
@@ -1055,177 +926,15 @@ setup_system_config() {
     fi
   fi
 
-  # 3. 幂等初始化 /etc/cordtui/app.toml（绝不覆盖已有配置）
-  if [[ -e "${APP_TOML}" ]]; then
-    log_info "配置文件 ${APP_TOML} 已存在，保留原文件不变。"
-  elif [[ "${DRY_RUN}" -eq 1 ]]; then
-    log_info "[DRY-RUN] 生成随机 secret 并写入 ${APP_TOML}（deployment = \"system\", 0640, cordtui:cordtui）"
-  else
-    local secret tmp_cfg
-    secret="$(generate_secret)"
-    tmp_cfg="${TMP_DIR}/app.toml"
-    (
-      umask 077
-      cat > "${tmp_cfg}" <<EOF
-[backend]
-mode = "${BACKEND_MODE}"
-socket = "${DAEMON_SOCKET}"
-controller = "http://127.0.0.1:9090"
-secret = "${secret}"
-concord_bin = "${CONCORD_ENTRY}"
-deployment = "system"
-config_dir = "${CONFIG_DIR}"
-state_dir = "${STATE_DIR}"
-active_config_path = "${CONFIG_DIR}/active.yaml"
+  # 3. 安装系统级 Bash 动态代理同步钩子
+  install_proxy_hook
 
-[ui]
-delay_test_url = "https://www.gstatic.com/generate_204"
-delay_test_timeout_ms = 5000
-delay_test_concurrency = 16
-mouse_enabled = true
-
-[logging]
-level = "info"
-EOF
-    )
-    install -o cordtui -g cordtui -m 0640 "${tmp_cfg}" "${APP_TOML}"
-    log_info "已生成系统级配置文件: ${APP_TOML}（权限 0640，已自动写入随机 secret）"
-  fi
-
-  # 4. 幂等初始化 /etc/cordtui/overrides.yaml（绝不覆盖已有配置）
-  if [[ -e "${OVERRIDES_YAML}" ]]; then
-    log_info "覆写文件 ${OVERRIDES_YAML} 已存在，保留原文件不变。"
-  elif [[ "${DRY_RUN}" -eq 1 ]]; then
-    log_info "[DRY-RUN] 写入安全默认模板 ${OVERRIDES_YAML}（tun.enable: false, 0640, cordtui:cordtui）"
-  else
-    local tmp_ovr="${TMP_DIR}/overrides.yaml"
-    write_overrides_template "${tmp_ovr}"
-    install -o cordtui -g cordtui -m 0640 "${tmp_ovr}" "${OVERRIDES_YAML}"
-    log_info "已生成默认安全覆写模板: ${OVERRIDES_YAML}（默认关闭 TUN 防止 SSH 断联）"
-  fi
-
-  # 5. 安装系统级 Bash 动态同步钩子（让此后新开的所有交互式 Bash 会话自动跟随 sysproxy 开关同步）
-  if [[ -d /etc/profile.d && ! -L /etc/profile.d ]]; then
-    local hook_file="/etc/profile.d/cordtui-proxy-hook.sh"
-    if [[ "${DRY_RUN}" -eq 1 ]]; then
-      log_info "[DRY-RUN] 安装系统级 Bash 代理同步钩子 ${hook_file}（0644, root:root）"
-    else
-      local tmp_hook="${TMP_DIR}/cordtui-proxy-hook.sh"
-      cat > "${tmp_hook}" <<'HOOK_EOF'
-# >>> cordtui sysproxy hook >>>
-# 仅在交互式 Bash 会话中启用，避免影响 POSIX /bin/sh 或非交互脚本。
-[ -n "${BASH_VERSION:-}" ] || return 0
-case "$-" in
-  *i*) ;;
-  *) return 0 ;;
-esac
-_cordtui_sync_proxy() {
-  local _cordtui_env=""
-  local _cordtui_sys="/etc/cordtui/proxy.env"
-  local _cordtui_prof="/etc/profile.d/cordtui-proxy.sh"
-  local _cordtui_usr=""
-  if [ -n "${XDG_CONFIG_HOME:-}" ]; then
-    _cordtui_usr="${XDG_CONFIG_HOME}/cordtui/proxy.env"
-  elif [ -n "${HOME:-}" ]; then
-    _cordtui_usr="${HOME}/.config/cordtui/proxy.env"
-  fi
-  if [ -f "$_cordtui_sys" ]; then
-    _cordtui_env="$_cordtui_sys"
-  elif [ -f "$_cordtui_prof" ]; then
-    _cordtui_env="$_cordtui_prof"
-  elif [ -n "$_cordtui_usr" ] && [ -f "$_cordtui_usr" ]; then
-    _cordtui_env="$_cordtui_usr"
-  fi
-  if [ -n "$_cordtui_env" ]; then
-    local _cordtui_sig
-    _cordtui_sig="$(cksum "$_cordtui_env" 2>/dev/null || wc -c < "$_cordtui_env" 2>/dev/null)"
-    if [ "${_CORDTUI_PROXY_SIG:-}" != "$_cordtui_env:$_cordtui_sig" ]; then
-      . "$_cordtui_env"
-      _CORDTUI_PROXY_SIG="$_cordtui_env:$_cordtui_sig"
-    fi
-  elif [ "${CORDTUI_PROXY_ACTIVE:-}" = "1" ]; then
-    unset http_proxy https_proxy all_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY no_proxy NO_PROXY CORDTUI_PROXY_ACTIVE CORDTUI_PROXY_PORT
-    unset _CORDTUI_PROXY_SIG
-  fi
-}
-case ";${PROMPT_COMMAND:-};" in
-  *";_cordtui_sync_proxy;"*) ;;
-  *) PROMPT_COMMAND="_cordtui_sync_proxy${PROMPT_COMMAND:+;${PROMPT_COMMAND}}" ;;
-esac
-_cordtui_sync_proxy
-# <<< cordtui sysproxy hook <<<
-HOOK_EOF
-      install -o root -g root -m 0644 "${tmp_hook}" "${hook_file}"
-      log_info "已安装系统级 Bash 代理同步钩子: ${hook_file}（新开 SSH/Bash 会话自动同步系统代理开关）"
-    fi
-  fi
-
-  # 6. 安装 systemd units
-  install_systemd_units
-}
-
-setup_user_config() {
-  run_cmd mkdir -p "${BIN_DIR}" "${CONFIG_DIR}" "${STATE_DIR}"
-  run_cmd chmod 0700 "${CONFIG_DIR}" "${STATE_DIR}"
-
-  if [[ -e "${APP_TOML}" ]]; then
-    log_info "配置文件 ${APP_TOML} 已存在，保留原文件不变。"
-  elif [[ "${DRY_RUN}" -eq 1 ]]; then
-    log_info "[DRY-RUN] 生成随机 secret 并写入 ${APP_TOML}（deployment = \"user\", 0600）"
-  else
-    local secret tmp_cfg
-    secret="$(generate_secret)"
-    tmp_cfg="${TMP_DIR}/app.toml"
-    (
-      umask 077
-      cat > "${tmp_cfg}" <<EOF
-[backend]
-mode = "${BACKEND_MODE}"
-socket = "${DAEMON_SOCKET}"
-controller = "http://127.0.0.1:9090"
-secret = "${secret}"
-concord_bin = "${CONCORD_ENTRY}"
-deployment = "user"
-
-[ui]
-delay_test_url = "https://www.gstatic.com/generate_204"
-delay_test_timeout_ms = 5000
-delay_test_concurrency = 16
-mouse_enabled = true
-
-[logging]
-level = "info"
-EOF
-    )
-    install -m 0600 "${tmp_cfg}" "${APP_TOML}"
-    log_info "已生成单用户配置文件: ${APP_TOML}（权限 0600，已自动写入随机 secret）"
-  fi
-
-  if [[ -e "${OVERRIDES_YAML}" ]]; then
-    log_info "覆写文件 ${OVERRIDES_YAML} 已存在，保留原文件不变。"
-  elif [[ "${DRY_RUN}" -eq 1 ]]; then
-    log_info "[DRY-RUN] 写入安全默认模板 ${OVERRIDES_YAML}（tun.enable: false, 0600）"
-  else
-    local tmp_ovr="${TMP_DIR}/overrides.yaml"
-    write_overrides_template "${tmp_ovr}"
-    install -m 0600 "${tmp_ovr}" "${OVERRIDES_YAML}"
-    log_info "已生成默认安全覆写模板: ${OVERRIDES_YAML}（默认关闭 TUN 防止 SSH 断联）"
-  fi
-
-  # 单用户模式：若存在 ~/.bashrc，自动幂等安装轻量 Bash 动态同步钩子
-  if [[ -n "${HOME:-}" && -f "${HOME}/.bashrc" && ! -L "${HOME}/.bashrc" ]]; then
-    if [[ "${DRY_RUN}" -eq 1 ]]; then
-      log_info "[DRY-RUN] 调用 ${CORDTUI_ENTRY} sysproxy install-hook 写入 ~/.bashrc"
-    elif "${CORDTUI_ENTRY}" sysproxy install-hook >/dev/null 2>&1; then
-      log_info "已为 ${HOME}/.bashrc 安装系统代理动态同步钩子（新开 Bash 会话自动生效）"
-    else
-      log_warn "未能自动安装 Bash 代理同步钩子，可稍后手动执行：${CORDTUI_ENTRY} sysproxy install-hook"
-    fi
-  fi
+  # 4. 安装并启动 cordd.service
+  install_cordd_service
 }
 
 # ---------------------------------------------------------------------------
-# 步骤 5：安装完成友好引导
+# 步骤 4：极简结束提示
 # ---------------------------------------------------------------------------
 print_summary() {
   printf '\n============================================================\n'
@@ -1235,97 +944,22 @@ print_summary() {
     printf 'cordtui 安装完成！\n'
   fi
   printf '============================================================\n'
-  printf '部署模式     : %s\n' "${MODE}"
-  printf '后端模式     : %s\n' "${BACKEND_MODE}"
   printf '系统架构     : %s\n' "${ARCH}"
   printf 'cordtui 路径 : %s%s\n' "${CORDTUI_ENTRY}" "${CORDTUI_INSTALLED_VER:+ (${CORDTUI_INSTALLED_VER})}"
-  if [[ -n "${CORDD_INSTALLED_VER:-}" || -x "${CORDD_ENTRY}" ]]; then
-    printf 'cordd 路径   : %s%s\n' "${CORDD_ENTRY}" "${CORDD_INSTALLED_VER:+ (${CORDD_INSTALLED_VER})}"
-  fi
+  printf 'cordd 路径   : %s%s\n' "${CORDD_ENTRY}" "${CORDD_INSTALLED_VER:+ (${CORDD_INSTALLED_VER})}"
   if [[ "${SKIP_CONCORD}" -eq 0 ]]; then
     printf 'concord 路径 : %s%s\n' "${CONCORD_ENTRY}" "${CONCORD_INSTALLED_VER:+ (${CONCORD_INSTALLED_VER})}"
   else
     printf 'concord 状态 : 已跳过 (--skip-concord)\n'
   fi
-  printf '主配置文件   : %s\n' "${APP_TOML}"
-  printf '覆写模板     : %s\n' "${OVERRIDES_YAML}"
-
-  if [[ "${MODE}" == "system" ]]; then
-    printf '\n后续 3 步开始使用（系统级 systemd 模式）：\n'
-    if [[ "${BACKEND_MODE}" == "daemon" ]]; then
-      printf '  1. 启动后台 cordd 守护进程（路线 2，提供 %s 控制面）：\n' "${DAEMON_SOCKET}"
-      printf '     sudo systemctl enable --now cordd.service\n'
-      printf '  2. 导入订阅：\n'
-      printf '     sudo -u cordtui %s --config %s \\\n' "${CORDTUI_ENTRY}" "${APP_TOML}"
-      printf '       profile import-url my-sub "https://example.com/subscribe?token=<your-token>"\n'
-      printf '  3. 查看并激活配置（生成 %s/active.yaml 并热生效），随后进入 TUI：\n' "${CONFIG_DIR}"
-      printf '     sudo -u cordtui %s --config %s profile list\n' "${CORDTUI_ENTRY}" "${APP_TOML}"
-      printf '     sudo -u cordtui %s --config %s profile activate <profile-id>\n' "${CORDTUI_ENTRY}" "${APP_TOML}"
-      printf '     cordtui\n'
-    else
-      printf '  1. 导入订阅：\n'
-      printf '     sudo -u cordtui %s --config %s \\\n' "${CORDTUI_ENTRY}" "${APP_TOML}"
-      printf '       profile import-url my-sub "https://example.com/subscribe?token=<your-token>"\n'
-      printf '  2. 查看并激活配置（生成 %s/active.yaml）：\n' "${CONFIG_DIR}"
-      printf '     sudo -u cordtui %s --config %s profile list\n' "${CORDTUI_ENTRY}" "${APP_TOML}"
-      printf '     sudo -u cordtui %s --config %s profile activate <profile-id> || true\n' "${CORDTUI_ENTRY}" "${APP_TOML}"
-      printf '  3. 启动后台 concord 服务并进入 TUI：\n'
-      printf '     sudo systemctl enable --now concord.service\n'
-      printf '     # （可选）启用每日定时自动更新订阅：\n'
-      printf '     sudo systemctl enable --now cordtui-update.timer\n'
-      printf '     cordtui\n'
-    fi
-    if [[ "${ADDED_SUDO_USER_TO_GROUP:-0}" -eq 1 ]]; then
-      printf '\n提示：已将用户 %s 加入 cordtui 组，请重新登录 SSH 或执行 `newgrp cordtui` 后即可无 sudo 直接运行 cordtui。\n' "${SUDO_USER}"
-    fi
-  else
-    printf '\n后续 3 步开始使用（单用户模式）：\n'
-    if [[ ":${PATH}:" != *":${BIN_DIR}:"* ]]; then
-      printf '  [提示] 请先将 %s 加入 PATH：\n' "${BIN_DIR}"
-      printf '         export PATH="%s:$PATH"\n\n' "${BIN_DIR}"
-    fi
-    if [[ "${BACKEND_MODE}" == "daemon" ]]; then
-      printf '  1. 启动后台 cordd 守护进程（路线 2）：\n'
-      printf '     nohup %s --config-dir "%s" --state-dir "%s" --socket "%s" --concord-bin "%s" > "%s/cordd.log" 2>&1 &\n' \
-        "${CORDD_ENTRY}" "${CONFIG_DIR}" "${STATE_DIR}" "${DAEMON_SOCKET}" "${CONCORD_ENTRY}" "${STATE_DIR}"
-      printf '  2. 导入订阅：\n'
-      printf '     %s profile import-url my-sub "https://example.com/subscribe?token=<your-token>"\n' "${CORDTUI_ENTRY}"
-      printf '  3. 查看并激活配置并进入 TUI：\n'
-      printf '     %s profile list\n' "${CORDTUI_ENTRY}"
-      printf '     %s profile activate <profile-id>\n' "${CORDTUI_ENTRY}"
-      printf '     %s\n' "${CORDTUI_ENTRY}"
-    else
-      printf '  1. 导入订阅：\n'
-      printf '     %s profile import-url my-sub "https://example.com/subscribe?token=<your-token>"\n' "${CORDTUI_ENTRY}"
-      printf '  2. 查看并激活配置（生成 %s/runtime/active.yaml）：\n' "${CONFIG_DIR}"
-      printf '     %s profile list\n' "${CORDTUI_ENTRY}"
-      printf '     %s profile activate <profile-id> || true\n' "${CORDTUI_ENTRY}"
-      printf '  3. 启动后台 concord 内核并进入 TUI：\n'
-      printf '     nohup %s run -c "%s/runtime/active.yaml" -d "%s" > "%s/concord.log" 2>&1 &\n' \
-        "${CONCORD_ENTRY}" "${CONFIG_DIR}" "${STATE_DIR}" "${STATE_DIR}"
-      printf '     %s\n' "${CORDTUI_ENTRY}"
-    fi
+  printf '控制 Socket  : %s\n' "${DAEMON_SOCKET}"
+  printf '\n运行 `cordtui` 开始使用，在「配置」页导入订阅。\n'
+  if [[ "${ADDED_SUDO_USER_TO_GROUP:-0}" -eq 1 ]]; then
+    printf '提示：已将用户 %s 加入 cordtui 组，请重新登录（或执行 `newgrp cordtui`）后生效。\n' "${SUDO_USER}"
   fi
-
-  printf '\n代理模式说明：\n'
-  if [[ "${MODE}" == "system" ]]; then
-    printf '  - 系统代理（环境变量）: 新开 Bash 会话回车自动同步 + APT；已打开的老会话需执行一次 source /etc/profile.d/cordtui-proxy-hook.sh\n'
-  else
-    printf '  - 系统代理（环境变量）: 新开 Bash 会话回车自动同步；已打开的老会话需执行一次 source ~/.bashrc\n'
-  fi
-  printf '  - 虚拟网卡 TUN（内核）: 立即透明接管整机流量（含所有已打开的 SSH 会话与后台进程，推荐）\n'
-  printf '\n日常升级与卸载（无需单独脚本，直接通过 CLI 子命令完成）：\n'
-  if [[ "${MODE}" == "system" ]]; then
-    printf '  - 升级 cordtui 与 concord : sudo cordtui upgrade\n'
-    printf '  - 仅升级 cordtui 本体     : sudo cordtui upgrade --cordtui-only\n'
-    printf '  - 安全卸载（保留配置）    : sudo cordtui uninstall\n'
-    printf '  - 彻底卸载（含配置数据）  : sudo cordtui uninstall --purge\n'
-  else
-    printf '  - 升级 cordtui 与 concord : cordtui upgrade\n'
-    printf '  - 仅升级 cordtui 本体     : cordtui upgrade --cordtui-only\n'
-    printf '  - 安全卸载（保留配置）    : cordtui uninstall\n'
-    printf '  - 彻底卸载（含配置数据）  : cordtui uninstall --purge\n'
-  fi
+  printf '\n日常升级与卸载：\n'
+  printf '  - 升级 : sudo cordtui upgrade\n'
+  printf '  - 卸载 : sudo cordtui uninstall（彻底清理数据可加 --purge）\n'
   printf '\n'
 }
 
@@ -1340,22 +974,15 @@ main() {
 
   parse_args "$@"
   detect_repo_root
-  resolve_mode
+  check_environment
   detect_arch
-  init_paths
 
   TMP_DIR="$(mktemp -d)"
 
-  log_info "开始安装 cordtui（模式: ${MODE}，架构: ${ARCH}）"
+  log_info "开始安装 cordtui 与 cordd（架构: ${ARCH}）"
   install_concord
-  install_cordtui
-
-  if [[ "${MODE}" == "system" ]]; then
-    setup_system_config
-  else
-    setup_user_config
-  fi
-
+  install_cordtui_and_cordd
+  setup_system
   print_summary
 }
 
