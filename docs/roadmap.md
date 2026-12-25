@@ -74,7 +74,7 @@
 
 > **说明**：在路线 1 既有功能闭环基础上，对标 FlClash 桌面端完成视觉层次、信息密度与鼠标/双语交互重构；路线 1 协议层受限项统一登记于 [docs/route1-gaps.md](route1-gaps.md)，留待 Phase 3 按 `BackendCapabilities` 补齐。每项子任务须经代码与测试验收后方可勾选为 `- [x]`。
 
-- [ ] **UI-1 — 路线 1 差距建档与探针/双语契约补齐**
+- [x] **UI-1 — 路线 1 差距建档与探针/双语契约补齐**
   - 交付：新增路线 1 能力差距文档 [docs/route1-gaps.md](route1-gaps.md)；在 `crates/domain`、`crates/backend-rest`、`crates/app` 补齐出口 IP 探测（含国旗 Emoji / `[CC]` 回退与归属组织）、本机内网 IP 获取、2×2 服务延迟探针及中英双语配置契约。
   - DoD：保持 Crate 依赖边界零违规；`domain`/`backend-rest`/`app` 新增单测与契约测试全绿。
 - [ ] **UI-2 — FlClash 暖碳黑主题、双语热切换、侧边导航与 Dashboard 重构**

@@ -9,7 +9,7 @@
 - **双路线演进策略**：
   - **路线 1（当前主线）**：`systemd` 托管 `concord run` + `cordtui` 直连本机 REST/WebSocket（无需中间层，快速交付 90% 高频能力）。
   - **路线 2（平滑演进）**：`systemd` 托管 `cordd` + Concord 原生 IPC / JSON-RPC 2.0（解锁 DNS 流、MITM、Tailnet、增量连接流、纯 Unix Socket 隔离）。
-- **当前阶段**：**Phase 2.5 进行中（FlClash 桌面级视觉与交互重构，当前推进 `UI-1`，下一断点 `UI-2`）**；路线 1 基础功能（Phase 1 T1~T7 + Phase 2 T8~T11）已完成并通过实机验收。断点交接请先核对 [docs/roadmap.md](docs/roadmap.md)（Phase 2.5 `UI-1`~`UI-4` 任务清单）与 [docs/route1-gaps.md](docs/route1-gaps.md)（路线 1 能力差距与降级约定），再进入对应 Crate 开发。
+- **当前阶段**：**Phase 2.5 进行中（`UI-1` 已验收完成 → 当前推进 `UI-2` & `UI-3` FlClash 桌面级视觉与交互重构，下一断点 `UI-4` 真机实测）**；路线 1 基础功能（Phase 1 T1~T7 + Phase 2 T8~T11）已完成并通过实机验收。断点交接请先核对 [docs/roadmap.md](docs/roadmap.md)（Phase 2.5 `UI-1`~`UI-4` 任务清单）与 [docs/route1-gaps.md](docs/route1-gaps.md)（路线 1 能力差距与降级约定），再进入对应 Crate 开发。
 
 ## 2. 新 Agent 按需阅读路径
 
