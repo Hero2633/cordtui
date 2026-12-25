@@ -1,0 +1,988 @@
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::Duration;
+
+use cordtui_concord_ipc::{
+    IpcClient, MAX_MESSAGE, MAX_REPLY, generate_session_token, handshake_initiator,
+    handshake_responder, read_frame, write_frame,
+};
+use cordtui_cordd::cli::CorddPaths;
+use cordtui_cordd::hub::DaemonHub;
+use cordtui_cordd::ledger::PersistentLedger;
+use cordtui_cordd::server::{CtlServer, wire};
+use cordtui_domain::{
+    CtlEnvelope, CtlMessage, CtlRequest, CtlResponse, CtlStreamEvent, CtlStreamFrame,
+    CtlStreamKind, LogLevel, TailnetState, TrafficRange,
+};
+use cordtui_profile_store::StorePaths;
+use serde_json::{Value, json};
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::Notify;
+use tokio_util::sync::CancellationToken;
+
+struct MockCoreStats {
+    hello_calls: AtomicUsize,
+    init_calls: AtomicUsize,
+    apply_calls: AtomicUsize,
+    start_calls: AtomicUsize,
+    events_sub_calls: AtomicUsize,
+    log_watch_opened: AtomicUsize,
+    log_watch_cancelled: AtomicBool,
+    log_cancel_notify: Notify,
+    resync_sent: AtomicBool,
+}
+
+impl Default for MockCoreStats {
+    fn default() -> Self {
+        Self {
+            hello_calls: AtomicUsize::new(0),
+            init_calls: AtomicUsize::new(0),
+            apply_calls: AtomicUsize::new(0),
+            start_calls: AtomicUsize::new(0),
+            events_sub_calls: AtomicUsize::new(0),
+            log_watch_opened: AtomicUsize::new(0),
+            log_watch_cancelled: AtomicBool::new(false),
+            log_cancel_notify: Notify::new(),
+            resync_sent: AtomicBool::new(false),
+        }
+    }
+}
+
+/// 在给定双向流上扮演上游 Concord 内核，完成 `handshake_initiator` 并响应全部核心 RPC 与流。
+async fn run_mock_concord<S>(mut io: S, token: String, stats: Arc<MockCoreStats>)
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    handshake_initiator(&mut io, &token)
+        .await
+        .expect("mock concord initiator handshake");
+
+    let mut next_sub: u64 = 1;
+    let mut log_req_id: Option<u64> = None;
+    let mut general_seq: u64 = 10;
+
+    while let Some(bytes) = read_frame(&mut io, MAX_MESSAGE).await.unwrap() {
+        let msg: Value = serde_json::from_slice(&bytes).unwrap();
+        let method = msg["method"].as_str().unwrap_or_default();
+
+        // 处理 $/cancel 与 $/credit 通知
+        if msg.get("id").is_none() || msg["id"].is_null() {
+            if method == "$/cancel"
+                && let Some(id) = msg["params"]["id"].as_u64()
+                && log_req_id == Some(id)
+            {
+                stats.log_watch_cancelled.store(true, Ordering::SeqCst);
+                stats.log_cancel_notify.notify_waiters();
+            }
+            continue;
+        }
+
+        let id = msg["id"].as_u64().unwrap();
+        let reply = match method {
+            "core.hello" => {
+                stats.hello_calls.fetch_add(1, Ordering::SeqCst);
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "protocol": 1,
+                        "server": { "implementation": "concord", "version": "0.1.1", "build": "mock" },
+                        "platform": { "os": "linux", "privileged": false, "capabilities": [] },
+                        "limits": { "maxMessage": 67108864, "maxBatchBytes": 51200 },
+                        "methods": [
+                            "core.hello", "core.init", "core.stats", "config.apply", "config.general",
+                            "config.patch", "engine.start", "engine.state", "events.watch",
+                            "traffic.watch", "connection.watch", "dns.watch", "log.watch",
+                            "proxy.groups", "proxy.states", "proxy.watch", "proxy.select",
+                            "rule.list", "mesh.status", "mesh.watch", "mitm.certificate", "mitm.query"
+                        ],
+                        "features": {
+                            "mitm": true,
+                            "ech": true,
+                            "systemStack": false,
+                            "checksProfileSha256": true
+                        },
+                        "engine": { "state": "created", "faults": [] }
+                    }
+                })
+            }
+            "core.init" => {
+                stats.init_calls.fetch_add(1, Ordering::SeqCst);
+                json!({ "jsonrpc": "2.0", "id": id, "result": {} })
+            }
+            "config.apply" => {
+                stats.apply_calls.fetch_add(1, Ordering::SeqCst);
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": { "warnings": [], "digest": "mock-digest-1" }
+                })
+            }
+            "engine.start" => {
+                stats.start_calls.fetch_add(1, Ordering::SeqCst);
+                json!({ "jsonrpc": "2.0", "id": id, "result": {} })
+            }
+            "engine.state" => {
+                let sub = next_sub;
+                next_sub += 1;
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "sub": sub,
+                        "snapshot": { "state": "running", "faults": [] }
+                    }
+                })
+            }
+            "events.watch" => {
+                let count = stats.events_sub_calls.fetch_add(1, Ordering::SeqCst);
+                let sub = next_sub;
+                next_sub += 1;
+                let open = json!({ "jsonrpc": "2.0", "id": id, "result": { "sub": sub } });
+                write_frame(&mut io, &serde_json::to_vec(&open).unwrap(), MAX_REPLY)
+                    .await
+                    .unwrap();
+
+                if count == 0 {
+                    // 先推一条 <= base_seq(10) 的旧事件（应被丢弃），再推一条 seq=11 的有效变更，再发 Resync 触发重建！
+                    let ev = json!({
+                        "jsonrpc": "2.0",
+                        "method": "$/event",
+                        "params": {
+                            "sub": sub,
+                            "seq": 1,
+                            "data": [
+                                {
+                                    "type": "stateChanged",
+                                    "seq": 9,
+                                    "origin": "host",
+                                    "change": { "type": "general", "seq": 9, "mode": "direct", "mixedPort": 1111 }
+                                },
+                                {
+                                    "type": "stateChanged",
+                                    "seq": 11,
+                                    "origin": "host",
+                                    "change": { "type": "general", "seq": 11, "mode": "global", "mixedPort": 7890 }
+                                }
+                            ]
+                        }
+                    });
+                    write_frame(&mut io, &serde_json::to_vec(&ev).unwrap(), MAX_REPLY)
+                        .await
+                        .unwrap();
+
+                    // 紧接着触发一次 Resync，要求 cordd 自动重跑四步同步法拉取新基准 seq=20
+                    general_seq = 20;
+                    stats.resync_sent.store(true, Ordering::SeqCst);
+                    let resync = json!({
+                        "jsonrpc": "2.0",
+                        "method": "$/event",
+                        "params": { "sub": sub, "seq": 2, "resync": true }
+                    });
+                    write_frame(&mut io, &serde_json::to_vec(&resync).unwrap(), MAX_REPLY)
+                        .await
+                        .unwrap();
+                }
+                continue;
+            }
+            "config.general" => {
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "seq": general_seq,
+                        "mixedPort": 7890,
+                        "allowLan": false,
+                        "mode": "rule",
+                        "logLevel": "info",
+                        "ipv6": false,
+                        "tcpConcurrent": true,
+                        "findProcessMode": "strict",
+                        "tun": { "enable": false, "device": "utun0", "autoRoute": true, "autoDetectInterface": true, "dnsHijack": [], "mtu": 9000 },
+                        "selections": {}
+                    }
+                })
+            }
+            "proxy.groups" => {
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "order": ["PROXY"],
+                        "groups": [{
+                            "name": "PROXY",
+                            "type": "Selector",
+                            "now": "HK-01",
+                            "all": ["HK-01", "DIRECT"],
+                            "testUrl": "https://example.com",
+                            "hidden": false,
+                            "icon": "",
+                            "emptyFallback": "DIRECT"
+                        }],
+                        "nodes": [{ "name": "HK-01", "type": "Shadowsocks", "provider": null }]
+                    }
+                })
+            }
+            "proxy.states" => {
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "proxies": [{
+                            "name": "HK-01",
+                            "udp": true,
+                            "alive": true,
+                            "history": [{ "time": 1700000000000i64, "delay": 42 }],
+                            "extra": []
+                        }]
+                    }
+                })
+            }
+            "traffic.watch" => {
+                let sub = next_sub;
+                next_sub += 1;
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "sub": sub,
+                        "snapshot": { "up": 100, "down": 500, "totalUp": 100, "totalDown": 500 }
+                    }
+                })
+            }
+            "connection.watch" => {
+                let sub = next_sub;
+                next_sub += 1;
+                let open = json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "sub": sub,
+                        "snapshot": {
+                            "connections": [{
+                                "id": 101,
+                                "start": 1700000000000i64,
+                                "network": "tcp",
+                                "sourceIp": "127.0.0.1",
+                                "sourcePort": 50000,
+                                "destinationIp": "93.184.216.34",
+                                "destinationPort": 443,
+                                "host": "example.com",
+                                "inboundType": "Mixed",
+                                "chains": ["HK-01", "PROXY"],
+                                "rule": "DOMAIN",
+                                "rulePayload": "example.com",
+                                "upload": 1024,
+                                "download": 4096,
+                                "process": "curl"
+                            }]
+                        }
+                    }
+                });
+                write_frame(&mut io, &serde_json::to_vec(&open).unwrap(), MAX_REPLY)
+                    .await
+                    .unwrap();
+
+                // 推送增量：101 流量增长 + 新开 102 + 101 结束（验证增量合并与 CaptureOverview 统计）
+                let delta = json!({
+                    "jsonrpc": "2.0",
+                    "method": "$/event",
+                    "params": {
+                        "sub": sub,
+                        "seq": 1,
+                        "data": [{
+                            "opened": [{
+                                "id": 102,
+                                "start": 1700000001000i64,
+                                "network": "tcp",
+                                "sourceIp": "127.0.0.1",
+                                "sourcePort": 50001,
+                                "destinationIp": "198.51.100.10",
+                                "destinationPort": 443,
+                                "host": "api.example.com",
+                                "inboundType": "Mixed",
+                                "chains": ["HK-01", "PROXY"],
+                                "rule": "MATCH",
+                                "rulePayload": "",
+                                "upload": 512,
+                                "download": 2048,
+                                "process": "app"
+                            }],
+                            "counters": [{ "id": 101, "upload": 2048, "download": 8192 }],
+                            "ended": [{ "id": 101, "reason": "finished", "endedAt": 1700000002000i64, "message": "" }],
+                            "closed": []
+                        }]
+                    }
+                });
+                write_frame(&mut io, &serde_json::to_vec(&delta).unwrap(), MAX_REPLY)
+                    .await
+                    .unwrap();
+                continue;
+            }
+            "dns.watch" => {
+                let sub = next_sub;
+                next_sub += 1;
+                let open = json!({ "jsonrpc": "2.0", "id": id, "result": { "sub": sub } });
+                write_frame(&mut io, &serde_json::to_vec(&open).unwrap(), MAX_REPLY)
+                    .await
+                    .unwrap();
+
+                let ev = json!({
+                    "jsonrpc": "2.0",
+                    "method": "$/event",
+                    "params": {
+                        "sub": sub,
+                        "seq": 1,
+                        "data": [{
+                            "id": 77,
+                            "domain": "example.com",
+                            "type": "A",
+                            "initiator": "client",
+                            "upstream": "1.1.1.1:53",
+                            "cached": false,
+                            "answers": ["93.184.216.34"],
+                            "rcode": "NOERROR",
+                            "error": "",
+                            "delay": 15,
+                            "time": 1700000005000i64
+                        }]
+                    }
+                });
+                write_frame(&mut io, &serde_json::to_vec(&ev).unwrap(), MAX_REPLY)
+                    .await
+                    .unwrap();
+                continue;
+            }
+            "log.watch" => {
+                stats.log_watch_opened.fetch_add(1, Ordering::SeqCst);
+                log_req_id = Some(id);
+                let sub = next_sub;
+                next_sub += 1;
+                let open = json!({ "jsonrpc": "2.0", "id": id, "result": { "sub": sub } });
+                write_frame(&mut io, &serde_json::to_vec(&open).unwrap(), MAX_REPLY)
+                    .await
+                    .unwrap();
+                let ev = json!({
+                    "jsonrpc": "2.0",
+                    "method": "$/event",
+                    "params": {
+                        "sub": sub,
+                        "seq": 1,
+                        "data": [{ "level": "info", "time": 1700000006000i64, "text": "mock log line" }]
+                    }
+                });
+                write_frame(&mut io, &serde_json::to_vec(&ev).unwrap(), MAX_REPLY)
+                    .await
+                    .unwrap();
+                continue;
+            }
+            "rule.list" => {
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "rules": [{ "type": "MATCH", "payload": "", "target": "PROXY" }]
+                    }
+                })
+            }
+            "mesh.status" => {
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "network": "tailscale",
+                        "state": "running",
+                        "login": { "state": "idle" },
+                        "error": "",
+                        "name": "srv-01",
+                        "own": { "id": "self", "name": "srv-01", "dnsName": "srv-01.ts.net", "addrs": ["100.64.0.1"], "os": "linux", "online": true, "exitOption": false, "lastSeen": 0, "keyExpiry": 0, "routes": [], "rx": 0, "tx": 0 },
+                        "exitNode": "",
+                        "peers": []
+                    }
+                })
+            }
+            "mitm.certificate" => {
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "certificate": {
+                            "pem": "-----BEGIN CERTIFICATE-----",
+                            "fingerprint": "sha256:abc",
+                            "subject": "CN=mock-ca",
+                            "not-before": "2026-01-01T00:00:00Z",
+                            "not-after": "2027-01-01T00:00:00Z"
+                        }
+                    }
+                })
+            }
+            "mitm.query" => {
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "capturing": false,
+                        "version": 1,
+                        "oldest": 0,
+                        "held": 1,
+                        "matched": 1,
+                        "exchanges": []
+                    }
+                })
+            }
+            _ => json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
+        };
+
+        write_frame(&mut io, &serde_json::to_vec(&reply).unwrap(), MAX_REPLY)
+            .await
+            .unwrap();
+    }
+}
+
+async fn send_rpc(stream: &mut UnixStream, id: u64, req: CtlRequest) -> CtlResponse {
+    wire::write_envelope(stream, &CtlEnvelope::request(id, req))
+        .await
+        .expect("write ctl request");
+    loop {
+        let env = wire::read_envelope(stream)
+            .await
+            .expect("read ctl response")
+            .expect("ctl socket unexpectedly closed");
+        if env.id == id {
+            let CtlMessage::Response(resp) = env.message else {
+                panic!("expected CtlMessage::Response");
+            };
+            return resp;
+        }
+    }
+}
+
+fn make_fake_validator_script(dir: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let script_path = dir.join("fake-concord-validate.sh");
+    std::fs::write(
+        &script_path,
+        "#!/bin/sh\necho '{\"warnings\":[]}'\nexit 0\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    script_path
+}
+
+#[tokio::test]
+async fn end_to_end_handshake_bootstrap_resync_multiclient_streams_and_ledger_persistence() {
+    let unique = format!(
+        "cordd-e2e-{}-{}",
+        std::process::id(),
+        generate_session_token()
+    );
+    let base_dir = std::env::temp_dir().join(unique);
+    let config_dir = base_dir.join("config");
+    let state_dir = base_dir.join("state");
+    let ctl_socket = base_dir.join("run").join("ctl.sock");
+    let core_socket = state_dir.join("ipc").join("core.sock");
+    std::fs::create_dir_all(&config_dir).unwrap();
+    std::fs::create_dir_all(&state_dir).unwrap();
+
+    // 准备一个假的 `concord -t` 校验脚本供 ProfileStore 激活使用
+    let fake_concord_bin = make_fake_validator_script(&base_dir);
+
+    let paths = CorddPaths {
+        store: StorePaths {
+            config_dir: config_dir.clone(),
+            state_dir: state_dir.clone(),
+            active_config_path: config_dir.join("runtime").join("active.yaml"),
+        },
+        ctl_socket: ctl_socket.clone(),
+        core_socket: core_socket.clone(),
+        traffic_ledger_path: state_dir.join("traffic_ledger.json"),
+        last_apply_meta_path: state_dir.join("last_apply.json"),
+    };
+
+    let hub = DaemonHub::new(paths.clone(), fake_concord_bin);
+    let stats = Arc::new(MockCoreStats::default());
+
+    // 1. 真实临时 Unix Socket + `handshake_initiator` / `handshake_responder` 双向认证握手
+    std::fs::create_dir_all(core_socket.parent().unwrap()).unwrap();
+    let core_listener = UnixListener::bind(&core_socket).unwrap();
+    let token = generate_session_token();
+
+    let mock_task = tokio::spawn({
+        let core_socket = core_socket.clone();
+        let token = token.clone();
+        let stats = Arc::clone(&stats);
+        async move {
+            let stream = UnixStream::connect(&core_socket).await.unwrap();
+            run_mock_concord(stream, token, stats).await;
+        }
+    });
+
+    let (mut host_stream, _) = core_listener.accept().await.unwrap();
+    handshake_responder(&mut host_stream, &token)
+        .await
+        .expect("host responder handshake");
+    let ipc_client = IpcClient::from_unix_stream(host_stream);
+
+    // 2. 启动标准链 + seq 四步同步（含自动 Resync 恢复）
+    hub.attach_and_bootstrap(ipc_client, 1_700_000_000, false)
+        .await
+        .expect("bootstrap concord session");
+
+    // 启动控制面 ctl.sock 服务
+    let shutdown = CancellationToken::new();
+    let server = CtlServer::bind(&ctl_socket, Arc::clone(&hub))
+        .await
+        .expect("bind ctl.sock");
+    let server_task = tokio::spawn(server.serve(shutdown.clone()));
+
+    // 等待 Resync 重建与常驻增量流（connections / dns）落位
+    tokio::time::sleep(Duration::from_millis(120)).await;
+
+    assert_eq!(stats.hello_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(stats.init_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(stats.apply_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(stats.start_calls.load(Ordering::SeqCst), 1);
+    assert!(
+        stats.events_sub_calls.load(Ordering::SeqCst) >= 2,
+        "expected events.watch to re-subscribe automatically after Resync"
+    );
+
+    // 3. 多客户端并发连入 ctl.sock
+    let mut c1 = UnixStream::connect(&ctl_socket).await.unwrap();
+    let mut c2 = UnixStream::connect(&ctl_socket).await.unwrap();
+
+    // 校验 RuntimeInfo（包含 Resync 后的新基准 config_seq = 20 与精确 started_at_unix）
+    let CtlResponse::RuntimeInfo(rt) = send_rpc(&mut c1, 1, CtlRequest::RuntimeInfo).await else {
+        panic!("expected RuntimeInfo");
+    };
+    assert_eq!(rt.backend_mode, "daemon");
+    assert_eq!(rt.started_at_unix, Some(1_700_000_000));
+    assert_eq!(rt.engine_state, "running");
+    assert!(
+        rt.config_seq >= 20,
+        "expected resynced seq >= 20, got {}",
+        rt.config_seq
+    );
+
+    // 校验 connection.watch 增量合并结果（101 已关闭，102 活跃，总流量包含 101+102）
+    let CtlResponse::Connections(snap) =
+        send_rpc(&mut c1, 2, CtlRequest::ConnectionsSnapshot).await
+    else {
+        panic!("expected Connections");
+    };
+    assert_eq!(snap.connections.len(), 1);
+    assert_eq!(snap.connections[0].id, "102");
+    assert_eq!(snap.connections[0].host, "api.example.com");
+    assert_eq!(snap.upload_total, 2048 + 512);
+    assert_eq!(snap.download_total, 8192 + 2048);
+
+    // 校验 CaptureOverview 统计
+    let CtlResponse::CaptureOverview(cap) = send_rpc(&mut c1, 3, CtlRequest::CaptureOverview).await
+    else {
+        panic!("expected CaptureOverview");
+    };
+    assert!(cap.http_requests >= 2);
+    assert!(cap.total_closed_connections >= 1);
+
+    // 校验 dns.watch 缓冲与 recent_dns_queries
+    let CtlResponse::RecentDnsQueries(dns_list) =
+        send_rpc(&mut c1, 4, CtlRequest::RecentDnsQueries { limit: 10 }).await
+    else {
+        panic!("expected RecentDnsQueries");
+    };
+    assert_eq!(dns_list.len(), 1);
+    assert_eq!(dns_list[0].domain, "example.com");
+    assert_eq!(dns_list[0].answers, vec!["93.184.216.34"]);
+
+    // 校验 set_rules_disabled 返回明确 Unsupported("rule disable")
+    let CtlResponse::Error(err) = send_rpc(
+        &mut c1,
+        5,
+        CtlRequest::SetRulesDisabled {
+            toggles: HashMap::from([(0, true)]),
+        },
+    )
+    .await
+    else {
+        panic!("expected Unsupported error for SetRulesDisabled");
+    };
+    let back_err: cordtui_domain::BackendError = err.into();
+    assert_eq!(
+        back_err,
+        cordtui_domain::BackendError::Unsupported("rule disable")
+    );
+
+    // 校验 ProfileStore 远程导入本地文件 + 激活（自动触发第 2 次 config.apply）
+    let sample_yaml = base_dir.join("sample.yaml");
+    std::fs::write(
+        &sample_yaml,
+        "mixed-port: 7890\nexternal-controller: 0.0.0.0:9090\nsecret: leaked\nproxies:\n  - { name: HK-01, type: direct }\nrules:\n  - MATCH,DIRECT\n",
+    )
+    .unwrap();
+    let CtlResponse::Profile(entry) = send_rpc(
+        &mut c2,
+        10,
+        CtlRequest::ProfileImportLocalFile {
+            name: "demo".to_string(),
+            path: sample_yaml,
+        },
+    )
+    .await
+    else {
+        panic!("expected Profile entry");
+    };
+
+    let CtlResponse::ActiveConfig { .. } = send_rpc(
+        &mut c2,
+        11,
+        CtlRequest::ProfileBuildActiveConfig {
+            id: entry.id.clone(),
+        },
+    )
+    .await
+    else {
+        panic!("expected ActiveConfig");
+    };
+    assert_eq!(stats.apply_calls.load(Ordering::SeqCst), 2);
+    // 确认宿主模式已自动剥离 external-controller 和 secret
+    let active_content = std::fs::read_to_string(&paths.store.active_config_path).unwrap();
+    assert!(!active_content.contains("external-controller"));
+    assert!(!active_content.contains("leaked"));
+
+    // 4. 验证按需引用计数 log.watch：客户端 2 订阅 -> 收到日志 -> 退订后立即向内核发 $/cancel
+    assert_eq!(stats.log_watch_opened.load(Ordering::SeqCst), 0);
+    let CtlResponse::Subscribed { stream_id, .. } = send_rpc(
+        &mut c2,
+        12,
+        CtlRequest::Subscribe {
+            kind: CtlStreamKind::Logs {
+                level: LogLevel::Info,
+            },
+        },
+    )
+    .await
+    else {
+        panic!("expected Subscribed for Logs");
+    };
+    assert_eq!(hub.active_log_subscribers(LogLevel::Info), 1);
+
+    // 收到至少一条流推送日志帧
+    let frame_env = tokio::time::timeout(Duration::from_secs(2), wire::read_envelope(&mut c2))
+        .await
+        .expect("log frame timeout")
+        .unwrap()
+        .unwrap();
+    match frame_env.message {
+        CtlMessage::Response(CtlResponse::StreamFrame {
+            stream_id: sid,
+            frame: CtlStreamFrame::Logs(CtlStreamEvent::Data { payload }),
+        }) => {
+            assert_eq!(sid, stream_id);
+            assert_eq!(payload.message, "mock log line");
+        }
+        other => panic!("unexpected log frame: {other:?}"),
+    }
+
+    // 退订日志流：验证引用计数归零且上游 mock concord 收到 $/cancel
+    let CtlResponse::Ack = send_rpc(&mut c2, 13, CtlRequest::Unsubscribe { stream_id }).await
+    else {
+        panic!("expected Ack on Unsubscribe");
+    };
+    tokio::time::timeout(Duration::from_secs(2), stats.log_cancel_notify.notified())
+        .await
+        .expect("expected upstream log.watch to receive $/cancel after last subscriber left");
+    assert!(stats.log_watch_cancelled.load(Ordering::SeqCst));
+    assert_eq!(hub.active_log_subscribers(LogLevel::Info), 0);
+
+    // 5. 验证 24h TrafficLedger 原子落盘与重启后恢复查询
+    let CtlResponse::TrafficReport(before_restart) = send_rpc(
+        &mut c1,
+        14,
+        CtlRequest::TrafficReport {
+            range: TrafficRange::Day,
+            period_offset: 0,
+        },
+    )
+    .await
+    else {
+        panic!("expected TrafficReport");
+    };
+    assert!(before_restart.total_bytes >= 2048 + 8192 + 512 + 2048);
+
+    hub.ledger()
+        .flush_now()
+        .await
+        .expect("flush ledger to disk");
+    assert!(paths.traffic_ledger_path.exists());
+
+    // 模拟守护进程重启：重新加载同一个 traffic_ledger.json
+    let reloaded = PersistentLedger::load_or_new(paths.traffic_ledger_path.clone());
+    let after_restart = reloaded.report(TrafficRange::Day, 0);
+    assert_eq!(after_restart.total_bytes, before_restart.total_bytes);
+    assert_eq!(after_restart.download_bytes, before_restart.download_bytes);
+    assert_eq!(after_restart.upload_bytes, before_restart.upload_bytes);
+
+    // 清理关闭
+    drop(c1);
+    drop(c2);
+    shutdown.cancel();
+    hub.detach_client().await;
+    let _ = server_task.await;
+    let _ = mock_task.await;
+    assert!(!ctl_socket.exists());
+
+    let _ = std::fs::remove_dir_all(&base_dir);
+}
+
+#[tokio::test]
+async fn client_disconnect_releases_on_demand_stream_and_legacy_core_omits_sha256() {
+    let unique = format!(
+        "cordd-disc-{}-{}",
+        std::process::id(),
+        generate_session_token()
+    );
+    let base_dir = std::env::temp_dir().join(unique);
+    let config_dir = base_dir.join("config");
+    let state_dir = base_dir.join("state");
+    let ctl_socket = base_dir.join("run").join("ctl.sock");
+    let core_socket = state_dir.join("ipc").join("core.sock");
+    std::fs::create_dir_all(config_dir.join("runtime")).unwrap();
+    std::fs::create_dir_all(&state_dir).unwrap();
+
+    // 预置 active.yaml 验证老内核（checksProfileSha256=false）不携带 whole.sha256
+    let active_yaml = config_dir.join("runtime").join("active.yaml");
+    std::fs::write(&active_yaml, "mixed-port: 7890\nrules:\n  - MATCH,DIRECT\n").unwrap();
+
+    let fake_concord_bin = make_fake_validator_script(&base_dir);
+    let paths = CorddPaths {
+        store: StorePaths {
+            config_dir: config_dir.clone(),
+            state_dir: state_dir.clone(),
+            active_config_path: active_yaml,
+        },
+        ctl_socket: ctl_socket.clone(),
+        core_socket: core_socket.clone(),
+        traffic_ledger_path: state_dir.join("traffic_ledger.json"),
+        last_apply_meta_path: state_dir.join("last_apply.json"),
+    };
+
+    let hub = DaemonHub::new(paths, fake_concord_bin);
+    let saw_sha256 = Arc::new(AtomicBool::new(false));
+    let log_cancelled = Arc::new(AtomicBool::new(false));
+    let cancel_notify = Arc::new(Notify::new());
+
+    let (client_io, mut server_io) = tokio::io::duplex(64 * 1024);
+    let mock_task = tokio::spawn({
+        let saw_sha256 = Arc::clone(&saw_sha256);
+        let log_cancelled = Arc::clone(&log_cancelled);
+        let cancel_notify = Arc::clone(&cancel_notify);
+        async move {
+            let mut next_sub = 1u64;
+            let mut log_req_id: Option<u64> = None;
+            while let Some(bytes) = read_frame(&mut server_io, MAX_MESSAGE).await.unwrap() {
+                let msg: Value = serde_json::from_slice(&bytes).unwrap();
+                let method = msg["method"].as_str().unwrap_or_default();
+                if msg.get("id").is_none() || msg["id"].is_null() {
+                    if method == "$/cancel" && msg["params"]["id"].as_u64() == log_req_id {
+                        log_cancelled.store(true, Ordering::SeqCst);
+                        cancel_notify.notify_waiters();
+                    }
+                    continue;
+                }
+                let id = msg["id"].as_u64().unwrap();
+                let reply = match method {
+                    "core.hello" => json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "protocol": 1,
+                            "server": { "implementation": "concord", "version": "0.1.1", "build": "v0.1.1+3" },
+                            "platform": { "os": "linux", "privileged": false, "capabilities": [] },
+                            "limits": { "maxMessage": 67108864, "maxBatchBytes": 51200 },
+                            "methods": ["core.hello", "core.init", "config.apply", "config.general", "engine.start", "engine.state", "events.watch", "traffic.watch", "connection.watch", "log.watch", "proxy.groups", "proxy.states", "mesh.status", "mitm.certificate", "mitm.query"],
+                            "features": { "mitm": true, "ech": true, "systemStack": false },
+                            "engine": { "state": "running", "faults": [] }
+                        }
+                    }),
+                    "config.apply" => {
+                        if msg["params"]["source"]["whole"].get("sha256").is_some()
+                            && !msg["params"]["source"]["whole"]["sha256"].is_null()
+                        {
+                            saw_sha256.store(true, Ordering::SeqCst);
+                        }
+                        json!({ "jsonrpc": "2.0", "id": id, "result": { "warnings": [] } })
+                    }
+                    "config.general" => json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": { "seq": 1, "mixedPort": 7890, "mode": "rule", "logLevel": "info", "findProcessMode": "strict", "tun": { "enable": false, "device": "", "autoRoute": false, "autoDetectInterface": false, "dnsHijack": [], "mtu": 0 }, "selections": {} }
+                    }),
+                    "proxy.groups" => {
+                        json!({ "jsonrpc": "2.0", "id": id, "result": { "order": [], "groups": [], "nodes": [] } })
+                    }
+                    "proxy.states" => {
+                        json!({ "jsonrpc": "2.0", "id": id, "result": { "proxies": [] } })
+                    }
+                    "mesh.status" => json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": { "network": "tailscale", "state": "needsLogin", "login": { "state": "ready", "url": "https://example.com/ts-login" }, "error": "", "name": "node-x", "own": null, "exitNode": "", "peers": [] }
+                    }),
+                    "mitm.certificate" => json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": { "certificate": { "pem": "PEM", "fingerprint": "fp", "subject": "CN=ca", "not-before": "2026-01-01T00:00:00Z", "not-after": "2027-01-01T00:00:00Z" } }
+                    }),
+                    "mitm.query" => json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": { "capturing": true, "version": 1, "oldest": 0, "held": 3, "matched": 3, "exchanges": [] }
+                    }),
+                    "engine.state" | "traffic.watch" | "connection.watch" | "events.watch" => {
+                        let sub = next_sub;
+                        next_sub += 1;
+                        json!({ "jsonrpc": "2.0", "id": id, "result": { "sub": sub } })
+                    }
+                    "log.watch" => {
+                        log_req_id = Some(id);
+                        let sub = next_sub;
+                        next_sub += 1;
+                        json!({ "jsonrpc": "2.0", "id": id, "result": { "sub": sub } })
+                    }
+                    _ => json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
+                };
+                write_frame(
+                    &mut server_io,
+                    &serde_json::to_vec(&reply).unwrap(),
+                    MAX_REPLY,
+                )
+                .await
+                .unwrap();
+            }
+        }
+    });
+
+    let ipc_client = IpcClient::new(client_io);
+    hub.attach_and_bootstrap(ipc_client, 1_700_000_123, false)
+        .await
+        .expect("bootstrap legacy v0.1.1+3 core");
+    assert!(
+        !saw_sha256.load(Ordering::SeqCst),
+        "must not send whole.sha256 when checksProfileSha256 is false"
+    );
+
+    let shutdown = CancellationToken::new();
+    let server = CtlServer::bind(&ctl_socket, Arc::clone(&hub))
+        .await
+        .unwrap();
+    let server_task = tokio::spawn(server.serve(shutdown.clone()));
+
+    let mut client = UnixStream::connect(&ctl_socket).await.unwrap();
+
+    // 校验 Tailnet 与 MITM 查询
+    let CtlResponse::TailnetStatus(ts) = send_rpc(&mut client, 1, CtlRequest::TailnetStatus).await
+    else {
+        panic!("expected TailnetStatus");
+    };
+    assert_eq!(ts.state, TailnetState::NeedsLogin);
+    assert_eq!(
+        ts.login_url.as_deref(),
+        Some("https://example.com/ts-login")
+    );
+
+    let CtlResponse::MitmStatus(mitm) = send_rpc(&mut client, 2, CtlRequest::MitmStatus).await
+    else {
+        panic!("expected MitmStatus");
+    };
+    assert!(mitm.capture_enabled);
+    assert_eq!(mitm.total_exchanges, 3);
+    assert_eq!(
+        mitm.ca.as_ref().and_then(|c| c.subject.as_deref()),
+        Some("CN=ca")
+    );
+
+    // 订阅日志后直接断开 socket，验证按需引用计数归零并向上游发送 $/cancel
+    let CtlResponse::Subscribed { .. } = send_rpc(
+        &mut client,
+        3,
+        CtlRequest::Subscribe {
+            kind: CtlStreamKind::Logs {
+                level: LogLevel::Debug,
+            },
+        },
+    )
+    .await
+    else {
+        panic!("expected Subscribed");
+    };
+    assert_eq!(hub.active_log_subscribers(LogLevel::Debug), 1);
+
+    drop(client);
+    tokio::time::timeout(Duration::from_secs(2), cancel_notify.notified())
+        .await
+        .expect("expected upstream $/cancel when client socket disconnects");
+    assert!(log_cancelled.load(Ordering::SeqCst));
+    assert_eq!(hub.active_log_subscribers(LogLevel::Debug), 0);
+
+    shutdown.cancel();
+    hub.detach_client().await;
+    let _ = server_task.await;
+    let _ = mock_task.await;
+    let _ = std::fs::remove_dir_all(&base_dir);
+}
+
+#[test]
+fn corrupted_ledger_falls_back_cleanly_and_cli_paths_resolve_system_layout() {
+    use clap::Parser;
+    use cordtui_cordd::cli::Cli;
+    use cordtui_cordd::probe::parse_exit_ip_body;
+
+    let unique = format!(
+        "cordd-unit-{}-{}",
+        std::process::id(),
+        generate_session_token()
+    );
+    let base_dir = std::env::temp_dir().join(unique);
+    std::fs::create_dir_all(&base_dir).unwrap();
+    let corrupt_path = base_dir.join("traffic_ledger.json");
+    std::fs::write(&corrupt_path, "{broken json").unwrap();
+
+    let ledger = PersistentLedger::load_or_new(corrupt_path);
+    assert_eq!(ledger.report(TrafficRange::Day, 0).total_bytes, 0);
+
+    let cli = Cli::parse_from([
+        "cordd",
+        "--config-dir",
+        "/etc/cordtui",
+        "--state-dir",
+        "/var/lib/cordtui",
+        "--socket",
+        "/run/cordtui/ctl.sock",
+    ]);
+    let resolved = CorddPaths::from_cli(&cli);
+    assert_eq!(
+        resolved.store.active_config_path,
+        PathBuf::from("/etc/cordtui/active.yaml")
+    );
+    assert_eq!(
+        resolved.core_socket,
+        PathBuf::from("/var/lib/cordtui/ipc/core.sock")
+    );
+    assert_eq!(resolved.ctl_socket, PathBuf::from("/run/cordtui/ctl.sock"));
+
+    let ip = parse_exit_ip_body(
+        r#"{"ip":"203.0.113.10","country_code":"JP","country":"Japan","city":"Tokyo","asn":64512,"organization":"ExampleNet"}"#,
+    )
+    .expect("parse GeoIP json");
+    assert_eq!(ip.ip, "203.0.113.10");
+    assert_eq!(ip.country_code.as_deref(), Some("JP"));
+    assert_eq!(ip.asn.as_deref(), Some("AS64512"));
+
+    let plain = parse_exit_ip_body("198.51.100.42\n").expect("parse plain ip");
+    assert_eq!(plain.ip, "198.51.100.42");
+
+    let _ = std::fs::remove_dir_all(&base_dir);
+}

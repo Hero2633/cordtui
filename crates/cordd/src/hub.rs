@@ -1,0 +1,1847 @@
+//! `cordd` 核心状态中心：
+//! - 负责 Concord 标准启动链（`core.hello` → `core.init` → `config.apply` → `engine.start`）；
+//! - 实现 `events.watch (state: true)` + `config.general` 的 `seq` 四步状态同步与 `Resync` 自动重建；
+//! - 维护常驻状态镜像（24h 持久化 `TrafficLedger`、活跃连接表、最近 500 条 DNS 环形缓冲）与严格按需引用计数流扇出；
+//! - 统一分发全部 `CtlRequest`（覆盖 `CoreBackend` 与 `ProfileStore`）。
+
+use std::collections::{HashMap, VecDeque};
+use std::path::Path;
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::Duration;
+
+use cordtui_concord_ipc::types as ipc;
+use cordtui_concord_ipc::{IpcClient, IpcError, IpcStreamItem};
+use cordtui_domain::{
+    BackendCapabilities, BackendError, CaptureOverview, ConfigReloadSource, ConnectionSnapshot,
+    CoreRuntimeInfo, CoreVersion, CtlRequest, CtlResponse, CtlStreamEvent, CtlStreamFrame,
+    CtlStreamKind, DnsQueryRecord, GeneralConfig, LogEntry, LogLevel, MemorySample, MitmCaInfo,
+    MitmStatus, ProfileStore, ProxyCatalog, TailnetStatus, TrafficSample,
+};
+use cordtui_profile_store::{FileProfileStore, compute_file_sha256_async};
+use tokio::sync::{RwLock, broadcast, mpsc};
+use tokio_util::sync::CancellationToken;
+use tracing::{debug, info, warn};
+
+use crate::cli::CorddPaths;
+use crate::convert::{
+    apply_proxy_delta, catalog_from_ipc, connection_from_ipc, derive_capabilities,
+    dns_entry_to_record, dns_query_result_from_ipc, engine_state_label, format_fault,
+    general_from_ipc, ipc_error_to_backend, log_entry_from_ipc, log_level_to_ipc,
+    mesh_status_to_tailnet, mitm_cert_to_ca_info, mitm_summary_from_ipc, patch_to_ipc,
+    providers_from_ipc, rules_from_ipc, unix_now_secs,
+};
+use crate::ledger::PersistentLedger;
+use crate::probe::{ProbeService, detect_local_intranet_ip};
+
+const RECENT_DNS_CAPACITY: usize = 500;
+const BROADCAST_CAPACITY: usize = 128;
+const CLIENT_STREAM_CAPACITY: usize = 128;
+
+#[derive(Default)]
+struct CoreRuntimeMirror {
+    version: CoreVersion,
+    capabilities: BackendCapabilities,
+    checks_profile_sha256: bool,
+    engine_state: String,
+    faults: Vec<String>,
+    started_at_unix: Option<u64>,
+    config_seq: u64,
+    general: GeneralConfig,
+    mitm_capture_enabled: bool,
+    last_applied_sha256: Option<String>,
+    proxies: ProxyCatalog,
+    tailnet: Option<TailnetStatus>,
+}
+
+#[derive(Default)]
+struct ActiveConnectionsState {
+    by_id: HashMap<u64, ipc::ConnectionInfo>,
+    closed_upload_bytes: u64,
+    closed_download_bytes: u64,
+    closed_count: u64,
+    http_requests: u64,
+    failed_requests: u64,
+}
+
+impl ActiveConnectionsState {
+    fn reset_from_snapshot(&mut self, snapshot: ipc::ConnectionSnapshot) {
+        self.by_id.clear();
+        for conn in snapshot.connections {
+            if conn.mitm || conn.host.as_deref().is_some_and(|h| !h.is_empty()) {
+                self.http_requests = self.http_requests.saturating_add(1);
+            }
+            if conn.failure.is_some() {
+                self.failed_requests = self.failed_requests.saturating_add(1);
+            }
+            self.by_id.insert(conn.id, conn);
+        }
+    }
+
+    /// 第一阶段：合并新开连接与流量计数更新（在移除已结束连接前记账，避免短连接或临终增量漏计）。
+    fn apply_open_and_counters(
+        &mut self,
+        opened: Vec<ipc::ConnectionInfo>,
+        counters: Vec<ipc::ConnectionCounter>,
+    ) {
+        for conn in opened {
+            if conn.mitm || conn.host.as_deref().is_some_and(|h| !h.is_empty()) {
+                self.http_requests = self.http_requests.saturating_add(1);
+            }
+            if conn.failure.is_some() {
+                self.failed_requests = self.failed_requests.saturating_add(1);
+            }
+            self.by_id.insert(conn.id, conn);
+        }
+
+        for counter in counters {
+            if let Some(conn) = self.by_id.get_mut(&counter.id) {
+                conn.upload = counter.upload;
+                conn.download = counter.download;
+            }
+        }
+    }
+
+    /// 第二阶段：结算并移除已结束/关闭的连接。
+    fn apply_closed(&mut self, ended: Vec<ipc::ConnectionEnd>, closed: Vec<u64>) {
+        for end in ended {
+            if matches!(
+                end.reason,
+                ipc::ConnectionEndReason::Failed
+                    | ipc::ConnectionEndReason::Error
+                    | ipc::ConnectionEndReason::Timeout
+                    | ipc::ConnectionEndReason::Reset
+            ) {
+                self.failed_requests = self.failed_requests.saturating_add(1);
+            }
+            if let Some(removed) = self.by_id.remove(&end.id) {
+                self.closed_upload_bytes = self.closed_upload_bytes.saturating_add(removed.upload);
+                self.closed_download_bytes =
+                    self.closed_download_bytes.saturating_add(removed.download);
+                self.closed_count = self.closed_count.saturating_add(1);
+            }
+        }
+
+        for id in closed {
+            if let Some(removed) = self.by_id.remove(&id) {
+                self.closed_upload_bytes = self.closed_upload_bytes.saturating_add(removed.upload);
+                self.closed_download_bytes =
+                    self.closed_download_bytes.saturating_add(removed.download);
+                self.closed_count = self.closed_count.saturating_add(1);
+            }
+        }
+    }
+
+    fn to_snapshot(&self) -> ConnectionSnapshot {
+        let mut active_up = 0u64;
+        let mut active_down = 0u64;
+        let mut items = Vec::with_capacity(self.by_id.len());
+        for conn in self.by_id.values() {
+            active_up = active_up.saturating_add(conn.upload);
+            active_down = active_down.saturating_add(conn.download);
+            items.push(connection_from_ipc(conn));
+        }
+        ConnectionSnapshot {
+            upload_total: self.closed_upload_bytes.saturating_add(active_up),
+            download_total: self.closed_download_bytes.saturating_add(active_down),
+            connections: items,
+        }
+    }
+}
+
+/// 严格按需引用计数广播槽：首个订阅者到来时拉起上游任务，最后一个离开时立即取消。
+struct OnDemandSlot<T: Clone> {
+    tx: broadcast::Sender<CtlStreamEvent<T>>,
+    state: StdMutex<OnDemandState>,
+}
+
+struct OnDemandState {
+    refcount: usize,
+    upstream_cancel: Option<CancellationToken>,
+}
+
+impl<T: Clone> OnDemandSlot<T> {
+    fn new() -> Self {
+        let (tx, _) = broadcast::channel(BROADCAST_CAPACITY);
+        Self {
+            tx,
+            state: StdMutex::new(OnDemandState {
+                refcount: 0,
+                upstream_cancel: None,
+            }),
+        }
+    }
+
+    /// 递增引用计数；若由 0 → 1 则返回新的上游取消令牌，由调用方拉起上游任务。
+    fn acquire(
+        &self,
+        session_token: &CancellationToken,
+    ) -> (
+        broadcast::Receiver<CtlStreamEvent<T>>,
+        Option<CancellationToken>,
+    ) {
+        let rx = self.tx.subscribe();
+        let mut guard = match self.state.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard.refcount += 1;
+        let start_token = if guard.refcount == 1 {
+            let child = session_token.child_token();
+            guard.upstream_cancel = Some(child.clone());
+            Some(child)
+        } else {
+            None
+        };
+        (rx, start_token)
+    }
+
+    /// 递减引用计数；归零时立即取消上游任务并释放资源。
+    fn release(&self) {
+        let mut guard = match self.state.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard.refcount = guard.refcount.saturating_sub(1);
+        if guard.refcount == 0
+            && let Some(token) = guard.upstream_cancel.take()
+        {
+            token.cancel();
+        }
+    }
+
+    /// 当内核重启产生新会话时，若仍有订阅者在线则重建上游令牌。
+    fn rearm_if_active(&self, session_token: &CancellationToken) -> Option<CancellationToken> {
+        let mut guard = match self.state.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if let Some(old) = guard.upstream_cancel.take() {
+            old.cancel();
+        }
+        if guard.refcount > 0 {
+            let child = session_token.child_token();
+            guard.upstream_cancel = Some(child.clone());
+            Some(child)
+        } else {
+            None
+        }
+    }
+
+    fn send(&self, event: CtlStreamEvent<T>) {
+        let _ = self.tx.send(event);
+    }
+
+    fn active_subscribers(&self) -> usize {
+        let guard = match self.state.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard.refcount
+    }
+}
+
+/// 面向客户端连接的流订阅句柄：Drop 时自动释放引用计数与后台转发任务。
+pub struct HubSubscription {
+    pub rx: mpsc::Receiver<CtlStreamFrame>,
+    cancel: CancellationToken,
+    release_fn: Option<Box<dyn FnOnce() + Send>>,
+}
+
+impl Drop for HubSubscription {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+        if let Some(release) = self.release_fn.take() {
+            release();
+        }
+    }
+}
+
+/// `cordd` 共享核心状态中心（可被多个控制面连接及 `CoreManager` 并发持有）。
+pub struct DaemonHub {
+    paths: CorddPaths,
+    profile_store: FileProfileStore,
+    ledger: PersistentLedger,
+    probes: ProbeService,
+    active_client: RwLock<Option<IpcClient>>,
+    session_token: StdMutex<CancellationToken>,
+    mirror: RwLock<CoreRuntimeMirror>,
+    connections: RwLock<ActiveConnectionsState>,
+    recent_dns: RwLock<VecDeque<DnsQueryRecord>>,
+
+    // 常驻广播流
+    traffic_tx: broadcast::Sender<CtlStreamEvent<TrafficSample>>,
+    connections_tx: broadcast::Sender<CtlStreamEvent<ConnectionSnapshot>>,
+    dns_tx: broadcast::Sender<CtlStreamEvent<DnsQueryRecord>>,
+
+    // 严格按需引用计数广播流
+    memory_slot: Arc<OnDemandSlot<MemorySample>>,
+    proxies_slot: Arc<OnDemandSlot<ProxyCatalog>>,
+    tailnet_slot: Arc<OnDemandSlot<TailnetStatus>>,
+    log_slots: StdMutex<HashMap<LogLevel, Arc<OnDemandSlot<LogEntry>>>>,
+}
+
+impl DaemonHub {
+    /// 创建守护进程状态中心并从磁盘恢复持久化 `TrafficLedger`。
+    pub fn new(paths: CorddPaths, concord_bin: std::path::PathBuf) -> Arc<Self> {
+        let profile_store = FileProfileStore::new_daemon_hosted(paths.store.clone(), concord_bin);
+        let ledger = PersistentLedger::load_or_new(paths.traffic_ledger_path.clone());
+        let (traffic_tx, _) = broadcast::channel(BROADCAST_CAPACITY);
+        let (connections_tx, _) = broadcast::channel(BROADCAST_CAPACITY);
+        let (dns_tx, _) = broadcast::channel(BROADCAST_CAPACITY);
+
+        Arc::new(Self {
+            paths,
+            profile_store,
+            ledger,
+            probes: ProbeService::new(),
+            active_client: RwLock::new(None),
+            session_token: StdMutex::new(CancellationToken::new()),
+            mirror: RwLock::new(CoreRuntimeMirror {
+                capabilities: BackendCapabilities::daemon_native(),
+                engine_state: "created".to_string(),
+                ..CoreRuntimeMirror::default()
+            }),
+            connections: RwLock::new(ActiveConnectionsState::default()),
+            recent_dns: RwLock::new(VecDeque::with_capacity(RECENT_DNS_CAPACITY)),
+            traffic_tx,
+            connections_tx,
+            dns_tx,
+            memory_slot: Arc::new(OnDemandSlot::new()),
+            proxies_slot: Arc::new(OnDemandSlot::new()),
+            tailnet_slot: Arc::new(OnDemandSlot::new()),
+            log_slots: StdMutex::new(HashMap::new()),
+        })
+    }
+
+    pub fn paths(&self) -> &CorddPaths {
+        &self.paths
+    }
+
+    pub fn profile_store(&self) -> &FileProfileStore {
+        &self.profile_store
+    }
+
+    pub fn ledger(&self) -> &PersistentLedger {
+        &self.ledger
+    }
+
+    /// 返回指定日志级别当前的按需订阅引用计数（供测试验证退订释放）。
+    pub fn active_log_subscribers(&self, level: LogLevel) -> usize {
+        let guard = match self.log_slots.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard
+            .get(&level)
+            .map_or(0, |slot| slot.active_subscribers())
+    }
+
+    /// 通知所有活跃订阅流内核正在重连。
+    pub fn broadcast_reconnecting(&self, attempt: u32, reason: impl Into<String>) {
+        let reason = reason.into();
+        let _ = self.traffic_tx.send(CtlStreamEvent::Reconnecting {
+            attempt,
+            reason: reason.clone(),
+        });
+        let _ = self.connections_tx.send(CtlStreamEvent::Reconnecting {
+            attempt,
+            reason: reason.clone(),
+        });
+        let _ = self.dns_tx.send(CtlStreamEvent::Reconnecting {
+            attempt,
+            reason: reason.clone(),
+        });
+        self.memory_slot.send(CtlStreamEvent::Reconnecting {
+            attempt,
+            reason: reason.clone(),
+        });
+        self.proxies_slot.send(CtlStreamEvent::Reconnecting {
+            attempt,
+            reason: reason.clone(),
+        });
+        self.tailnet_slot.send(CtlStreamEvent::Reconnecting {
+            attempt,
+            reason: reason.clone(),
+        });
+        if let Ok(slots) = self.log_slots.lock() {
+            for slot in slots.values() {
+                slot.send(CtlStreamEvent::Reconnecting {
+                    attempt,
+                    reason: reason.clone(),
+                });
+            }
+        }
+    }
+
+    /// 停止当前内核会话的所有后台流与按需上游任务。
+    pub async fn detach_client(&self) {
+        let old = {
+            let mut guard = match self.session_token.lock() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            std::mem::replace(&mut *guard, CancellationToken::new())
+        };
+        old.cancel();
+        if let Some(client) = self.active_client.write().await.take() {
+            client.close();
+        }
+    }
+
+    /// 接入一个新的已握手 `IpcClient`，执行标准启动链并拉起后台流与 `seq` 四步同步。
+    pub async fn attach_and_bootstrap(
+        self: &Arc<Self>,
+        client: IpcClient,
+        started_at_unix: u64,
+        prefer_replay: bool,
+    ) -> Result<(), BackendError> {
+        // 先取消旧会话的后台任务，开启新会话取消令牌。
+        let session = {
+            let mut guard = match self.session_token.lock() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            guard.cancel();
+            let next = CancellationToken::new();
+            *guard = next.clone();
+            next
+        };
+
+        // 1. core.hello
+        let hello = client
+            .core_hello(&ipc::HelloParams {
+                protocol: ipc::ProtocolRange {
+                    min: cordtui_concord_ipc::PROTOCOL_VERSION,
+                    max: cordtui_concord_ipc::PROTOCOL_VERSION,
+                },
+                client: ipc::ClientInfo {
+                    name: "cordd".to_string(),
+                    version: env!("CARGO_PKG_VERSION").to_string(),
+                },
+                capabilities: vec![],
+            })
+            .await
+            .map_err(ipc_error_to_backend)?;
+
+        let capabilities = derive_capabilities(&hello);
+        let checks_sha256 = hello.features.checks_profile_sha256;
+
+        // 2. core.init
+        let home_dir = self.paths.store.state_dir.to_string_lossy().to_string();
+        if !self.paths.store.state_dir.exists() {
+            let _ = std::fs::create_dir_all(&self.paths.store.state_dir);
+        }
+        client
+            .core_init(&ipc::CoreInitParams {
+                home: home_dir,
+                sdk_int: None,
+            })
+            .await
+            .map_err(ipc_error_to_backend)?;
+
+        // 3. config.apply（优先 replay 恢复 / whole 配置应用 / fallback 保底）
+        let applied_sha = self
+            .apply_startup_config(&client, checks_sha256, prefer_replay)
+            .await?;
+
+        // 4. engine.start（空参数 `{}` 兼容 v0.1.1+3 与 main）
+        client.engine_start().await.map_err(ipc_error_to_backend)?;
+
+        // 保存客户端与基础运行态
+        *self.active_client.write().await = Some(client.clone());
+        {
+            let mut m = self.mirror.write().await;
+            m.version = CoreVersion {
+                version: hello.server.version.clone(),
+                meta: true,
+            };
+            m.capabilities = capabilities;
+            m.checks_profile_sha256 = checks_sha256;
+            m.started_at_unix = Some(started_at_unix);
+            m.engine_state = engine_state_label(hello.engine.state).to_string();
+            m.faults = hello.engine.faults.iter().map(format_fault).collect();
+            if applied_sha.is_some() {
+                m.last_applied_sha256 = applied_sha;
+            }
+        }
+
+        // 拉起 engine.state 流、seq 四步同步与常驻后台流（traffic / connections / dns）
+        self.spawn_engine_state_loop(client.clone(), session.clone());
+        self.start_events_sync_and_initial_state(client.clone(), session.clone())
+            .await?;
+        self.spawn_traffic_loop(client.clone(), session.clone());
+        self.spawn_connections_loop(client.clone(), session.clone());
+        if capabilities.supports_dns_watch {
+            self.spawn_dns_loop(client.clone(), session.clone());
+        }
+
+        // 若重启前已有按需订阅客户端在线，自动为新会话续接对应上游流
+        self.rearm_on_demand_streams(client, &session);
+
+        info!(
+            version = %hello.server.version,
+            mitm = capabilities.supports_mitm,
+            tailnet = capabilities.supports_tailnet,
+            dns_watch = capabilities.supports_dns_watch,
+            "concord IPC session bootstrapped"
+        );
+        Ok(())
+    }
+
+    async fn apply_startup_config(
+        &self,
+        client: &IpcClient,
+        checks_sha256: bool,
+        prefer_replay: bool,
+    ) -> Result<Option<String>, BackendError> {
+        let last_sha = self.mirror.read().await.last_applied_sha256.clone();
+        let active_opt = self.profile_store.active_config_with_sha256().await.ok();
+
+        // 若重启且磁盘配置摘要与上次成功摘要一致，先尝试秒级 replay 恢复。
+        if prefer_replay
+            && let (Some(prev), Some((_, cur))) = (&last_sha, &active_opt)
+            && prev == cur
+        {
+            match client
+                .config_apply(&ipc::ConfigApplyParams {
+                    source: ipc::ApplySource::Replay(ipc::ReplaySource::default()),
+                })
+                .await
+            {
+                Ok(_) => {
+                    info!("restored concord configuration via replay");
+                    return Ok(Some(cur.clone()));
+                }
+                Err(err) => {
+                    warn!(error = %err, "config.apply replay failed; falling back to whole");
+                }
+            }
+        }
+
+        if let Some((path, digest)) = active_opt {
+            let whole = ipc::ApplyWholeSource {
+                path: path.to_string_lossy().to_string(),
+                // 仅当内核声明 checksProfileSha256 时才携带 sha256，完全兼容远端 v0.1.1+3。
+                sha256: checks_sha256.then(|| digest.clone()),
+                ..ipc::ApplyWholeSource::default()
+            };
+            match client
+                .config_apply(&ipc::ConfigApplyParams {
+                    source: ipc::ApplySource::Whole(whole),
+                })
+                .await
+            {
+                Ok(res) => {
+                    if !res.warnings.is_empty() {
+                        debug!(count = res.warnings.len(), "config.apply returned warnings");
+                    }
+                    return Ok(Some(res.digest.unwrap_or(digest)));
+                }
+                Err(err) => {
+                    warn!(
+                        error = %err,
+                        "config.apply whole rejected; falling back to built-in default"
+                    );
+                    let fallback = ipc::ApplyFallbackSource {
+                        reason: format!("active profile apply failed: {err}"),
+                        ..ipc::ApplyFallbackSource::default()
+                    };
+                    client
+                        .config_apply(&ipc::ConfigApplyParams {
+                            source: ipc::ApplySource::Fallback(fallback),
+                        })
+                        .await
+                        .map_err(ipc_error_to_backend)?;
+                    return Ok(None);
+                }
+            }
+        }
+
+        // 无 active.yaml 时使用内置 fallback，保证守护进程健康启动并可接受后续导入激活。
+        let fallback = ipc::ApplyFallbackSource {
+            reason: "no active profile yet".to_string(),
+            ..ipc::ApplyFallbackSource::default()
+        };
+        client
+            .config_apply(&ipc::ConfigApplyParams {
+                source: ipc::ApplySource::Fallback(fallback),
+            })
+            .await
+            .map_err(ipc_error_to_backend)?;
+        Ok(None)
+    }
+
+    /// 四步状态同步法：
+    /// 1. 先打开 `events.watch (state: true)`；
+    /// 2. 再拉取 `config.general` 获得基准 `base_seq` 与完整配置；
+    /// 3. 后台消费 `stateChanged` 时丢弃所有 `seq <= base_seq` 的旧事件并按序应用；
+    /// 4. 收到 `Resync` 时循环重跑步骤 1~3。
+    async fn start_events_sync_and_initial_state(
+        self: &Arc<Self>,
+        client: IpcClient,
+        session: CancellationToken,
+    ) -> Result<(), BackendError> {
+        let (initial_stream, base_seq) = self.open_events_and_sync_baseline(&client).await?;
+
+        // 同步拉取一次初始策略组缓存
+        if let Ok(catalog) = fetch_proxy_catalog(&client).await {
+            self.mirror.write().await.proxies = catalog;
+        }
+
+        let hub = Arc::clone(self);
+        tokio::spawn(async move {
+            let mut stream = initial_stream;
+            let mut watermark_seq = base_seq;
+
+            loop {
+                let next_item = tokio::select! {
+                    biased;
+                    () = session.cancelled() => return,
+                    item = stream.next() => item,
+                };
+
+                match next_item {
+                    Ok(Some(IpcStreamItem::Batch { events, .. })) => {
+                        for ev in events {
+                            if let ipc::CoreEvent::StateChanged { seq, change, .. } = ev {
+                                if seq <= watermark_seq {
+                                    continue;
+                                }
+                                watermark_seq = seq;
+                                hub.apply_state_change(seq, change, &client).await;
+                            }
+                        }
+                    }
+                    Ok(Some(IpcStreamItem::Resync { .. })) => {
+                        warn!("events.watch requested resync; re-running 4-step seq sync");
+                        match hub.open_events_and_sync_baseline(&client).await {
+                            Ok((fresh_stream, fresh_seq)) => {
+                                stream = fresh_stream;
+                                watermark_seq = fresh_seq;
+                            }
+                            Err(err) => {
+                                warn!(error = %err, "events.watch resync failed");
+                                return;
+                            }
+                        }
+                    }
+                    Ok(None) => return,
+                    Err(err) => {
+                        debug!(error = %err, "events.watch ended");
+                        return;
+                    }
+                }
+            }
+        });
+
+        Ok(())
+    }
+
+    async fn open_events_and_sync_baseline(
+        &self,
+        client: &IpcClient,
+    ) -> Result<
+        (
+            cordtui_concord_ipc::IpcStream<ipc::CoreEvent, ipc::Empty>,
+            u64,
+        ),
+        BackendError,
+    > {
+        let stream = client
+            .events_watch(&ipc::EventsWatchParams {
+                delays: false,
+                state: true,
+                watch: ipc::WatchOptions::default(),
+            })
+            .await
+            .map_err(ipc_error_to_backend)?;
+
+        let general = client
+            .config_general()
+            .await
+            .map_err(ipc_error_to_backend)?;
+        let base_seq = general.seq;
+        {
+            let mut m = self.mirror.write().await;
+            m.config_seq = base_seq;
+            m.general = general_from_ipc(&general);
+        }
+        Ok((stream, base_seq))
+    }
+
+    async fn apply_state_change(&self, seq: u64, change: ipc::StateChangeKind, client: &IpcClient) {
+        match change {
+            ipc::StateChangeKind::General(state) => {
+                let mut m = self.mirror.write().await;
+                m.config_seq = seq;
+                m.general = general_from_ipc(&state);
+            }
+            ipc::StateChangeKind::Selected { group, proxy } => {
+                let mut m = self.mirror.write().await;
+                m.config_seq = seq;
+                if let Some(g) = m.proxies.groups.iter_mut().find(|g| g.name == group) {
+                    if proxy.is_empty() {
+                        g.fixed = None;
+                    } else {
+                        g.now = Some(proxy.clone());
+                        g.fixed = Some(proxy);
+                    }
+                }
+                let updated = m.proxies.clone();
+                drop(m);
+                self.proxies_slot
+                    .send(CtlStreamEvent::Data { payload: updated });
+                self.probes.invalidate().await;
+            }
+            ipc::StateChangeKind::Applied => {
+                self.mirror.write().await.config_seq = seq;
+                if let Ok(general) = client.config_general().await {
+                    let mut m = self.mirror.write().await;
+                    m.config_seq = m.config_seq.max(general.seq);
+                    m.general = general_from_ipc(&general);
+                }
+                if let Ok(catalog) = fetch_proxy_catalog(client).await {
+                    self.mirror.write().await.proxies = catalog.clone();
+                    self.proxies_slot
+                        .send(CtlStreamEvent::Data { payload: catalog });
+                }
+                self.probes.invalidate().await;
+            }
+            ipc::StateChangeKind::Unknown => {
+                self.mirror.write().await.config_seq = seq;
+            }
+        }
+    }
+
+    fn spawn_engine_state_loop(self: &Arc<Self>, client: IpcClient, session: CancellationToken) {
+        let hub = Arc::clone(self);
+        tokio::spawn(async move {
+            let Ok(mut stream) = client
+                .engine_state(&ipc::EngineStateParams::default())
+                .await
+            else {
+                return;
+            };
+            if let Some(snap) = stream.take_snapshot() {
+                hub.update_engine_status(snap).await;
+            }
+            loop {
+                let next_item = tokio::select! {
+                    biased;
+                    () = session.cancelled() => return,
+                    item = stream.next() => item,
+                };
+                match next_item {
+                    Ok(Some(IpcStreamItem::Batch { events, .. })) => {
+                        if let Some(last) = events.into_iter().last() {
+                            hub.update_engine_status(last).await;
+                        }
+                    }
+                    Ok(Some(IpcStreamItem::Resync { .. })) | Ok(None) | Err(_) => return,
+                }
+            }
+        });
+    }
+
+    async fn update_engine_status(&self, status: ipc::EngineStatus) {
+        let mut m = self.mirror.write().await;
+        m.engine_state = engine_state_label(status.state).to_string();
+        m.faults = status.faults.iter().map(format_fault).collect();
+    }
+
+    fn spawn_traffic_loop(self: &Arc<Self>, client: IpcClient, session: CancellationToken) {
+        let hub = Arc::clone(self);
+        tokio::spawn(async move {
+            let Ok(mut stream) = client
+                .traffic_watch(&ipc::TrafficWatchParams {
+                    interval_ms: Some(1_000),
+                    ..ipc::TrafficWatchParams::default()
+                })
+                .await
+            else {
+                return;
+            };
+            if let Some(snap) = stream.take_snapshot() {
+                hub.handle_traffic_sample(snap);
+            }
+            loop {
+                let next_item = tokio::select! {
+                    biased;
+                    () = session.cancelled() => return,
+                    item = stream.next() => item,
+                };
+                match next_item {
+                    Ok(Some(IpcStreamItem::Batch { events, .. })) => {
+                        for sample in events {
+                            hub.handle_traffic_sample(sample);
+                        }
+                    }
+                    Ok(Some(IpcStreamItem::Resync { .. })) | Ok(None) | Err(_) => return,
+                }
+            }
+        });
+    }
+
+    fn handle_traffic_sample(&self, raw: ipc::Traffic) {
+        let sample = TrafficSample {
+            up_bytes_per_sec: raw.up,
+            down_bytes_per_sec: raw.down,
+        };
+        self.ledger.record_traffic_sample(sample, unix_now_secs());
+        let _ = self
+            .traffic_tx
+            .send(CtlStreamEvent::Data { payload: sample });
+    }
+
+    fn spawn_connections_loop(self: &Arc<Self>, client: IpcClient, session: CancellationToken) {
+        let hub = Arc::clone(self);
+        tokio::spawn(async move {
+            loop {
+                if session.is_cancelled() {
+                    return;
+                }
+                let Ok(mut stream) = client
+                    .connection_watch(&ipc::ConnectionWatchParams {
+                        counters: Some(true),
+                        watch: ipc::WatchOptions::default(),
+                    })
+                    .await
+                else {
+                    return;
+                };
+
+                if let Some(snap) = stream.take_snapshot() {
+                    let dom_snap = {
+                        let mut guard = hub.connections.write().await;
+                        guard.reset_from_snapshot(snap);
+                        guard.to_snapshot()
+                    };
+                    hub.ledger.record_snapshot(&dom_snap, unix_now_secs());
+                    let _ = hub
+                        .connections_tx
+                        .send(CtlStreamEvent::Data { payload: dom_snap });
+                }
+
+                loop {
+                    let next_item = tokio::select! {
+                        biased;
+                        () = session.cancelled() => return,
+                        item = stream.next() => item,
+                    };
+                    match next_item {
+                        Ok(Some(IpcStreamItem::Batch { events, .. })) => {
+                            let now = unix_now_secs();
+                            let mut dom_snap = None;
+                            for delta in events {
+                                let has_closing =
+                                    !delta.ended.is_empty() || !delta.closed.is_empty();
+                                let pre_close = {
+                                    let mut guard = hub.connections.write().await;
+                                    guard.apply_open_and_counters(delta.opened, delta.counters);
+                                    if has_closing {
+                                        let mid = guard.to_snapshot();
+                                        guard.apply_closed(delta.ended, delta.closed);
+                                        dom_snap = Some(guard.to_snapshot());
+                                        Some(mid)
+                                    } else {
+                                        dom_snap = Some(guard.to_snapshot());
+                                        None
+                                    }
+                                };
+                                if let Some(mid) = pre_close {
+                                    hub.ledger.record_snapshot(&mid, now);
+                                }
+                            }
+                            if let Some(final_snap) = dom_snap {
+                                hub.ledger.record_snapshot(&final_snap, now);
+                                let _ = hub.connections_tx.send(CtlStreamEvent::Data {
+                                    payload: final_snap,
+                                });
+                            }
+                        }
+                        Ok(Some(IpcStreamItem::Resync { .. })) => {
+                            let _ = hub.connections_tx.send(CtlStreamEvent::ResyncRequired);
+                            // 立即跳出内层循环重新订阅以恢复完整快照
+                            break;
+                        }
+                        Ok(None) | Err(_) => return,
+                    }
+                }
+            }
+        });
+    }
+
+    fn spawn_dns_loop(self: &Arc<Self>, client: IpcClient, session: CancellationToken) {
+        let hub = Arc::clone(self);
+        tokio::spawn(async move {
+            let Ok(mut stream) = client.dns_watch(&ipc::DnsWatchParams::default()).await else {
+                return;
+            };
+            loop {
+                let next_item = tokio::select! {
+                    biased;
+                    () = session.cancelled() => return,
+                    item = stream.next() => item,
+                };
+                match next_item {
+                    Ok(Some(IpcStreamItem::Batch { events, .. })) => {
+                        for entry in events {
+                            let record = dns_entry_to_record(&entry);
+                            {
+                                let mut ring = hub.recent_dns.write().await;
+                                if ring.len() >= RECENT_DNS_CAPACITY {
+                                    ring.pop_back();
+                                }
+                                ring.push_front(record.clone());
+                            }
+                            let _ = hub.dns_tx.send(CtlStreamEvent::Data { payload: record });
+                        }
+                    }
+                    Ok(Some(IpcStreamItem::Resync { .. })) | Ok(None) | Err(_) => return,
+                }
+            }
+        });
+    }
+
+    fn rearm_on_demand_streams(self: &Arc<Self>, client: IpcClient, session: &CancellationToken) {
+        if let Some(tok) = self.memory_slot.rearm_if_active(session) {
+            self.spawn_memory_upstream(client.clone(), tok);
+        }
+        if let Some(tok) = self.proxies_slot.rearm_if_active(session) {
+            self.spawn_proxies_upstream(client.clone(), tok);
+        }
+        if let Some(tok) = self.tailnet_slot.rearm_if_active(session) {
+            self.spawn_tailnet_upstream(client.clone(), tok);
+        }
+        let log_levels: Vec<(LogLevel, Arc<OnDemandSlot<LogEntry>>)> = {
+            let guard = match self.log_slots.lock() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            guard
+                .iter()
+                .map(|(&lvl, slot)| (lvl, Arc::clone(slot)))
+                .collect()
+        };
+        for (level, slot) in log_levels {
+            if let Some(tok) = slot.rearm_if_active(session) {
+                self.spawn_log_upstream(client.clone(), level, slot, tok);
+            }
+        }
+    }
+
+    fn spawn_memory_upstream(self: &Arc<Self>, client: IpcClient, cancel: CancellationToken) {
+        let slot = Arc::clone(&self.memory_slot);
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(Duration::from_secs(1));
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => return,
+                    _ = ticker.tick() => {
+                        match client.core_stats(&ipc::CoreStatsParams { view: Some(ipc::StatsView::Summary) }).await {
+                            Ok(stats) => {
+                                let os_limit = stats
+                                    .process
+                                    .as_ref()
+                                    .and_then(|p| p.physical_footprint_bytes)
+                                    .unwrap_or(0);
+                                slot.send(CtlStreamEvent::Data {
+                                    payload: MemorySample {
+                                        in_use_bytes: stats.rss,
+                                        os_limit_bytes: os_limit,
+                                    },
+                                });
+                            }
+                            Err(IpcError::Closed) => return,
+                            Err(err) => {
+                                debug!(error = %err, "core.stats memory poll failed");
+                            }
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    fn spawn_proxies_upstream(self: &Arc<Self>, client: IpcClient, cancel: CancellationToken) {
+        let hub = Arc::clone(self);
+        let slot = Arc::clone(&self.proxies_slot);
+        tokio::spawn(async move {
+            let Ok(mut stream) = client.proxy_watch(&ipc::ProxyWatchParams::default()).await else {
+                return;
+            };
+            if let Some(snap) = stream.take_snapshot() {
+                let states = client
+                    .proxy_states(&ipc::ProxyStatesParams::default())
+                    .await
+                    .ok();
+                let catalog = catalog_from_ipc(&snap, states.as_ref());
+                hub.mirror.write().await.proxies = catalog.clone();
+                slot.send(CtlStreamEvent::Data { payload: catalog });
+            }
+            loop {
+                let next_item = tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => return,
+                    item = stream.next() => item,
+                };
+                match next_item {
+                    Ok(Some(IpcStreamItem::Batch { events, .. })) => {
+                        let updated = {
+                            let mut m = hub.mirror.write().await;
+                            for delta in events {
+                                apply_proxy_delta(&mut m.proxies, &delta);
+                            }
+                            m.proxies.clone()
+                        };
+                        slot.send(CtlStreamEvent::Data { payload: updated });
+                    }
+                    Ok(Some(IpcStreamItem::Resync { .. })) => {
+                        slot.send(CtlStreamEvent::ResyncRequired);
+                        return;
+                    }
+                    Ok(None) | Err(_) => return,
+                }
+            }
+        });
+    }
+
+    fn spawn_tailnet_upstream(self: &Arc<Self>, client: IpcClient, cancel: CancellationToken) {
+        let hub = Arc::clone(self);
+        let slot = Arc::clone(&self.tailnet_slot);
+        tokio::spawn(async move {
+            let Ok(mut stream) = client
+                .mesh_watch(&ipc::MeshWatchParams {
+                    network: ipc::MeshNetwork::Tailscale,
+                    watch: ipc::WatchOptions::default(),
+                })
+                .await
+            else {
+                return;
+            };
+            if let Some(snap) = stream.take_snapshot() {
+                let status = mesh_status_to_tailnet(&snap);
+                hub.mirror.write().await.tailnet = Some(status.clone());
+                slot.send(CtlStreamEvent::Data { payload: status });
+            }
+            loop {
+                let next_item = tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => return,
+                    item = stream.next() => item,
+                };
+                match next_item {
+                    Ok(Some(IpcStreamItem::Batch { events, .. })) => {
+                        if let Some(last) = events.into_iter().last() {
+                            let status = mesh_status_to_tailnet(&last);
+                            hub.mirror.write().await.tailnet = Some(status.clone());
+                            slot.send(CtlStreamEvent::Data { payload: status });
+                        }
+                    }
+                    Ok(Some(IpcStreamItem::Resync { .. })) | Ok(None) | Err(_) => return,
+                }
+            }
+        });
+    }
+
+    fn spawn_log_upstream(
+        self: &Arc<Self>,
+        client: IpcClient,
+        level: LogLevel,
+        slot: Arc<OnDemandSlot<LogEntry>>,
+        cancel: CancellationToken,
+    ) {
+        tokio::spawn(async move {
+            let Ok(mut stream) = client
+                .log_watch(&ipc::LogWatchParams {
+                    level: Some(log_level_to_ipc(level)),
+                    ignore_log_level: true,
+                    watch: ipc::WatchOptions::default(),
+                })
+                .await
+            else {
+                return;
+            };
+            loop {
+                let next_item = tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => return,
+                    item = stream.next() => item,
+                };
+                match next_item {
+                    Ok(Some(IpcStreamItem::Batch { events, .. })) => {
+                        for ev in events {
+                            slot.send(CtlStreamEvent::Data {
+                                payload: log_entry_from_ipc(&ev),
+                            });
+                        }
+                    }
+                    Ok(Some(IpcStreamItem::Resync { .. })) | Ok(None) | Err(_) => return,
+                }
+            }
+        });
+    }
+
+    fn current_session_token(&self) -> CancellationToken {
+        match self.session_token.lock() {
+            Ok(g) => g.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        }
+    }
+
+    async fn require_client(&self) -> Result<IpcClient, BackendError> {
+        self.active_client
+            .read()
+            .await
+            .clone()
+            .ok_or_else(|| BackendError::Unreachable {
+                message: "concord core is not connected".to_string(),
+            })
+    }
+
+    /// 订阅一条控制面流；返回带 RAII 引用计数回收保护的 [`HubSubscription`]。
+    pub async fn subscribe(
+        self: &Arc<Self>,
+        kind: CtlStreamKind,
+    ) -> Result<HubSubscription, BackendError> {
+        let caps = self.mirror.read().await.capabilities;
+        let (tx, rx) = mpsc::channel(CLIENT_STREAM_CAPACITY);
+        let cancel = CancellationToken::new();
+
+        match kind {
+            CtlStreamKind::Traffic => {
+                let bcast = self.traffic_tx.subscribe();
+                spawn_broadcast_forwarder(bcast, tx, cancel.clone(), CtlStreamFrame::Traffic);
+                Ok(HubSubscription {
+                    rx,
+                    cancel,
+                    release_fn: None,
+                })
+            }
+            CtlStreamKind::Connections => {
+                let initial = self.connections.read().await.to_snapshot();
+                let _ = tx.try_send(CtlStreamFrame::Connections(CtlStreamEvent::Data {
+                    payload: initial,
+                }));
+                let bcast = self.connections_tx.subscribe();
+                spawn_broadcast_forwarder(bcast, tx, cancel.clone(), CtlStreamFrame::Connections);
+                Ok(HubSubscription {
+                    rx,
+                    cancel,
+                    release_fn: None,
+                })
+            }
+            CtlStreamKind::Dns => {
+                if !caps.supports_dns_watch {
+                    return Err(BackendError::Unsupported("dns watch"));
+                }
+                let bcast = self.dns_tx.subscribe();
+                spawn_broadcast_forwarder(bcast, tx, cancel.clone(), CtlStreamFrame::Dns);
+                Ok(HubSubscription {
+                    rx,
+                    cancel,
+                    release_fn: None,
+                })
+            }
+            CtlStreamKind::Memory => {
+                let session = self.current_session_token();
+                let (bcast, start_tok) = self.memory_slot.acquire(&session);
+                if let Some(tok) = start_tok
+                    && let Some(client) = self.active_client.read().await.clone()
+                {
+                    self.spawn_memory_upstream(client, tok);
+                }
+                spawn_broadcast_forwarder(bcast, tx, cancel.clone(), CtlStreamFrame::Memory);
+                let slot = Arc::clone(&self.memory_slot);
+                Ok(HubSubscription {
+                    rx,
+                    cancel,
+                    release_fn: Some(Box::new(move || slot.release())),
+                })
+            }
+            CtlStreamKind::Proxies => {
+                let cached = self.mirror.read().await.proxies.clone();
+                if !cached.groups.is_empty() || !cached.nodes.is_empty() {
+                    let _ = tx.try_send(CtlStreamFrame::Proxies(CtlStreamEvent::Data {
+                        payload: cached,
+                    }));
+                }
+                let session = self.current_session_token();
+                let (bcast, start_tok) = self.proxies_slot.acquire(&session);
+                if let Some(tok) = start_tok
+                    && let Some(client) = self.active_client.read().await.clone()
+                {
+                    self.spawn_proxies_upstream(client, tok);
+                }
+                spawn_broadcast_forwarder(bcast, tx, cancel.clone(), CtlStreamFrame::Proxies);
+                let slot = Arc::clone(&self.proxies_slot);
+                Ok(HubSubscription {
+                    rx,
+                    cancel,
+                    release_fn: Some(Box::new(move || slot.release())),
+                })
+            }
+            CtlStreamKind::Tailnet => {
+                if !caps.supports_tailnet {
+                    return Err(BackendError::Unsupported("tailnet watch"));
+                }
+                if let Some(cached) = self.mirror.read().await.tailnet.clone() {
+                    let _ = tx.try_send(CtlStreamFrame::Tailnet(CtlStreamEvent::Data {
+                        payload: cached,
+                    }));
+                }
+                let session = self.current_session_token();
+                let (bcast, start_tok) = self.tailnet_slot.acquire(&session);
+                if let Some(tok) = start_tok
+                    && let Some(client) = self.active_client.read().await.clone()
+                {
+                    self.spawn_tailnet_upstream(client, tok);
+                }
+                spawn_broadcast_forwarder(bcast, tx, cancel.clone(), CtlStreamFrame::Tailnet);
+                let slot = Arc::clone(&self.tailnet_slot);
+                Ok(HubSubscription {
+                    rx,
+                    cancel,
+                    release_fn: Some(Box::new(move || slot.release())),
+                })
+            }
+            CtlStreamKind::Logs { level } => {
+                let slot = {
+                    let mut guard = match self.log_slots.lock() {
+                        Ok(g) => g,
+                        Err(poisoned) => poisoned.into_inner(),
+                    };
+                    Arc::clone(
+                        guard
+                            .entry(level)
+                            .or_insert_with(|| Arc::new(OnDemandSlot::new())),
+                    )
+                };
+                let session = self.current_session_token();
+                let (bcast, start_tok) = slot.acquire(&session);
+                if let Some(tok) = start_tok
+                    && let Some(client) = self.active_client.read().await.clone()
+                {
+                    self.spawn_log_upstream(client, level, Arc::clone(&slot), tok);
+                }
+                spawn_broadcast_forwarder(bcast, tx, cancel.clone(), CtlStreamFrame::Logs);
+                Ok(HubSubscription {
+                    rx,
+                    cancel,
+                    release_fn: Some(Box::new(move || slot.release())),
+                })
+            }
+        }
+    }
+
+    /// 将指定路径配置文件通过 `config.apply` 热生效至内核。
+    pub async fn apply_active_config_path(
+        &self,
+        path: &Path,
+        sha256: Option<String>,
+    ) -> Result<(), BackendError> {
+        let client = self.require_client().await?;
+        let checks_sha = self.mirror.read().await.checks_profile_sha256;
+        let digest = match sha256 {
+            Some(d) => Some(d),
+            None => compute_file_sha256_async(path).await.ok(),
+        };
+        let whole = ipc::ApplyWholeSource {
+            path: path.to_string_lossy().to_string(),
+            sha256: if checks_sha { digest.clone() } else { None },
+            ..ipc::ApplyWholeSource::default()
+        };
+        let res = client
+            .config_apply(&ipc::ConfigApplyParams {
+                source: ipc::ApplySource::Whole(whole),
+            })
+            .await
+            .map_err(ipc_error_to_backend)?;
+        self.mirror.write().await.last_applied_sha256 = res.digest.or(digest);
+        self.probes.invalidate().await;
+        Ok(())
+    }
+
+    /// 处理全部控制面 unary 请求并映射为 `CtlResponse`。
+    pub async fn handle_request(&self, request: CtlRequest) -> CtlResponse {
+        match self.dispatch_request(request).await {
+            Ok(resp) => resp,
+            Err(err) => CtlResponse::Error(err.into()),
+        }
+    }
+
+    async fn dispatch_request(&self, request: CtlRequest) -> Result<CtlResponse, BackendError> {
+        match request {
+            CtlRequest::GetCapabilities => Ok(CtlResponse::Capabilities(
+                self.mirror.read().await.capabilities,
+            )),
+            CtlRequest::Version => {
+                let v = self.mirror.read().await.version.clone();
+                if !v.version.is_empty() {
+                    return Ok(CtlResponse::Version(v));
+                }
+                let client = self.require_client().await?;
+                let cap = client
+                    .core_capabilities()
+                    .await
+                    .map_err(ipc_error_to_backend)?;
+                Ok(CtlResponse::Version(CoreVersion {
+                    version: cap.version,
+                    meta: true,
+                }))
+            }
+            CtlRequest::RuntimeInfo => {
+                let m = self.mirror.read().await;
+                Ok(CtlResponse::RuntimeInfo(CoreRuntimeInfo {
+                    engine_state: m.engine_state.clone(),
+                    started_at_unix: m.started_at_unix,
+                    faults: m.faults.clone(),
+                    config_seq: m.config_seq,
+                    backend_mode: "daemon".to_string(),
+                    capabilities: m.capabilities,
+                }))
+            }
+            CtlRequest::General => {
+                let client = self.require_client().await?;
+                let state = client
+                    .config_general()
+                    .await
+                    .map_err(ipc_error_to_backend)?;
+                let cfg = general_from_ipc(&state);
+                let mut m = self.mirror.write().await;
+                m.config_seq = m.config_seq.max(state.seq);
+                m.general = cfg.clone();
+                Ok(CtlResponse::General(cfg))
+            }
+            CtlRequest::PatchGeneral { patch } => {
+                let client = self.require_client().await?;
+                let current_tun_enable = self.mirror.read().await.general.tun.enable;
+                let seq = client
+                    .config_patch(&patch_to_ipc(&patch, current_tun_enable))
+                    .await
+                    .map_err(ipc_error_to_backend)?;
+                {
+                    let mut m = self.mirror.write().await;
+                    m.config_seq = m.config_seq.max(seq.seq);
+                    m.general.apply_patch(&patch);
+                }
+                Ok(CtlResponse::Ack)
+            }
+            CtlRequest::ReloadConfig { source } => {
+                match source {
+                    ConfigReloadSource::Path(path) => {
+                        self.apply_active_config_path(&path, None).await?;
+                    }
+                    ConfigReloadSource::Payload(payload) => {
+                        // 原生 `config.apply` 要求文件位于内核可读路径，先原子写到 state_dir 临时文件再 apply。
+                        let target = self.paths.store.state_dir.join("transient-reload.yaml");
+                        let payload_bytes = payload.into_bytes();
+                        let target_clone = target.clone();
+                        tokio::task::spawn_blocking(move || {
+                            if let Some(parent) = target_clone.parent() {
+                                std::fs::create_dir_all(parent)?;
+                            }
+                            std::fs::write(&target_clone, payload_bytes)
+                        })
+                        .await
+                        .map_err(|err| BackendError::Internal {
+                            message: format!("write reload payload task panicked: {err}"),
+                        })?
+                        .map_err(|err| BackendError::Internal {
+                            message: format!("failed to write reload payload: {err}"),
+                        })?;
+                        self.apply_active_config_path(&target, None).await?;
+                    }
+                }
+                Ok(CtlResponse::Ack)
+            }
+
+            // 策略组与延迟测速
+            CtlRequest::Proxies => {
+                let client = self.require_client().await?;
+                let catalog = fetch_proxy_catalog(&client).await?;
+                self.mirror.write().await.proxies = catalog.clone();
+                Ok(CtlResponse::Proxies(catalog))
+            }
+            CtlRequest::SelectProxy { group, proxy } => {
+                let client = self.require_client().await?;
+                let res = client
+                    .proxy_select(&ipc::ProxySelectParams {
+                        group: group.clone(),
+                        proxy: proxy.clone(),
+                    })
+                    .await
+                    .map_err(ipc_error_to_backend)?;
+                {
+                    let mut m = self.mirror.write().await;
+                    m.config_seq = m.config_seq.max(res.seq);
+                    if let Some(g) = m.proxies.groups.iter_mut().find(|g| g.name == group) {
+                        g.now = Some(proxy.clone());
+                        g.fixed = Some(proxy);
+                    }
+                }
+                self.probes.invalidate().await;
+                Ok(CtlResponse::Ack)
+            }
+            CtlRequest::UnfixProxy { group } => {
+                let client = self.require_client().await?;
+                // 上游约定：`proxy.select` 传入空字符串 `proxy: ""` 清除固定节点。
+                let res = client
+                    .proxy_select(&ipc::ProxySelectParams {
+                        group: group.clone(),
+                        proxy: String::new(),
+                    })
+                    .await
+                    .map_err(ipc_error_to_backend)?;
+                {
+                    let mut m = self.mirror.write().await;
+                    m.config_seq = m.config_seq.max(res.seq);
+                    if let Some(g) = m.proxies.groups.iter_mut().find(|g| g.name == group) {
+                        g.fixed = None;
+                    }
+                }
+                self.probes.invalidate().await;
+                Ok(CtlResponse::Ack)
+            }
+            CtlRequest::TestProxyDelay {
+                proxy,
+                url,
+                timeout_ms,
+            } => {
+                let client = self.require_client().await?;
+                let res = client
+                    .delay_test(&ipc::DelayTestParams {
+                        proxy,
+                        url: (!url.is_empty()).then_some(url),
+                        timeout: Some(timeout_ms),
+                        expected: None,
+                    })
+                    .await
+                    .map_err(ipc_error_to_backend)?;
+                if res.value <= 0 {
+                    return Err(BackendError::Timeout {
+                        timeout_ms: u64::from(timeout_ms),
+                    });
+                }
+                Ok(CtlResponse::ProxyDelay {
+                    delay_ms: u32::try_from(res.value).unwrap_or(u32::MAX),
+                })
+            }
+            CtlRequest::TestGroupDelay {
+                group,
+                url,
+                timeout_ms,
+            } => {
+                let client = self.require_client().await?;
+                let catalog = fetch_proxy_catalog(&client).await?;
+                let members = catalog
+                    .group(&group)
+                    .map(|g| g.members.clone())
+                    .ok_or_else(|| BackendError::Rejected {
+                        status: None,
+                        code: Some("not_found".to_string()),
+                        message: format!("proxy group not found: {group}"),
+                    })?;
+
+                let mut delays = HashMap::new();
+                if members.is_empty() {
+                    return Ok(CtlResponse::GroupDelays { delays });
+                }
+
+                let mut stream = client
+                    .delay_run(&ipc::DelayRunParams {
+                        proxies: members,
+                        url: (!url.is_empty()).then_some(url),
+                        timeout: Some(timeout_ms),
+                        concurrency: Some(16),
+                        expected: None,
+                        watch: ipc::WatchOptions::default(),
+                    })
+                    .await
+                    .map_err(ipc_error_to_backend)?;
+
+                while let Some(item) = stream.next().await.map_err(ipc_error_to_backend)? {
+                    match item {
+                        IpcStreamItem::Batch { events, .. } => {
+                            for ev in events {
+                                match ev {
+                                    ipc::DelayRunEvent::Result { name, value, .. } => {
+                                        if value > 0 {
+                                            delays.insert(
+                                                name,
+                                                u32::try_from(value).unwrap_or(u32::MAX),
+                                            );
+                                        }
+                                    }
+                                    ipc::DelayRunEvent::Done => {
+                                        return Ok(CtlResponse::GroupDelays { delays });
+                                    }
+                                    ipc::DelayRunEvent::Unknown => {}
+                                }
+                            }
+                        }
+                        IpcStreamItem::Resync { .. } => break,
+                    }
+                }
+                Ok(CtlResponse::GroupDelays { delays })
+            }
+
+            // 连接、规则、资源与 DNS
+            CtlRequest::ConnectionsSnapshot => Ok(CtlResponse::Connections(
+                self.connections.read().await.to_snapshot(),
+            )),
+            CtlRequest::CloseConnection { id } => {
+                let client = self.require_client().await?;
+                let numeric_id = id.parse::<u64>().map_err(|_| BackendError::Rejected {
+                    status: None,
+                    code: Some("invalid_params".to_string()),
+                    message: format!("invalid connection id: {id}"),
+                })?;
+                client
+                    .connection_close(&ipc::ConnectionCloseParams {
+                        ids: Some(vec![numeric_id]),
+                        all: false,
+                    })
+                    .await
+                    .map_err(ipc_error_to_backend)?;
+                Ok(CtlResponse::Ack)
+            }
+            CtlRequest::CloseAllConnections => {
+                let client = self.require_client().await?;
+                client
+                    .connection_close(&ipc::ConnectionCloseParams {
+                        ids: None,
+                        all: true,
+                    })
+                    .await
+                    .map_err(ipc_error_to_backend)?;
+                Ok(CtlResponse::Ack)
+            }
+            CtlRequest::Rules => {
+                let client = self.require_client().await?;
+                let list = client.rule_list().await.map_err(ipc_error_to_backend)?;
+                Ok(CtlResponse::Rules(rules_from_ipc(&list)))
+            }
+            CtlRequest::SetRulesDisabled { .. } => {
+                // 上游原生 IPC 协议不提供 `rule.disable`，返回明确不支持能力标签。
+                Err(BackendError::Unsupported("rule disable"))
+            }
+            CtlRequest::Providers => {
+                let client = self.require_client().await?;
+                let list = client.provider_list().await.map_err(ipc_error_to_backend)?;
+                Ok(CtlResponse::Providers(providers_from_ipc(&list)))
+            }
+            CtlRequest::UpdateProxyProvider { name } | CtlRequest::UpdateRuleProvider { name } => {
+                let client = self.require_client().await?;
+                client
+                    .provider_update(name)
+                    .await
+                    .map_err(ipc_error_to_backend)?;
+                Ok(CtlResponse::Ack)
+            }
+            CtlRequest::HealthcheckProxyProvider { name } => {
+                let client = self.require_client().await?;
+                client
+                    .provider_health_check(name)
+                    .await
+                    .map_err(ipc_error_to_backend)?;
+                Ok(CtlResponse::Ack)
+            }
+            CtlRequest::UpdateGeo => {
+                let client = self.require_client().await?;
+                for geo_type in ["geoip", "geosite", "mmdb", "asn"] {
+                    if let Err(err) = client.geo_update(geo_type).await {
+                        debug!(geo_type, error = %err, "geo.update item skipped or failed");
+                    }
+                }
+                Ok(CtlResponse::Ack)
+            }
+            CtlRequest::DnsQuery { name, record_type } => {
+                let client = self.require_client().await?;
+                let res = client
+                    .dns_query(&ipc::DnsQueryParams {
+                        name,
+                        qtype: (!record_type.is_empty()).then_some(record_type),
+                    })
+                    .await
+                    .map_err(ipc_error_to_backend)?;
+                Ok(CtlResponse::DnsQuery(dns_query_result_from_ipc(&res)))
+            }
+            CtlRequest::FlushDnsCache => {
+                let client = self.require_client().await?;
+                client
+                    .dns_clear_cache()
+                    .await
+                    .map_err(ipc_error_to_backend)?;
+                Ok(CtlResponse::Ack)
+            }
+            CtlRequest::FlushFakeipCache => {
+                let client = self.require_client().await?;
+                client
+                    .dns_flush_fake_ip()
+                    .await
+                    .map_err(ipc_error_to_backend)?;
+                Ok(CtlResponse::Ack)
+            }
+
+            // 探针与路线 2 扩展能力
+            CtlRequest::ProbeExitIp => {
+                let client = self.active_client.read().await.clone();
+                let (mixed_port, proxy_name) = {
+                    let m = self.mirror.read().await;
+                    (
+                        m.general.mixed_port,
+                        m.proxies.groups.first().map(|g| g.name.clone()),
+                    )
+                };
+                let info = self
+                    .probes
+                    .probe_exit_ip(client.as_ref(), proxy_name.as_deref(), mixed_port)
+                    .await?;
+                Ok(CtlResponse::ExitIp(info))
+            }
+            CtlRequest::ProbeServiceDelay { target, timeout_ms } => {
+                let client = self.active_client.read().await.clone();
+                let (mixed_port, proxy_name) = {
+                    let m = self.mirror.read().await;
+                    (
+                        m.general.mixed_port,
+                        m.proxies.groups.first().map(|g| g.name.clone()),
+                    )
+                };
+                let res = self
+                    .probes
+                    .probe_service_delay(
+                        client.as_ref(),
+                        proxy_name.as_deref(),
+                        mixed_port,
+                        &target,
+                        timeout_ms,
+                    )
+                    .await;
+                Ok(CtlResponse::ServiceProbe(res))
+            }
+            CtlRequest::LocalIntranetIp => Ok(CtlResponse::IntranetIp {
+                ip: detect_local_intranet_ip(),
+            }),
+            CtlRequest::CaptureOverview => {
+                let (mitm_enabled, http_conn, failed_conn, closed_conn) = {
+                    let m = self.mirror.read().await;
+                    let c = self.connections.read().await;
+                    (
+                        m.capabilities.supports_mitm && m.mitm_capture_enabled,
+                        c.http_requests,
+                        c.failed_requests,
+                        c.closed_count.max(self.ledger.closed_connections()),
+                    )
+                };
+                Ok(CtlResponse::CaptureOverview(CaptureOverview {
+                    http_requests: http_conn,
+                    failed_requests: failed_conn,
+                    total_closed_connections: closed_conn,
+                    mitm_enabled,
+                }))
+            }
+            CtlRequest::RecentDnsQueries { limit } => {
+                let ring = self.recent_dns.read().await;
+                let items: Vec<DnsQueryRecord> = ring.iter().take(limit).cloned().collect();
+                Ok(CtlResponse::RecentDnsQueries(items))
+            }
+            CtlRequest::TrafficReport {
+                range,
+                period_offset,
+            } => Ok(CtlResponse::TrafficReport(
+                self.ledger.report(range, period_offset),
+            )),
+            CtlRequest::TailnetStatus => {
+                if !self.mirror.read().await.capabilities.supports_tailnet {
+                    return Err(BackendError::Unsupported("tailnet"));
+                }
+                let client = self.require_client().await?;
+                let raw = client
+                    .mesh_status(&ipc::MeshParams {
+                        network: ipc::MeshNetwork::Tailscale,
+                    })
+                    .await
+                    .map_err(ipc_error_to_backend)?;
+                let status = mesh_status_to_tailnet(&raw);
+                self.mirror.write().await.tailnet = Some(status.clone());
+                Ok(CtlResponse::TailnetStatus(status))
+            }
+            CtlRequest::SetTailnetExitNode { node } => {
+                if !self.mirror.read().await.capabilities.supports_tailnet {
+                    return Err(BackendError::Unsupported("tailnet exit node"));
+                }
+                let client = self.require_client().await?;
+                client
+                    .mesh_set_exit_node(&ipc::MeshExitNodeParams {
+                        network: ipc::MeshNetwork::Tailscale,
+                        exit_node: node.unwrap_or_default(),
+                    })
+                    .await
+                    .map_err(ipc_error_to_backend)?;
+                Ok(CtlResponse::Ack)
+            }
+            CtlRequest::MitmStatus => {
+                if !self.mirror.read().await.capabilities.supports_mitm {
+                    return Err(BackendError::Unsupported("mitm"));
+                }
+                let client = self.require_client().await?;
+                let cert = client
+                    .mitm_certificate()
+                    .await
+                    .map_err(ipc_error_to_backend)?;
+                let query = client
+                    .mitm_query(&ipc::MitmQueryParams {
+                        limit: Some(50),
+                        ..ipc::MitmQueryParams::default()
+                    })
+                    .await
+                    .map_err(ipc_error_to_backend)?;
+                self.mirror.write().await.mitm_capture_enabled = query.capturing;
+
+                let recent_exchanges: Vec<_> =
+                    query.exchanges.iter().map(mitm_summary_from_ipc).collect();
+                let failed_exchanges = query
+                    .exchanges
+                    .iter()
+                    .filter(|e| {
+                        matches!(e.status_class, ipc::MitmStatus::Failed) || !e.error.is_empty()
+                    })
+                    .count() as u64;
+
+                Ok(CtlResponse::MitmStatus(MitmStatus {
+                    capture_enabled: query.capturing,
+                    total_exchanges: query.held.max(query.matched),
+                    failed_exchanges,
+                    ca: mitm_cert_to_ca_info(&cert),
+                    recent_exchanges,
+                }))
+            }
+            CtlRequest::SetMitmCapture { enabled } => {
+                if !self.mirror.read().await.capabilities.supports_mitm {
+                    return Err(BackendError::Unsupported("mitm capture"));
+                }
+                let client = self.require_client().await?;
+                let seq = client
+                    .config_patch(&ipc::ConfigPatchParams {
+                        options: Some(ipc::Options {
+                            mitm_capture: enabled,
+                            ..ipc::Options::default()
+                        }),
+                        ..ipc::ConfigPatchParams::default()
+                    })
+                    .await
+                    .map_err(ipc_error_to_backend)?;
+                {
+                    let mut m = self.mirror.write().await;
+                    m.config_seq = m.config_seq.max(seq.seq);
+                    m.mitm_capture_enabled = enabled;
+                }
+                Ok(CtlResponse::Ack)
+            }
+            CtlRequest::MitmGenerateCa => {
+                if !self.mirror.read().await.capabilities.supports_mitm {
+                    return Err(BackendError::Unsupported("mitm ca generation"));
+                }
+                let client = self.require_client().await?;
+                let cert = client
+                    .mitm_generate_certificate()
+                    .await
+                    .map_err(ipc_error_to_backend)?;
+                let ca = mitm_cert_to_ca_info(&cert).unwrap_or(MitmCaInfo {
+                    installed: true,
+                    ..MitmCaInfo::default()
+                });
+                Ok(CtlResponse::MitmCa(ca))
+            }
+
+            // ProfileStore 远程串行代理
+            CtlRequest::ProfileList => Ok(CtlResponse::Profiles(
+                self.profile_store.list_profiles().await?,
+            )),
+            CtlRequest::ProfileImportUrl { name, url } => Ok(CtlResponse::Profile(
+                self.profile_store.import_url(&name, &url).await?,
+            )),
+            CtlRequest::ProfileImportLocalFile { name, path } => Ok(CtlResponse::Profile(
+                self.profile_store.import_local_file(&name, &path).await?,
+            )),
+            CtlRequest::ProfileUpdate { id } => Ok(CtlResponse::Profile(
+                self.profile_store.update_profile(&id).await?,
+            )),
+            CtlRequest::ProfileDelete { id } => {
+                self.profile_store.delete_profile(&id).await?;
+                Ok(CtlResponse::Ack)
+            }
+            CtlRequest::ProfileValidate { id } => Ok(CtlResponse::ProfileValidation(
+                self.profile_store.validate_profile(&id).await?,
+            )),
+            CtlRequest::ProfileBuildActiveConfig { id } => {
+                let (path, sha256, report) = self
+                    .profile_store
+                    .build_active_config_with_sha256(&id)
+                    .await?;
+                // 激活新配置后自动通过 `config.apply` 热生效至内核。
+                self.apply_active_config_path(&path, Some(sha256)).await?;
+                Ok(CtlResponse::ActiveConfig {
+                    source: ConfigReloadSource::Path(path),
+                    report,
+                })
+            }
+
+            // 流订阅/退订由连接层 `server.rs` 直接处理
+            CtlRequest::Subscribe { .. } | CtlRequest::Unsubscribe { .. } => {
+                Err(BackendError::Protocol {
+                    message: "stream control requests must be handled by socket session"
+                        .to_string(),
+                })
+            }
+        }
+    }
+}
+
+async fn fetch_proxy_catalog(client: &IpcClient) -> Result<ProxyCatalog, BackendError> {
+    let groups = client.proxy_groups().await.map_err(ipc_error_to_backend)?;
+    let states = client
+        .proxy_states(&ipc::ProxyStatesParams::default())
+        .await
+        .ok();
+    Ok(catalog_from_ipc(&groups, states.as_ref()))
+}
+
+fn spawn_broadcast_forwarder<T, F>(
+    mut bcast: broadcast::Receiver<CtlStreamEvent<T>>,
+    tx: mpsc::Sender<CtlStreamFrame>,
+    cancel: CancellationToken,
+    wrap: F,
+) where
+    T: Clone + Send + 'static,
+    F: Fn(CtlStreamEvent<T>) -> CtlStreamFrame + Send + 'static,
+{
+    tokio::spawn(async move {
+        loop {
+            let received = tokio::select! {
+                biased;
+                () = cancel.cancelled() => return,
+                res = bcast.recv() => res,
+            };
+            let frame = match received {
+                Ok(ev) => wrap(ev),
+                Err(broadcast::error::RecvError::Lagged(_)) => wrap(CtlStreamEvent::ResyncRequired),
+                Err(broadcast::error::RecvError::Closed) => {
+                    let _ = tx
+                        .send(wrap(CtlStreamEvent::Closed {
+                            error: Some("daemon stream closed".to_string()),
+                        }))
+                        .await;
+                    return;
+                }
+            };
+            if tx.send(frame).await.is_err() {
+                return;
+            }
+        }
+    });
+}
