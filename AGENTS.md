@@ -9,7 +9,7 @@
 - **双路线演进策略**：
   - **路线 1（当前主线）**：`systemd` 托管 `concord run` + `cordtui` 直连本机 REST/WebSocket（无需中间层，快速交付 90% 高频能力）。
   - **路线 2（平滑演进）**：`systemd` 托管 `cordd` + Concord 原生 IPC / JSON-RPC 2.0（解锁 DNS 流、MITM、Tailnet、增量连接流、纯 Unix Socket 隔离）。
-- **当前阶段**：**Phase 0 已完成（文档与目录骨架就绪）→ 下一步进入 Phase 1（T1 起步）**，任务队列见 [docs/roadmap.md](docs/roadmap.md)。
+- **当前阶段**：**Phase 1 进行中（T1 已完成 → 下一步推进 T2）**，任务队列见 [docs/roadmap.md](docs/roadmap.md)。
 
 ## 2. 新 Agent 按需阅读路径
 
@@ -64,6 +64,7 @@ crates/
 - **语言约定**：代码标识符与英文 README 使用英文；中文文档、复杂意图注释使用简体中文。注释只写“为什么”，不复述代码字面含义。
 - **错误处理**：库 crate（`domain`/`backend-rest`/`profile-store`/`tui`）使用 `thiserror` 明确错误类型；`app` 入口使用 `anyhow`；生产代码禁止未说明原因的 `unwrap()` / `expect()`。
 - **分支与提交**：`main` 保持始终可编译通过；分支按 `feat/<name>`、`fix/<name>`、`docs/<name>` 命名；提交信息遵循 Conventional Commits（`<type>(<scope>): <summary>`）。
+- **任务进度勾选同步**：每完成一个 Roadmap 任务（如 `T1`、`T2`…）并通过验收后，必须在同一任务的收尾提交中立即将 [docs/roadmap.md](docs/roadmap.md) 对应条目勾选为 `- [x]`，并同步更新本文件第 1 节的「当前阶段」进度（以及必要时的 [README.md](README.md) 状态说明），确保文档与实际进度严格一致。
 - **AI 协作署名（`Co-authored-by`）**：
   - 凡由 AI Agent 协助编写、重构或审查的提交，必须在 Commit Message 末尾空一行后附加标准 GitHub `Co-authored-by` 尾注；若有多个 Agent 协同参与，逐行分别标注：
     ```text

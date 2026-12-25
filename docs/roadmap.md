@@ -37,9 +37,9 @@
 
 ### Phase 1：路线 1 最小闭环（v0.1.0 MVP）
 
-> **接手 Agent 按 `T1 → T7` 顺序推进，每个任务独立提交 PR/Commit 并附带单测。**
+> **接手 Agent 按 `T1 → T7` 顺序推进，每个任务独立提交 PR/Commit 并附带单测；每完成一项并通过验收后，必须在收尾提交中同步将对应条目勾选为 `- [x]` 并更新 `AGENTS.md` 的当前阶段进度。**
 
-- [ ] **T1 — 完善 `crates/domain` 模型与 `CoreBackend` Trait**
+- [x] **T1 — 完善 `crates/domain` 模型与 `CoreBackend` Trait**
   - 交付：补全所有领域结构体（`ProxyCatalog`、`GeneralConfig`、`TrafficSample`、`MemorySample`、`ConnectionSnapshot`、`LogEntry`、`RuleItem`、`ProviderCatalog`）与 `CoreBackend` Trait + `MockBackend`（供测试使用）。
   - DoD：零网络与 UI 依赖；`cargo test -p cordtui-domain` 全绿。
 - [ ] **T2 — 实现 `crates/backend-rest` HTTP 客户端与 WS 流**

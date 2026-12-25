@@ -2,7 +2,7 @@
 
 面向无头 Linux Server 的高性能终端代理客户端，基于 Rust (`ratatui`) 构建，用于驱动与控制 [Concord](https://github.com/concord-net/concord) 内核。
 
-> **当前状态（Phase 0）**：仓库当前处于架构设计与 Workspace 骨架阶段，尚不可作为正式终端客户端运行。首次在安装 Rust 工具链的环境中构建后将生成并提交 `Cargo.lock`，随后按 [docs/roadmap.md](docs/roadmap.md) 推进 Phase 1（`v0.1.0` MVP）。
+> **当前状态（Phase 1 进行中）**：Phase 0 基建与 Phase 1 **T1（`crates/domain` 模型、`CoreBackend` 与 `MockBackend`）**已完成并验证通过，尚不可作为正式终端客户端运行，正按 [docs/roadmap.md](docs/roadmap.md) 推进 Phase 1（下一步 T2，`v0.1.0` MVP）。
 >
 > 本项目为独立开源项目，采用 **GPL-3.0-or-later** 协议发布，与 Concord 及 FlClash 官方无隶属关系。
 
