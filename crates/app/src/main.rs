@@ -7,7 +7,11 @@ use anyhow::Result;
 use clap::{Parser, Subcommand};
 
 #[derive(Debug, Parser)]
-#[command(name = "cordtui", version, about = "Modern Linux TUI client for Concord")]
+#[command(
+    name = "cordtui",
+    version,
+    about = "Modern Linux TUI client for Concord"
+)]
 struct Cli {
     /// Path to app.toml configuration file
     #[arg(short, long, env = "CORDTUI_CONFIG")]

@@ -512,7 +512,10 @@ impl ConnectionSortField {
 
 fn contains_query<'a>(query: &str, fields: impl IntoIterator<Item = &'a str>) -> bool {
     let query = query.trim().to_lowercase();
-    query.is_empty() || fields.into_iter().any(|s| s.to_lowercase().contains(&query))
+    query.is_empty()
+        || fields
+            .into_iter()
+            .any(|s| s.to_lowercase().contains(&query))
 }
 
 impl ConnectionItem {
