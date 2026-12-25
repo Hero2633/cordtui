@@ -2023,13 +2023,21 @@ impl AppState {
                 self.sysproxy = status;
                 if changed {
                     self.status = Some(StatusMessage::success(if self.sysproxy.enabled {
-                        match lang {
-                            UiLanguage::ZhCn => format!(
-                                "系统代理已开启（127.0.0.1:{}，{}）",
+                        match (lang, self.sysproxy.has_shell_hook) {
+                            (UiLanguage::ZhCn, true) => format!(
+                                "系统代理已开启（127.0.0.1:{}，{}）；新/已挂钩子 Bash 与 APT 生效，已有非 Shell 进程请开 TUN",
                                 self.sysproxy.port, self.sysproxy.scope
                             ),
-                            UiLanguage::EnUs => format!(
-                                "System proxy enabled (127.0.0.1:{}, {})",
+                            (UiLanguage::ZhCn, false) => format!(
+                                "系统代理已开启（127.0.0.1:{}，{}）；新会话与 APT 生效，立即接管全部已有会话请开 TUN",
+                                self.sysproxy.port, self.sysproxy.scope
+                            ),
+                            (UiLanguage::EnUs, true) => format!(
+                                "System proxy on (127.0.0.1:{}, {}); applies to new/hooked bash & APT (use TUN for running apps)",
+                                self.sysproxy.port, self.sysproxy.scope
+                            ),
+                            (UiLanguage::EnUs, false) => format!(
+                                "System proxy on (127.0.0.1:{}, {}); applies to new shells & APT (use TUN for live capture)",
                                 self.sysproxy.port, self.sysproxy.scope
                             ),
                         }

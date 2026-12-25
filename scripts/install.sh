@@ -987,7 +987,63 @@ EOF
     log_info "已生成默认安全覆写模板: ${OVERRIDES_YAML}（默认关闭 TUN 防止 SSH 断联）"
   fi
 
-  # 5. 安装 systemd units
+  # 5. 安装系统级 Bash 动态同步钩子（让此后新开的所有交互式 Bash 会话自动跟随 sysproxy 开关同步）
+  if [[ -d /etc/profile.d && ! -L /etc/profile.d ]]; then
+    local hook_file="/etc/profile.d/cordtui-proxy-hook.sh"
+    if [[ "${DRY_RUN}" -eq 1 ]]; then
+      log_info "[DRY-RUN] 安装系统级 Bash 代理同步钩子 ${hook_file}（0644, root:root）"
+    else
+      local tmp_hook="${TMP_DIR}/cordtui-proxy-hook.sh"
+      cat > "${tmp_hook}" <<'HOOK_EOF'
+# >>> cordtui sysproxy hook >>>
+# 仅在交互式 Bash 会话中启用，避免影响 POSIX /bin/sh 或非交互脚本。
+[ -n "${BASH_VERSION:-}" ] || return 0
+case "$-" in
+  *i*) ;;
+  *) return 0 ;;
+esac
+_cordtui_sync_proxy() {
+  local _cordtui_env=""
+  local _cordtui_sys="/etc/cordtui/proxy.env"
+  local _cordtui_prof="/etc/profile.d/cordtui-proxy.sh"
+  local _cordtui_usr=""
+  if [ -n "${XDG_CONFIG_HOME:-}" ]; then
+    _cordtui_usr="${XDG_CONFIG_HOME}/cordtui/proxy.env"
+  elif [ -n "${HOME:-}" ]; then
+    _cordtui_usr="${HOME}/.config/cordtui/proxy.env"
+  fi
+  if [ -f "$_cordtui_sys" ]; then
+    _cordtui_env="$_cordtui_sys"
+  elif [ -f "$_cordtui_prof" ]; then
+    _cordtui_env="$_cordtui_prof"
+  elif [ -n "$_cordtui_usr" ] && [ -f "$_cordtui_usr" ]; then
+    _cordtui_env="$_cordtui_usr"
+  fi
+  if [ -n "$_cordtui_env" ]; then
+    local _cordtui_sig
+    _cordtui_sig="$(cksum "$_cordtui_env" 2>/dev/null || wc -c < "$_cordtui_env" 2>/dev/null)"
+    if [ "${_CORDTUI_PROXY_SIG:-}" != "$_cordtui_env:$_cordtui_sig" ]; then
+      . "$_cordtui_env"
+      _CORDTUI_PROXY_SIG="$_cordtui_env:$_cordtui_sig"
+    fi
+  elif [ "${CORDTUI_PROXY_ACTIVE:-}" = "1" ]; then
+    unset http_proxy https_proxy all_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY no_proxy NO_PROXY CORDTUI_PROXY_ACTIVE CORDTUI_PROXY_PORT
+    unset _CORDTUI_PROXY_SIG
+  fi
+}
+case ";${PROMPT_COMMAND:-};" in
+  *";_cordtui_sync_proxy;"*) ;;
+  *) PROMPT_COMMAND="_cordtui_sync_proxy${PROMPT_COMMAND:+;${PROMPT_COMMAND}}" ;;
+esac
+_cordtui_sync_proxy
+# <<< cordtui sysproxy hook <<<
+HOOK_EOF
+      install -o root -g root -m 0644 "${tmp_hook}" "${hook_file}"
+      log_info "已安装系统级 Bash 代理同步钩子: ${hook_file}（新开 SSH/Bash 会话自动同步系统代理开关）"
+    fi
+  fi
+
+  # 6. 安装 systemd units
   install_systemd_units
 }
 
@@ -1036,6 +1092,17 @@ EOF
     write_overrides_template "${tmp_ovr}"
     install -m 0600 "${tmp_ovr}" "${OVERRIDES_YAML}"
     log_info "已生成默认安全覆写模板: ${OVERRIDES_YAML}（默认关闭 TUN 防止 SSH 断联）"
+  fi
+
+  # 单用户模式：若存在 ~/.bashrc，自动幂等安装轻量 Bash 动态同步钩子
+  if [[ -n "${HOME:-}" && -f "${HOME}/.bashrc" && ! -L "${HOME}/.bashrc" ]]; then
+    if [[ "${DRY_RUN}" -eq 1 ]]; then
+      log_info "[DRY-RUN] 调用 ${CORDTUI_ENTRY} sysproxy install-hook 写入 ~/.bashrc"
+    elif "${CORDTUI_ENTRY}" sysproxy install-hook >/dev/null 2>&1; then
+      log_info "已为 ${HOME}/.bashrc 安装系统代理动态同步钩子（新开 Bash 会话自动生效）"
+    else
+      log_warn "未能自动安装 Bash 代理同步钩子，可稍后手动执行：${CORDTUI_ENTRY} sysproxy install-hook"
+    fi
   fi
 }
 
@@ -1094,6 +1161,13 @@ print_summary() {
     printf '     %s\n' "${CORDTUI_ENTRY}"
   fi
 
+  printf '\n代理模式说明：\n'
+  if [[ "${MODE}" == "system" ]]; then
+    printf '  - 系统代理（环境变量）: 新开 Bash 会话回车自动同步 + APT；已打开的老会话需执行一次 source /etc/profile.d/cordtui-proxy-hook.sh\n'
+  else
+    printf '  - 系统代理（环境变量）: 新开 Bash 会话回车自动同步；已打开的老会话需执行一次 source ~/.bashrc\n'
+  fi
+  printf '  - 虚拟网卡 TUN（内核）: 立即透明接管整机流量（含所有已打开的 SSH 会话与后台进程，推荐）\n'
   printf '\n日常升级与卸载（无需单独脚本，直接通过 CLI 子命令完成）：\n'
   if [[ "${MODE}" == "system" ]]; then
     printf '  - 升级 cordtui 与 concord : sudo cordtui upgrade\n'

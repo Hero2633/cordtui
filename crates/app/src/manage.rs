@@ -1196,10 +1196,15 @@ fn uninstall_system(args: &UninstallArgs, ctx: &ManageContext, out: &mut dyn Wri
 
     let etc_dir = ctx.root_join("etc/cordtui");
     let var_dir = ctx.root_join("var/lib/cordtui");
-    // 卸载时始终移除系统级代理文件，防止留下失效代理环境变量影响主机网络。
+    // 卸载时始终移除系统级代理文件与系统级 Bash 同步钩子，防止留下失效代理环境变量影响主机网络。
     for proxy_file in crate::sysproxy::system_proxy_file_paths(&ctx.root) {
         remove_path_if_exists(&proxy_file, args.dry_run, out)?;
     }
+    remove_path_if_exists(
+        &crate::sysproxy::system_hook_file_path(&ctx.root),
+        args.dry_run,
+        out,
+    )?;
     let hook_ctx = crate::sysproxy::SysProxyContext {
         root: ctx.root.clone(),
         home: ctx.home.clone(),

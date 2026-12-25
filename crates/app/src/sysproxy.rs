@@ -36,6 +36,7 @@ pub const HOOK_BEGIN_MARKER: &str = "# >>> cordtui sysproxy hook >>>";
 pub const HOOK_END_MARKER: &str = "# <<< cordtui sysproxy hook <<<";
 
 pub const PROFILE_D_FILENAME: &str = "cordtui-proxy.sh";
+pub const SYSTEM_HOOK_FILENAME: &str = "cordtui-proxy-hook.sh";
 pub const APT_CONF_FILENAME: &str = "99cordtui-proxy";
 pub const PROXY_ENV_FILENAME: &str = "proxy.env";
 
@@ -90,6 +91,10 @@ impl SysProxyContext {
 
     pub fn profile_d_file(&self) -> PathBuf {
         self.root.join("etc/profile.d").join(PROFILE_D_FILENAME)
+    }
+
+    pub fn system_hook_file(&self) -> PathBuf {
+        self.root.join("etc/profile.d").join(SYSTEM_HOOK_FILENAME)
     }
 
     pub fn apt_conf_file(&self) -> PathBuf {
@@ -376,18 +381,25 @@ pub fn uninstall_shell_hook(ctx: &SysProxyContext) -> Result<(PathBuf, bool), Ba
     Ok((bashrc, true))
 }
 
-/// 判断 `~/.bashrc` 是否已安装同步钩子。
+/// 判断系统级 `/etc/profile.d/cordtui-proxy-hook.sh` 或当前用户 `~/.bashrc` 是否已安装同步钩子。
 pub fn detect_shell_hook(ctx: &SysProxyContext) -> bool {
+    if file_has_hook_markers(&ctx.system_hook_file()) {
+        return true;
+    }
     let Some(bashrc) = ctx.bashrc_path() else {
         return false;
     };
-    let Ok(meta) = fs::symlink_metadata(&bashrc) else {
+    file_has_hook_markers(&bashrc)
+}
+
+fn file_has_hook_markers(path: &Path) -> bool {
+    let Ok(meta) = fs::symlink_metadata(path) else {
         return false;
     };
     if meta.file_type().is_symlink() || !meta.file_type().is_file() {
         return false;
     }
-    let Ok(content) = fs::read_to_string(&bashrc) else {
+    let Ok(content) = fs::read_to_string(path) else {
         return false;
     };
     content.contains(HOOK_BEGIN_MARKER) && content.contains(HOOK_END_MARKER)
@@ -400,6 +412,11 @@ pub fn system_proxy_file_paths(root: &Path) -> [PathBuf; 3] {
         root.join("etc/apt/apt.conf.d").join(APT_CONF_FILENAME),
         root.join("etc/cordtui").join(PROXY_ENV_FILENAME),
     ]
+}
+
+/// 供 `cordtui uninstall` 调用：返回待清理的系统级 Bash 自动同步钩子路径。
+pub fn system_hook_file_path(root: &Path) -> PathBuf {
+    root.join("etc/profile.d").join(SYSTEM_HOOK_FILENAME)
 }
 
 /// 供 `cordtui uninstall` 调用：返回待清理的用户级代理文件路径。
