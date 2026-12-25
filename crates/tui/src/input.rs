@@ -332,7 +332,6 @@ pub fn map_mouse_event(
                 MouseTarget::SystemProxyToggle => Action::ToggleSystemProxy,
                 MouseTarget::OverviewAllowLanToggle => Action::ToggleAllowLan,
                 MouseTarget::OverviewTunToggle => Action::ToggleTun,
-                MouseTarget::OverviewIpv6Toggle => Action::ToggleIpv6,
                 MouseTarget::OverviewUpdateActiveProfile => Action::UpdateActiveProfile,
                 MouseTarget::OverviewRefreshProbes => Action::RefreshServiceProbes,
                 MouseTarget::DashboardActivityTab(tab) => Action::SetDashboardActivityTab(*tab),

@@ -66,7 +66,6 @@ pub enum MouseTarget {
     SystemProxyToggle,
     OverviewAllowLanToggle,
     OverviewTunToggle,
-    OverviewIpv6Toggle,
     OverviewUpdateActiveProfile,
     OverviewRefreshProbes,
     DashboardActivityTab(DashboardActivityTab),

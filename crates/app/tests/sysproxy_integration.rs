@@ -320,3 +320,24 @@ async fn cli_commands_proxy_env_and_uninstall_cleanup() {
 fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
+
+#[test]
+fn user_scope_off_refuses_to_claim_success_when_system_proxy_remains_active() {
+    let tmp = TempRoot::new("cross-scope");
+    let sys_ctx = system_ctx(tmp.path());
+    let usr_ctx = user_ctx(tmp.path());
+
+    sysproxy::apply_enabled(&sys_ctx, true, 7890).expect("enable system proxy");
+    let err = sysproxy::apply_enabled(&usr_ctx, false, 0)
+        .expect_err("user off must fail when system proxy files remain active");
+    assert!(
+        err.to_string().contains("sudo cordtui sysproxy off"),
+        "unexpected error: {err}"
+    );
+    assert!(sys_ctx.profile_d_file().exists());
+    assert!(sys_ctx.system_env_file().exists());
+
+    // system scope 可以正常关闭
+    let off = sysproxy::apply_enabled(&sys_ctx, false, 0).expect("system off succeeds");
+    assert!(!off.enabled);
+}

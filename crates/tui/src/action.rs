@@ -426,7 +426,6 @@ pub enum Action {
     ToggleSystemProxy,
     SetSystemProxy(bool),
     ToggleAllowLan,
-    ToggleIpv6,
     ToggleTcpConcurrent,
     SetLanguage(UiLanguage),
     ToggleLanguage,

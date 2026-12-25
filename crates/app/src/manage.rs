@@ -1212,8 +1212,16 @@ fn uninstall_system(args: &UninstallArgs, ctx: &ManageContext, out: &mut dyn Wri
         if args.purge {
             if args.dry_run {
                 writeln!(out, "[DRY-RUN] remove cordtui sysproxy hook from ~/.bashrc")?;
-            } else if let Ok((path, true)) = crate::sysproxy::uninstall_shell_hook(&hook_ctx) {
-                writeln!(out, "[INFO] Removed sysproxy hook from {}", path.display())?;
+            } else {
+                match crate::sysproxy::uninstall_shell_hook(&hook_ctx) {
+                    Ok((path, true)) => {
+                        writeln!(out, "[INFO] Removed sysproxy hook from {}", path.display())?;
+                    }
+                    Ok((_, false)) => {}
+                    Err(err) => {
+                        writeln!(out, "[WARN] Could not remove sysproxy hook: {err}")?;
+                    }
+                }
             }
         } else {
             writeln!(
@@ -1325,8 +1333,16 @@ fn uninstall_user(args: &UninstallArgs, ctx: &ManageContext, out: &mut dyn Write
         if args.purge {
             if args.dry_run {
                 writeln!(out, "[DRY-RUN] remove cordtui sysproxy hook from ~/.bashrc")?;
-            } else if let Ok((path, true)) = crate::sysproxy::uninstall_shell_hook(&hook_ctx) {
-                writeln!(out, "[INFO] Removed sysproxy hook from {}", path.display())?;
+            } else {
+                match crate::sysproxy::uninstall_shell_hook(&hook_ctx) {
+                    Ok((path, true)) => {
+                        writeln!(out, "[INFO] Removed sysproxy hook from {}", path.display())?;
+                    }
+                    Ok((_, false)) => {}
+                    Err(err) => {
+                        writeln!(out, "[WARN] Could not remove sysproxy hook: {err}")?;
+                    }
+                }
             }
         } else {
             writeln!(

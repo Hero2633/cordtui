@@ -166,6 +166,7 @@ Acquire::https::Proxy \"http://127.0.0.1:{port}/\";\n"
 /// 生成 `~/.bashrc` 中幂等可卸载的轻量 `PROMPT_COMMAND` 动态同步钩子区块。
 pub fn render_shell_hook_block(ctx: &SysProxyContext) -> String {
     let sys_env = shell_single_quote(&ctx.system_env_file().to_string_lossy());
+    let sys_profile = shell_single_quote(&ctx.profile_d_file().to_string_lossy());
     let user_env = ctx
         .user_env_file()
         .map(|p| shell_single_quote(&p.to_string_lossy()))
@@ -176,9 +177,12 @@ pub fn render_shell_hook_block(ctx: &SysProxyContext) -> String {
 _cordtui_sync_proxy() {{\n\
   local _cordtui_env=\"\"\n\
   local _cordtui_sys={sys_env}\n\
+  local _cordtui_prof={sys_profile}\n\
   local _cordtui_usr={user_env}\n\
   if [ -n \"$_cordtui_sys\" ] && [ -f \"$_cordtui_sys\" ]; then\n\
     _cordtui_env=\"$_cordtui_sys\"\n\
+  elif [ -n \"$_cordtui_prof\" ] && [ -f \"$_cordtui_prof\" ]; then\n\
+    _cordtui_env=\"$_cordtui_prof\"\n\
   elif [ -n \"$_cordtui_usr\" ] && [ -f \"$_cordtui_usr\" ]; then\n\
     _cordtui_env=\"$_cordtui_usr\"\n\
   fi\n\
@@ -305,6 +309,13 @@ pub fn apply_enabled(
             SysProxyScope::User => {
                 if let Some(user_env) = ctx.user_env_file() {
                     remove_regular_file_if_exists(&user_env)?;
+                }
+                let remaining = inspect_status(ctx)?;
+                if remaining.enabled && remaining.scope == SysProxyScope::System.as_str() {
+                    return Err(rejected_err(
+                        "permission_required",
+                        "system-scoped proxy files are still active; re-run with `sudo cordtui sysproxy off`",
+                    ));
                 }
             }
         }

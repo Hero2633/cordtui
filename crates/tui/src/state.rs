@@ -728,18 +728,6 @@ impl AppState {
                     ..GeneralPatch::default()
                 }));
             }
-            Action::ToggleIpv6 => {
-                let next = !self.general.ipv6;
-                self.status = Some(StatusMessage::info(if next {
-                    t(lang, "正在开启 IPv6...", "Enabling IPv6...")
-                } else {
-                    t(lang, "正在关闭 IPv6...", "Disabling IPv6...")
-                }));
-                effects.push(Effect::PatchGeneral(GeneralPatch {
-                    ipv6: Some(next),
-                    ..GeneralPatch::default()
-                }));
-            }
             Action::ToggleTcpConcurrent => {
                 let next = !self.general.tcp_concurrent;
                 effects.push(Effect::PatchGeneral(GeneralPatch {
@@ -2022,6 +2010,16 @@ impl AppState {
             BackendEvent::SystemProxyUpdated(status) => {
                 let was_enabled = self.sysproxy.enabled;
                 let changed = was_enabled != status.enabled || self.sysproxy.port != status.port;
+                let was_pending = matches!(
+                    &self.status,
+                    Some(StatusMessage {
+                        tone: StatusTone::Info,
+                        text,
+                    }) if text == "正在开启系统代理..."
+                        || text == "正在关闭系统代理..."
+                        || text == "Enabling system proxy..."
+                        || text == "Disabling system proxy..."
+                );
                 self.sysproxy = status;
                 if changed {
                     self.status = Some(StatusMessage::success(if self.sysproxy.enabled {
@@ -2037,6 +2035,26 @@ impl AppState {
                         }
                     } else {
                         t(lang, "系统代理已关闭", "System proxy disabled").into()
+                    }));
+                } else if was_pending {
+                    self.status = Some(StatusMessage::info(if self.sysproxy.enabled {
+                        match lang {
+                            UiLanguage::ZhCn => format!(
+                                "系统代理仍处于开启状态（127.0.0.1:{}，{}）",
+                                self.sysproxy.port, self.sysproxy.scope
+                            ),
+                            UiLanguage::EnUs => format!(
+                                "System proxy remains enabled (127.0.0.1:{}, {})",
+                                self.sysproxy.port, self.sysproxy.scope
+                            ),
+                        }
+                    } else {
+                        t(
+                            lang,
+                            "系统代理仍处于关闭状态",
+                            "System proxy remains disabled",
+                        )
+                        .into()
                     }));
                 }
             }
