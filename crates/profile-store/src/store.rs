@@ -15,11 +15,11 @@ use tracing::{debug, warn};
 use crate::StorePaths;
 use crate::error::ProfileStoreError;
 use crate::fs_ops::{
-    TempFileGuard, atomic_write_no_symlink, ensure_dir_no_symlink,
-    ensure_regular_target_no_symlink, read_optional_string_no_symlink, reject_if_symlink,
-    remove_file_no_symlink, validate_profile_id,
+    TempFileGuard, atomic_write_no_symlink, compute_file_sha256, compute_sha256_hex,
+    ensure_dir_no_symlink, ensure_regular_target_no_symlink, read_optional_string_no_symlink,
+    reject_if_symlink, remove_file_no_symlink, validate_profile_id,
 };
-use crate::merge::{merge_and_protect_config, validate_profile_yaml};
+use crate::merge::{ControllerLockMode, merge_and_apply_controller_lock, validate_profile_yaml};
 use crate::time::now_rfc3339_utc;
 use crate::userinfo::parse_subscription_userinfo;
 use crate::validator::run_concord_validate;
@@ -40,6 +40,18 @@ pub struct ProfileStoreConfig {
     pub controller_secret: String,
 }
 
+impl ProfileStoreConfig {
+    /// 路线 2 宿主托管模式配置辅助构造方法（不绑定 HTTP 外部控制器）。
+    pub fn daemon_hosted(paths: StorePaths, concord_bin: PathBuf) -> Self {
+        Self {
+            paths,
+            concord_bin,
+            controller_addr: String::new(),
+            controller_secret: String::new(),
+        }
+    }
+}
+
 struct DownloadedSubscription {
     body: String,
     userinfo: Option<SubscriptionUserInfo>,
@@ -47,6 +59,7 @@ struct DownloadedSubscription {
 
 struct StoreInner {
     config: ProfileStoreConfig,
+    controller_lock: ControllerLockMode,
     http_client: Result<Client, String>,
     /// 串行化对 `profiles.json` 与 `active.yaml` 的读写切换，防止并发任务导致元数据与落盘文件漂移。
     io_lock: Mutex<()>,
@@ -61,6 +74,22 @@ pub struct FileProfileStore {
 
 impl FileProfileStore {
     pub fn new(config: ProfileStoreConfig) -> Self {
+        let controller_lock = ControllerLockMode::Enforce {
+            controller_addr: config.controller_addr.clone(),
+            secret: config.controller_secret.clone(),
+        };
+        Self::with_mode(config, controller_lock)
+    }
+
+    /// 构造路线 2 宿主托管模式下的 `FileProfileStore`（自动剥离远端订阅中的外部 HTTP 控制器配置）。
+    pub fn new_daemon_hosted(paths: StorePaths, concord_bin: PathBuf) -> Self {
+        Self::with_mode(
+            ProfileStoreConfig::daemon_hosted(paths, concord_bin),
+            ControllerLockMode::StripExternalController,
+        )
+    }
+
+    fn with_mode(config: ProfileStoreConfig, controller_lock: ControllerLockMode) -> Self {
         let http_client = Client::builder()
             .timeout(HTTP_TIMEOUT)
             .user_agent(DEFAULT_SUBSCRIPTION_USER_AGENT)
@@ -70,11 +99,24 @@ impl FileProfileStore {
         Self {
             inner: Arc::new(StoreInner {
                 config,
+                controller_lock,
                 http_client,
                 io_lock: Mutex::new(()),
                 allow_payload_fallback: false,
             }),
         }
+    }
+
+    /// 显式切换外部控制器锁定策略（`Enforce` 或 `StripExternalController`）。
+    pub fn with_controller_lock(mut self, mode: ControllerLockMode) -> Self {
+        let inner = Arc::make_mut(&mut self.inner);
+        inner.controller_lock = mode;
+        self
+    }
+
+    /// 便捷切换到路线 2 宿主托管剥离模式（不注入并主动剥离 `external-controller` / `secret`）。
+    pub fn strip_external_controller(self) -> Self {
+        self.with_controller_lock(ControllerLockMode::StripExternalController)
     }
 
     /// 显式开启无写权限时的安全降级：当 `active_config_path` 所在目录报 `PermissionDenied` 时，
@@ -87,6 +129,51 @@ impl FileProfileStore {
 
     pub fn config(&self) -> &ProfileStoreConfig {
         &self.inner.config
+    }
+
+    pub fn controller_lock(&self) -> &ControllerLockMode {
+        &self.inner.controller_lock
+    }
+
+    /// 读取已落盘的 `active_config_path` 并返回 `(path, sha256_hex)`，供 `cordd` 启动时传给 `config.apply`。
+    pub async fn active_config_with_sha256(&self) -> Result<(PathBuf, String), ProfileStoreError> {
+        let active_path = self.paths().active_config_path.clone();
+        let config_dir = self.paths().config_dir.clone();
+        tokio::task::spawn_blocking(move || {
+            reject_if_symlink(&config_dir)?;
+            let digest = compute_file_sha256(&active_path)?;
+            Ok((active_path, digest))
+        })
+        .await
+        .map_err(|err| ProfileStoreError::InvalidYaml {
+            message: format!("active config sha256 task panicked: {err}"),
+        })?
+    }
+
+    /// 合并、校验并原子落盘指定配置，返回 `(active_config_path, sha256_hex, validation_report)`，
+    /// 供 `cordd` 直接调用 Concord `config.apply` 的 `whole { path, sha256 }`。
+    pub async fn build_active_config_with_sha256(
+        &self,
+        id: &str,
+    ) -> Result<(PathBuf, String, ProfileValidationReport), BackendError> {
+        let (source, report) = self.build_active_config(id).await?;
+        match source {
+            ConfigReloadSource::Path(path) => {
+                let digest = tokio::task::spawn_blocking({
+                    let path_clone = path.clone();
+                    move || compute_file_sha256(&path_clone)
+                })
+                .await
+                .map_err(|err| ProfileStoreError::InvalidYaml {
+                    message: format!("active config sha256 task panicked: {err}"),
+                })??;
+                Ok((path, digest, report))
+            }
+            ConfigReloadSource::Payload(payload) => {
+                let digest = compute_sha256_hex(payload.as_bytes());
+                Ok((self.paths().active_config_path.clone(), digest, report))
+            }
+        }
     }
 
     fn paths(&self) -> &StorePaths {
@@ -222,19 +309,17 @@ impl FileProfileStore {
         let state_dir = self.paths().state_dir.clone();
         let config_dir = self.paths().config_dir.clone();
         let overrides_path = self.paths().overrides_path();
-        let controller_addr = self.inner.config.controller_addr.clone();
-        let controller_secret = self.inner.config.controller_secret.clone();
+        let controller_lock = self.inner.controller_lock.clone();
         let id_owned = id.to_owned();
 
         tokio::task::spawn_blocking(move || {
             let source_yaml = read_optional_string_no_symlink(&state_dir, &source_path)?
                 .ok_or(ProfileStoreError::NotFound { id: id_owned })?;
             let overrides_yaml = read_optional_string_no_symlink(&config_dir, &overrides_path)?;
-            merge_and_protect_config(
+            merge_and_apply_controller_lock(
                 &source_yaml,
                 overrides_yaml.as_deref(),
-                &controller_addr,
-                &controller_secret,
+                &controller_lock,
             )
         })
         .await
@@ -248,6 +333,7 @@ impl Clone for StoreInner {
     fn clone(&self) -> Self {
         Self {
             config: self.config.clone(),
+            controller_lock: self.controller_lock.clone(),
             http_client: self.http_client.clone(),
             io_lock: Mutex::new(()),
             allow_payload_fallback: self.allow_payload_fallback,

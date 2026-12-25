@@ -5,7 +5,7 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
-use crate::BackendError;
+use crate::{BackendCapabilities, BackendError};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CoreVersion {
@@ -22,7 +22,9 @@ pub enum TunnelMode {
     Direct,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum LogLevel {
     Debug,
@@ -858,4 +860,179 @@ pub struct ServiceProbeResult {
     pub url: String,
     pub delay_ms: Option<u32>,
     pub ok: bool,
+}
+
+/// 路线 2 守护进程上报的内核运行态与精确启动元信息。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CoreRuntimeInfo {
+    #[serde(default)]
+    pub engine_state: String,
+    #[serde(default)]
+    pub started_at_unix: Option<u64>,
+    #[serde(default)]
+    pub faults: Vec<String>,
+    #[serde(default)]
+    pub config_seq: u64,
+    #[serde(default)]
+    pub backend_mode: String,
+    #[serde(default)]
+    pub capabilities: BackendCapabilities,
+}
+
+/// 「请求」页抓包概览聚合统计（供路线 2 增量连接流与 MITM 能力填充）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CaptureOverview {
+    #[serde(default)]
+    pub http_requests: u64,
+    #[serde(default)]
+    pub failed_requests: u64,
+    #[serde(default)]
+    pub total_closed_connections: u64,
+    #[serde(default)]
+    pub mitm_enabled: bool,
+}
+
+/// Tailnet / Tailscale 虚拟组网运行状态（保留 `Unknown` 向前兼容上游新状态）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TailnetState {
+    Running,
+    #[default]
+    Stopped,
+    Starting,
+    NeedsLogin,
+    NeedsApproval,
+    Failed,
+    Unknown(String),
+}
+
+impl TailnetState {
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Running => "running",
+            Self::Stopped => "stopped",
+            Self::Starting => "starting",
+            Self::NeedsLogin => "needsLogin",
+            Self::NeedsApproval => "needsApproval",
+            Self::Failed => "failed",
+            Self::Unknown(raw) => raw,
+        }
+    }
+
+    pub fn from_raw(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "running" => Self::Running,
+            "stopped" => Self::Stopped,
+            "starting" => Self::Starting,
+            "needslogin" | "needs_login" | "needs-login" => Self::NeedsLogin,
+            "needsapproval" | "needs_approval" | "needs-approval" => Self::NeedsApproval,
+            "failed" => Self::Failed,
+            _ => Self::Unknown(raw.trim().to_owned()),
+        }
+    }
+}
+
+impl fmt::Display for TailnetState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Tailnet 对端节点详情。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TailnetPeer {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub dns_name: String,
+    #[serde(default)]
+    pub ips: Vec<String>,
+    #[serde(default)]
+    pub online: bool,
+    #[serde(default)]
+    pub active: bool,
+    #[serde(default)]
+    pub direct: bool,
+    #[serde(default)]
+    pub relay: Option<String>,
+    #[serde(default)]
+    pub exit_node: bool,
+    #[serde(default)]
+    pub exit_node_option: bool,
+    #[serde(default)]
+    pub rx_bytes: u64,
+    #[serde(default)]
+    pub tx_bytes: u64,
+}
+
+/// Tailnet / Tailscale 整体运行状态与对端列表。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TailnetStatus {
+    #[serde(default)]
+    pub network: String,
+    #[serde(default)]
+    pub state: TailnetState,
+    #[serde(default)]
+    pub login_url: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub own_ips: Vec<String>,
+    #[serde(default)]
+    pub exit_node: Option<String>,
+    #[serde(default)]
+    pub peers: Vec<TailnetPeer>,
+}
+
+/// MITM CA 证书元信息。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MitmCaInfo {
+    #[serde(default)]
+    pub installed: bool,
+    #[serde(default)]
+    pub subject: Option<String>,
+    #[serde(default)]
+    pub fingerprint: Option<String>,
+    #[serde(default)]
+    pub not_after: Option<String>,
+}
+
+/// 单条 MITM HTTPS 抓包请求/响应摘要。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MitmExchangeSummary {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub method: String,
+    #[serde(default)]
+    pub host: String,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub status: Option<u16>,
+    #[serde(default)]
+    pub duration_ms: Option<u32>,
+    #[serde(default)]
+    pub timestamp: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+/// MITM 抓包总体状态、CA 信息与近期请求摘要。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MitmStatus {
+    #[serde(default)]
+    pub capture_enabled: bool,
+    #[serde(default)]
+    pub total_exchanges: u64,
+    #[serde(default)]
+    pub failed_exchanges: u64,
+    #[serde(default)]
+    pub ca: Option<MitmCaInfo>,
+    #[serde(default)]
+    pub recent_exchanges: Vec<MitmExchangeSummary>,
 }

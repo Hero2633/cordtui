@@ -12,6 +12,7 @@ use crate::backend::{BackendCapabilities, CoreBackend, StreamEvent, StreamSubscr
 use crate::error::BackendError;
 use crate::model::*;
 use crate::profile::{ProfileEntry, ProfileStore, ProfileValidationReport, ValidationWarning};
+use crate::stats::{DnsQueryRecord, TrafficRange, TrafficStatsReport};
 use crate::sysproxy::{SystemProxyController, SystemProxyStatus};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,6 +46,18 @@ pub enum MockCall {
     ProbeExitIp,
     ProbeServiceDelay(String, String, u32),
     LocalIntranetIp,
+    RuntimeInfo,
+    CaptureOverview,
+    SubscribeDns,
+    RecentDnsQueries(usize),
+    SubscribeProxies,
+    TrafficReport(TrafficRange, i32),
+    TailnetStatus,
+    SubscribeTailnet,
+    SetTailnetExitNode(Option<String>),
+    MitmStatus,
+    SetMitmCapture(bool),
+    MitmGenerateCa,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -59,6 +72,12 @@ pub struct MockSnapshot {
     pub exit_ip: Option<ExitIpInfo>,
     pub intranet_ip: Option<String>,
     pub service_probes: HashMap<String, u32>,
+    pub runtime_info: Option<CoreRuntimeInfo>,
+    pub capture_overview: Option<CaptureOverview>,
+    pub recent_dns: Vec<DnsQueryRecord>,
+    pub traffic_report: Option<TrafficStatsReport>,
+    pub tailnet: Option<TailnetStatus>,
+    pub mitm: Option<MitmStatus>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -122,8 +141,8 @@ async fn publish<T: Clone>(listeners: Vec<Listener<T>>, event: StreamEvent<T>) {
     }
 }
 
-#[derive(Default)]
 struct State {
+    capabilities: BackendCapabilities,
     snapshot: MockSnapshot,
     calls: Vec<MockCall>,
     errors: VecDeque<BackendError>,
@@ -132,6 +151,28 @@ struct State {
     memory: Vec<Listener<MemorySample>>,
     connections: Vec<Listener<ConnectionSnapshot>>,
     logs: Vec<Listener<LogEntry>>,
+    dns: Vec<Listener<DnsQueryRecord>>,
+    proxies: Vec<Listener<ProxyCatalog>>,
+    tailnet: Vec<Listener<TailnetStatus>>,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            capabilities: BackendCapabilities::rest_standalone(),
+            snapshot: MockSnapshot::default(),
+            calls: Vec::new(),
+            errors: VecDeque::new(),
+            delays: HashMap::new(),
+            traffic: Vec::new(),
+            memory: Vec::new(),
+            connections: Vec::new(),
+            logs: Vec::new(),
+            dns: Vec::new(),
+            proxies: Vec::new(),
+            tailnet: Vec::new(),
+        }
+    }
 }
 
 impl State {
@@ -153,6 +194,9 @@ struct PublishLocks {
     memory: AsyncMutex<()>,
     connections: AsyncMutex<()>,
     logs: AsyncMutex<()>,
+    dns: AsyncMutex<()>,
+    proxies: AsyncMutex<()>,
+    tailnet: AsyncMutex<()>,
 }
 
 #[derive(Clone, Default)]
@@ -174,6 +218,103 @@ impl MockBackend {
             })),
             publish_locks: Arc::default(),
         }
+    }
+
+    pub fn with_capabilities(self, capabilities: BackendCapabilities) -> Self {
+        lock(&self.state).capabilities = capabilities;
+        self
+    }
+
+    pub fn set_capabilities(&self, capabilities: BackendCapabilities) {
+        lock(&self.state).capabilities = capabilities;
+    }
+
+    pub fn with_daemon_sample_data() -> Self {
+        let backend =
+            Self::with_sample_data().with_capabilities(BackendCapabilities::daemon_native());
+        {
+            let mut state = lock(&backend.state);
+            state.snapshot.runtime_info = Some(CoreRuntimeInfo {
+                engine_state: "running".into(),
+                started_at_unix: Some(1_700_000_000),
+                faults: Vec::new(),
+                config_seq: 1,
+                backend_mode: "daemon".into(),
+                capabilities: BackendCapabilities::daemon_native(),
+            });
+            state.snapshot.capture_overview = Some(CaptureOverview {
+                http_requests: 12,
+                failed_requests: 1,
+                total_closed_connections: 8,
+                mitm_enabled: false,
+            });
+            state.snapshot.recent_dns = vec![DnsQueryRecord {
+                id: 1,
+                domain: "example.com".into(),
+                record_type: "A".into(),
+                answers: vec!["192.0.2.1".into()],
+                delay_ms: 14,
+                cached: false,
+                route_tag: "DIRECT".into(),
+                timestamp_rfc3339: "2025-01-01T00:00:00Z".into(),
+            }];
+            state.snapshot.traffic_report = Some(TrafficStatsReport {
+                range: TrafficRange::Day,
+                period_label: "2025-01-01".into(),
+                total_bytes: 3072,
+                download_bytes: 2048,
+                upload_bytes: 1024,
+                proxy_bytes: 2560,
+                direct_bytes: 512,
+                proxy_ratio_percent: 83,
+                ..TrafficStatsReport::default()
+            });
+            state.snapshot.tailnet = Some(TailnetStatus {
+                network: "tailscale".into(),
+                state: TailnetState::Running,
+                login_url: None,
+                error: None,
+                name: Some("cordtui-node".into()),
+                own_ips: vec!["100.64.0.10".into()],
+                exit_node: None,
+                peers: vec![TailnetPeer {
+                    id: "peer-1".into(),
+                    name: "exit-sg".into(),
+                    dns_name: "exit-sg.example.ts.net".into(),
+                    ips: vec!["100.64.0.20".into()],
+                    online: true,
+                    active: true,
+                    direct: true,
+                    relay: None,
+                    exit_node: false,
+                    exit_node_option: true,
+                    rx_bytes: 4096,
+                    tx_bytes: 2048,
+                }],
+            });
+            state.snapshot.mitm = Some(MitmStatus {
+                capture_enabled: false,
+                total_exchanges: 12,
+                failed_exchanges: 1,
+                ca: Some(MitmCaInfo {
+                    installed: true,
+                    subject: Some("CN=cordtui-mitm".into()),
+                    fingerprint: Some("00:11:22:33".into()),
+                    not_after: Some("2030-01-01T00:00:00Z".into()),
+                }),
+                recent_exchanges: vec![MitmExchangeSummary {
+                    id: "ex-1".into(),
+                    method: "GET".into(),
+                    host: "example.com".into(),
+                    path: "/health".into(),
+                    status: Some(200),
+                    duration_ms: Some(18),
+                    timestamp: Some("2025-01-01T00:00:00Z".into()),
+                    error: None,
+                }],
+            });
+        }
+        backend
     }
 
     pub fn with_sample_data() -> Self {
@@ -257,6 +398,7 @@ impl MockBackend {
                 ("YouTube".into(), 55),
                 ("OpenAI".into(), 95),
             ]),
+            ..MockSnapshot::default()
         })
     }
 
@@ -281,6 +423,30 @@ impl MockBackend {
             .snapshot
             .service_probes
             .insert(name.into(), delay_ms);
+    }
+
+    pub fn set_runtime_info(&self, info: Option<CoreRuntimeInfo>) {
+        lock(&self.state).snapshot.runtime_info = info;
+    }
+
+    pub fn set_capture_overview(&self, overview: Option<CaptureOverview>) {
+        lock(&self.state).snapshot.capture_overview = overview;
+    }
+
+    pub fn set_recent_dns(&self, records: Vec<DnsQueryRecord>) {
+        lock(&self.state).snapshot.recent_dns = records;
+    }
+
+    pub fn set_traffic_report(&self, report: Option<TrafficStatsReport>) {
+        lock(&self.state).snapshot.traffic_report = report;
+    }
+
+    pub fn set_tailnet_status(&self, status: Option<TailnetStatus>) {
+        lock(&self.state).snapshot.tailnet = status;
+    }
+
+    pub fn set_mitm_status(&self, status: Option<MitmStatus>) {
+        lock(&self.state).snapshot.mitm = status;
     }
 
     pub fn queue_error(&self, error: BackendError) {
@@ -321,6 +487,18 @@ impl MockBackend {
         prune(&mut lock(&self.state).logs)
     }
 
+    pub fn active_dns_subscriptions(&self) -> usize {
+        prune(&mut lock(&self.state).dns)
+    }
+
+    pub fn active_proxies_subscriptions(&self) -> usize {
+        prune(&mut lock(&self.state).proxies)
+    }
+
+    pub fn active_tailnet_subscriptions(&self) -> usize {
+        prune(&mut lock(&self.state).tailnet)
+    }
+
     pub async fn push_traffic(&self, event: impl Into<StreamEvent<TrafficSample>>) {
         let _guard = self.publish_locks.traffic.lock().await;
         let event = event.into();
@@ -358,12 +536,51 @@ impl MockBackend {
         }
         publish(listeners, event).await;
     }
+
+    pub async fn push_dns(&self, event: impl Into<StreamEvent<DnsQueryRecord>>) {
+        let _guard = self.publish_locks.dns.lock().await;
+        let event = event.into();
+        let listeners = {
+            let mut state = lock(&self.state);
+            if let StreamEvent::Data(record) = &event {
+                state.snapshot.recent_dns.insert(0, record.clone());
+            }
+            recipients(&mut state.dns, &event)
+        };
+        publish(listeners, event).await;
+    }
+
+    pub async fn push_proxies(&self, event: impl Into<StreamEvent<ProxyCatalog>>) {
+        let _guard = self.publish_locks.proxies.lock().await;
+        let event = event.into();
+        let listeners = {
+            let mut state = lock(&self.state);
+            if let StreamEvent::Data(catalog) = &event {
+                state.snapshot.proxies.clone_from(catalog);
+            }
+            recipients(&mut state.proxies, &event)
+        };
+        publish(listeners, event).await;
+    }
+
+    pub async fn push_tailnet(&self, event: impl Into<StreamEvent<TailnetStatus>>) {
+        let _guard = self.publish_locks.tailnet.lock().await;
+        let event = event.into();
+        let listeners = {
+            let mut state = lock(&self.state);
+            if let StreamEvent::Data(status) = &event {
+                state.snapshot.tailnet = Some(status.clone());
+            }
+            recipients(&mut state.tailnet, &event)
+        };
+        publish(listeners, event).await;
+    }
 }
 
 #[async_trait]
 impl CoreBackend for MockBackend {
     fn capabilities(&self) -> BackendCapabilities {
-        BackendCapabilities::rest_standalone()
+        lock(&self.state).capabilities
     }
 
     async fn version(&self) -> Result<CoreVersion, BackendError> {
@@ -633,6 +850,151 @@ impl CoreBackend for MockBackend {
             return None;
         };
         state.snapshot.intranet_ip.clone()
+    }
+
+    async fn runtime_info(&self) -> Result<CoreRuntimeInfo, BackendError> {
+        let state = self.begin(MockCall::RuntimeInfo)?;
+        if !state.capabilities.supports_core_uptime && state.snapshot.runtime_info.is_none() {
+            return Err(BackendError::Unsupported("core runtime info"));
+        }
+        Ok(state
+            .snapshot
+            .runtime_info
+            .clone()
+            .unwrap_or_else(|| CoreRuntimeInfo {
+                engine_state: "running".into(),
+                started_at_unix: Some(1_700_000_000),
+                faults: Vec::new(),
+                config_seq: 0,
+                backend_mode: "daemon".into(),
+                capabilities: state.capabilities,
+            }))
+    }
+
+    async fn capture_overview(&self) -> Result<CaptureOverview, BackendError> {
+        let state = self.begin(MockCall::CaptureOverview)?;
+        if !state.capabilities.supports_incremental_streams
+            && !state.capabilities.supports_mitm
+            && state.snapshot.capture_overview.is_none()
+        {
+            return Err(BackendError::Unsupported("capture overview"));
+        }
+        Ok(state.snapshot.capture_overview.unwrap_or_default())
+    }
+
+    async fn subscribe_dns(&self) -> Result<StreamSubscription<DnsQueryRecord>, BackendError> {
+        let mut state = self.begin(MockCall::SubscribeDns)?;
+        if !state.capabilities.supports_dns_watch {
+            return Err(BackendError::Unsupported("dns watch"));
+        }
+        Ok(subscribe(&mut state.dns, None))
+    }
+
+    async fn recent_dns_queries(&self, limit: usize) -> Result<Vec<DnsQueryRecord>, BackendError> {
+        let state = self.begin(MockCall::RecentDnsQueries(limit))?;
+        if !state.capabilities.supports_dns_watch && state.snapshot.recent_dns.is_empty() {
+            return Err(BackendError::Unsupported("recent dns queries"));
+        }
+        Ok(state
+            .snapshot
+            .recent_dns
+            .iter()
+            .take(limit)
+            .cloned()
+            .collect())
+    }
+
+    async fn subscribe_proxies(&self) -> Result<StreamSubscription<ProxyCatalog>, BackendError> {
+        let mut state = self.begin(MockCall::SubscribeProxies)?;
+        if !state.capabilities.supports_incremental_streams {
+            return Err(BackendError::Unsupported("proxy watch"));
+        }
+        Ok(subscribe(&mut state.proxies, None))
+    }
+
+    async fn traffic_report(
+        &self,
+        range: TrafficRange,
+        period_offset: i32,
+    ) -> Result<TrafficStatsReport, BackendError> {
+        let state = self.begin(MockCall::TrafficReport(range, period_offset))?;
+        if !state.capabilities.supports_persistent_traffic
+            && state.snapshot.traffic_report.is_none()
+        {
+            return Err(BackendError::Unsupported("persistent traffic report"));
+        }
+        let mut report = state.snapshot.traffic_report.clone().unwrap_or_default();
+        report.range = range;
+        Ok(report)
+    }
+
+    async fn tailnet_status(&self) -> Result<TailnetStatus, BackendError> {
+        let state = self.begin(MockCall::TailnetStatus)?;
+        if !state.capabilities.supports_tailnet && state.snapshot.tailnet.is_none() {
+            return Err(BackendError::Unsupported("tailnet"));
+        }
+        Ok(state.snapshot.tailnet.clone().unwrap_or_default())
+    }
+
+    async fn subscribe_tailnet(&self) -> Result<StreamSubscription<TailnetStatus>, BackendError> {
+        let mut state = self.begin(MockCall::SubscribeTailnet)?;
+        if !state.capabilities.supports_tailnet {
+            return Err(BackendError::Unsupported("tailnet watch"));
+        }
+        Ok(subscribe(&mut state.tailnet, None))
+    }
+
+    async fn set_tailnet_exit_node(&self, node: Option<&str>) -> Result<(), BackendError> {
+        let mut state = self.begin(MockCall::SetTailnetExitNode(node.map(ToOwned::to_owned)))?;
+        if !state.capabilities.supports_tailnet {
+            return Err(BackendError::Unsupported("tailnet exit node"));
+        }
+        let status = state
+            .snapshot
+            .tailnet
+            .get_or_insert_with(TailnetStatus::default);
+        status.exit_node = node.map(ToOwned::to_owned);
+        for peer in &mut status.peers {
+            peer.exit_node = node.is_some_and(|target| peer.id == target || peer.name == target);
+        }
+        Ok(())
+    }
+
+    async fn mitm_status(&self) -> Result<MitmStatus, BackendError> {
+        let state = self.begin(MockCall::MitmStatus)?;
+        if !state.capabilities.supports_mitm && state.snapshot.mitm.is_none() {
+            return Err(BackendError::Unsupported("mitm"));
+        }
+        Ok(state.snapshot.mitm.clone().unwrap_or_default())
+    }
+
+    async fn set_mitm_capture(&self, enabled: bool) -> Result<(), BackendError> {
+        let mut state = self.begin(MockCall::SetMitmCapture(enabled))?;
+        if !state.capabilities.supports_mitm {
+            return Err(BackendError::Unsupported("mitm capture"));
+        }
+        let mitm = state.snapshot.mitm.get_or_insert_with(MitmStatus::default);
+        mitm.capture_enabled = enabled;
+        if let Some(overview) = state.snapshot.capture_overview.as_mut() {
+            overview.mitm_enabled = enabled;
+        }
+        Ok(())
+    }
+
+    async fn mitm_generate_ca(&self) -> Result<MitmCaInfo, BackendError> {
+        let mut state = self.begin(MockCall::MitmGenerateCa)?;
+        if !state.capabilities.supports_mitm {
+            return Err(BackendError::Unsupported("mitm ca generation"));
+        }
+        let ca = MitmCaInfo {
+            installed: true,
+            subject: Some("CN=cordtui-mock-ca".into()),
+            fingerprint: Some("aa:bb:cc:dd".into()),
+            not_after: Some("2035-01-01T00:00:00Z".into()),
+        };
+        let mitm = state.snapshot.mitm.get_or_insert_with(MitmStatus::default);
+        mitm.ca = Some(ca.clone());
+        Ok(ca)
     }
 }
 

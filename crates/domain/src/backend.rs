@@ -1,14 +1,16 @@
 use std::collections::HashMap;
 
 use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::error::BackendError;
 use crate::model::*;
+use crate::stats::{DnsQueryRecord, TrafficRange, TrafficStatsReport};
 
 /// 标识当前后端实现所支持的能力边界，供 UI 动态启用/隐藏功能。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BackendCapabilities {
     pub supports_tun_toggle: bool,
     pub supports_config_reload: bool,
@@ -16,6 +18,10 @@ pub struct BackendCapabilities {
     pub supports_dns_watch: bool,
     pub supports_mitm: bool,
     pub supports_tailnet: bool,
+    #[serde(default)]
+    pub supports_persistent_traffic: bool,
+    #[serde(default)]
+    pub supports_core_uptime: bool,
 }
 
 impl BackendCapabilities {
@@ -33,6 +39,8 @@ impl BackendCapabilities {
             supports_dns_watch: true,
             supports_mitm: true,
             supports_tailnet: true,
+            supports_persistent_traffic: true,
+            supports_core_uptime: true,
             ..Self::rest_standalone()
         }
     }
@@ -167,5 +175,57 @@ pub trait CoreBackend: Send + Sync {
 
     async fn local_intranet_ip(&self) -> Option<String> {
         None
+    }
+
+    async fn runtime_info(&self) -> Result<CoreRuntimeInfo, BackendError> {
+        Err(BackendError::Unsupported("core runtime info"))
+    }
+
+    async fn capture_overview(&self) -> Result<CaptureOverview, BackendError> {
+        Err(BackendError::Unsupported("capture overview"))
+    }
+
+    async fn subscribe_dns(&self) -> Result<StreamSubscription<DnsQueryRecord>, BackendError> {
+        Err(BackendError::Unsupported("dns watch"))
+    }
+
+    async fn recent_dns_queries(&self, _limit: usize) -> Result<Vec<DnsQueryRecord>, BackendError> {
+        Err(BackendError::Unsupported("recent dns queries"))
+    }
+
+    async fn subscribe_proxies(&self) -> Result<StreamSubscription<ProxyCatalog>, BackendError> {
+        Err(BackendError::Unsupported("proxy watch"))
+    }
+
+    async fn traffic_report(
+        &self,
+        _range: TrafficRange,
+        _period_offset: i32,
+    ) -> Result<TrafficStatsReport, BackendError> {
+        Err(BackendError::Unsupported("persistent traffic report"))
+    }
+
+    async fn tailnet_status(&self) -> Result<TailnetStatus, BackendError> {
+        Err(BackendError::Unsupported("tailnet"))
+    }
+
+    async fn subscribe_tailnet(&self) -> Result<StreamSubscription<TailnetStatus>, BackendError> {
+        Err(BackendError::Unsupported("tailnet watch"))
+    }
+
+    async fn set_tailnet_exit_node(&self, _node: Option<&str>) -> Result<(), BackendError> {
+        Err(BackendError::Unsupported("tailnet exit node"))
+    }
+
+    async fn mitm_status(&self) -> Result<MitmStatus, BackendError> {
+        Err(BackendError::Unsupported("mitm"))
+    }
+
+    async fn set_mitm_capture(&self, _enabled: bool) -> Result<(), BackendError> {
+        Err(BackendError::Unsupported("mitm capture"))
+    }
+
+    async fn mitm_generate_ca(&self) -> Result<MitmCaInfo, BackendError> {
+        Err(BackendError::Unsupported("mitm ca generation"))
     }
 }

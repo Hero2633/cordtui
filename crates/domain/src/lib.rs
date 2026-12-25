@@ -2,6 +2,7 @@
 //! 本 crate 严禁引入任何网络传输、文件系统实现或终端 UI 依赖。
 
 pub mod backend;
+pub mod daemon_proto;
 pub mod error;
 pub mod mock;
 pub mod model;
@@ -10,6 +11,10 @@ pub mod stats;
 pub mod sysproxy;
 
 pub use backend::{BackendCapabilities, CoreBackend, StreamEvent, StreamSubscription};
+pub use daemon_proto::{
+    CTL_PROTOCOL_VERSION, CtlEnvelope, CtlError, CtlMessage, CtlRequest, CtlResponse,
+    CtlStreamEvent, CtlStreamFrame, CtlStreamKind,
+};
 pub use error::BackendError;
 pub use mock::{
     MockBackend, MockCall, MockProfileStore, MockSnapshot, MockSystemProxyController,

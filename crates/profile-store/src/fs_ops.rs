@@ -1,7 +1,9 @@
 use std::fs::{self, File, OpenOptions};
-use std::io::{ErrorKind, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+
+use sha2::{Digest, Sha256};
 
 use crate::error::ProfileStoreError;
 
@@ -306,6 +308,51 @@ pub(crate) fn atomic_write_no_symlink(
         .unwrap_or("cordtui");
     let guard = TempFileGuard::create_in(&parent, prefix, bytes)?;
     guard.persist_to(target)
+}
+
+/// 计算字节切片的 SHA-256 小写十六进制摘要（64 位十六进制字符）。
+pub fn compute_sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    hex::encode(digest)
+}
+
+/// 拒绝符号链接地分块读取文件并计算其 SHA-256 小写十六进制摘要，
+/// 供 `cordd` 调用 Concord `config.apply` 的 `whole { path, sha256 }` 使用。
+pub fn compute_file_sha256(path: &Path) -> Result<String, ProfileStoreError> {
+    let meta = fs::symlink_metadata(path).map_err(|err| ProfileStoreError::from_io(path, err))?;
+    if meta.file_type().is_symlink() {
+        return Err(ProfileStoreError::SymlinkRejected {
+            path: path.to_path_buf(),
+        });
+    }
+    if !meta.is_file() {
+        return Err(ProfileStoreError::InvalidInput {
+            message: format!("expected regular file at '{}'", path.display()),
+        });
+    }
+    let mut file = File::open(path).map_err(|err| ProfileStoreError::from_io(path, err))?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 16 * 1024];
+    loop {
+        let n = file
+            .read(&mut buf)
+            .map_err(|err| ProfileStoreError::from_io(path, err))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hex::encode(hasher.finalize()))
+}
+
+/// 异步计算常规文件的 SHA-256 小写十六进制摘要（在 `spawn_blocking` 池中执行，零阻塞异步运行时）。
+pub async fn compute_file_sha256_async(path: &Path) -> Result<String, ProfileStoreError> {
+    let target = path.to_path_buf();
+    tokio::task::spawn_blocking(move || compute_file_sha256(&target))
+        .await
+        .map_err(|err| ProfileStoreError::InvalidYaml {
+            message: format!("sha256 task panicked: {err}"),
+        })?
 }
 
 #[cfg(unix)]

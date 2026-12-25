@@ -987,3 +987,121 @@ exit 0
     assert!(!report.has_warnings());
     assert!(!has_tmp_files(&sources_dir));
 }
+
+#[tokio::test]
+async fn strip_external_controller_removes_remote_and_override_controller_keys() {
+    let dir = TestDir::new("strip-controller");
+    let fake_concord =
+        dir.write_fake_concord("bin/fake-concord", "echo '{\"warnings\":[]}'\nexit 0\n");
+
+    let store = FileProfileStore::new_daemon_hosted(dir.store_paths(), fake_concord);
+    assert_eq!(
+        store.controller_lock(),
+        &cordtui_profile_store::ControllerLockMode::StripExternalController
+    );
+
+    // 原始订阅与 overrides.yaml 均含 external-controller / secret，宿主模式下应全部剥离。
+    let src_yaml = concat!(
+        "mixed-port: 7890\n",
+        "mode: rule\n",
+        "external-controller: 0.0.0.0:9090\n",
+        "external-controller-tls: 0.0.0.0:9443\n",
+        "secret: remote-secret\n",
+        "proxies:\n",
+        "  - name: demo-node\n",
+        "    type: direct\n"
+    );
+    let src_file = dir.write_file("input/hosted.yaml", src_yaml);
+    dir.write_file(
+        "config/overrides.yaml",
+        "external-controller: 127.0.0.1:9999\nsecret: override-secret\nallow-lan: true\n",
+    );
+
+    let entry = store
+        .import_local_file("Hosted", &src_file)
+        .await
+        .expect("import");
+
+    let (active_path, sha256, report) = store
+        .build_active_config_with_sha256(&entry.id)
+        .await
+        .expect("build active config with sha256");
+    assert!(!report.has_warnings());
+    assert_eq!(active_path, dir.store_paths().active_config_path);
+    assert_eq!(sha256.len(), 64);
+    assert!(
+        sha256
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    );
+
+    let rendered = fs::read_to_string(&active_path).expect("read active.yaml");
+    assert_eq!(
+        sha256,
+        cordtui_profile_store::compute_sha256_hex(rendered.as_bytes())
+    );
+
+    let parsed: serde_yaml_ng::Value = serde_yaml_ng::from_str(&rendered).expect("parse yaml");
+    let map = parsed.as_mapping().expect("root mapping");
+    assert!(
+        !map.contains_key(serde_yaml_ng::Value::String("external-controller".into())),
+        "external-controller must be stripped in daemon hosted mode"
+    );
+    assert!(
+        !map.contains_key(serde_yaml_ng::Value::String(
+            "external-controller-tls".into()
+        )),
+        "external-controller-tls must be stripped in daemon hosted mode"
+    );
+    assert!(
+        !map.contains_key(serde_yaml_ng::Value::String("secret".into())),
+        "secret must be stripped in daemon hosted mode"
+    );
+    assert_eq!(
+        map.get(serde_yaml_ng::Value::String("allow-lan".into()))
+            .and_then(serde_yaml_ng::Value::as_bool),
+        Some(true)
+    );
+
+    // active_config_with_sha256 应返回一致路径与摘要。
+    let (loaded_path, loaded_sha) = store
+        .active_config_with_sha256()
+        .await
+        .expect("active_config_with_sha256");
+    assert_eq!(loaded_path, active_path);
+    assert_eq!(loaded_sha, sha256);
+}
+
+#[tokio::test]
+async fn compute_file_sha256_matches_known_vector_and_rejects_symlink() {
+    let dir = TestDir::new("sha256-vector");
+    let file = dir.write_file("input/hello.txt", "hello");
+    // echo -n "hello" | sha256sum
+    let expected = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
+    assert_eq!(
+        cordtui_profile_store::compute_sha256_hex(b"hello"),
+        expected
+    );
+    assert_eq!(
+        cordtui_profile_store::compute_file_sha256(&file).expect("sync sha256"),
+        expected
+    );
+    assert_eq!(
+        cordtui_profile_store::compute_file_sha256_async(&file)
+            .await
+            .expect("async sha256"),
+        expected
+    );
+
+    #[cfg(unix)]
+    {
+        let link = dir.path.join("input/hello-link.txt");
+        std::os::unix::fs::symlink(&file, &link).expect("create symlink");
+        let err = cordtui_profile_store::compute_file_sha256(&link)
+            .expect_err("symlink must be rejected");
+        assert!(matches!(
+            err,
+            cordtui_profile_store::ProfileStoreError::SymlinkRejected { .. }
+        ));
+    }
+}

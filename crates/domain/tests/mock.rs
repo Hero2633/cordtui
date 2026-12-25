@@ -12,10 +12,13 @@ fn capability_sets() {
     assert!(rest.supports_tun_toggle && rest.supports_config_reload);
     assert!(!rest.supports_incremental_streams && !rest.supports_dns_watch);
     assert!(!rest.supports_mitm && !rest.supports_tailnet);
+    assert!(!rest.supports_persistent_traffic && !rest.supports_core_uptime);
+
     let daemon = BackendCapabilities::daemon_native();
     assert!(daemon.supports_tun_toggle && daemon.supports_config_reload);
     assert!(daemon.supports_incremental_streams && daemon.supports_dns_watch);
     assert!(daemon.supports_mitm && daemon.supports_tailnet);
+    assert!(daemon.supports_persistent_traffic && daemon.supports_core_uptime);
 }
 
 #[test]
@@ -379,5 +382,123 @@ async fn probe_methods_use_sample_data_and_audit_calls() -> Result<(), BackendEr
         .await;
     assert!(custom_res.ok);
     assert_eq!(custom_res.delay_ms, Some(27));
+    Ok(())
+}
+
+#[tokio::test]
+async fn route2_daemon_mock_methods_and_streams() -> Result<(), BackendError> {
+    // 默认 REST 能力下，路线 2 扩展方法返回 Unsupported。
+    let rest = MockBackend::new();
+    assert_eq!(rest.capabilities(), BackendCapabilities::rest_standalone());
+    assert!(matches!(
+        rest.runtime_info().await,
+        Err(BackendError::Unsupported(_))
+    ));
+    assert!(matches!(
+        rest.subscribe_dns().await,
+        Err(BackendError::Unsupported(_))
+    ));
+    assert!(matches!(
+        rest.traffic_report(TrafficRange::Day, 0).await,
+        Err(BackendError::Unsupported(_))
+    ));
+    assert!(matches!(
+        rest.tailnet_status().await,
+        Err(BackendError::Unsupported(_))
+    ));
+    assert!(matches!(
+        rest.mitm_status().await,
+        Err(BackendError::Unsupported(_))
+    ));
+
+    // Daemon 能力下全部路线 2 RPC 与按需流可用。
+    let daemon = MockBackend::with_daemon_sample_data();
+    assert_eq!(daemon.capabilities(), BackendCapabilities::daemon_native());
+
+    let runtime = daemon.runtime_info().await?;
+    assert_eq!(runtime.engine_state, "running");
+    assert_eq!(runtime.started_at_unix, Some(1_700_000_000));
+    assert_eq!(runtime.backend_mode, "daemon");
+
+    let overview = daemon.capture_overview().await?;
+    assert_eq!(overview.http_requests, 12);
+    assert!(!overview.mitm_enabled);
+
+    let report = daemon.traffic_report(TrafficRange::Week, -1).await?;
+    assert_eq!(report.range, TrafficRange::Week);
+    assert_eq!(report.total_bytes, 3072);
+
+    // Tailnet 与 exit node 变更
+    let tailnet = daemon.tailnet_status().await?;
+    assert_eq!(tailnet.state, TailnetState::Running);
+    daemon.set_tailnet_exit_node(Some("peer-1")).await?;
+    let updated_tailnet = daemon.tailnet_status().await?;
+    assert_eq!(updated_tailnet.exit_node.as_deref(), Some("peer-1"));
+    assert!(updated_tailnet.peers[0].exit_node);
+
+    // MITM 捕获开关与 CA 生成
+    daemon.set_mitm_capture(true).await?;
+    assert!(daemon.mitm_status().await?.capture_enabled);
+    assert!(daemon.capture_overview().await?.mitm_enabled);
+    let ca = daemon.mitm_generate_ca().await?;
+    assert!(ca.installed);
+    assert_eq!(
+        daemon.mitm_status().await?.ca.as_ref().map(|c| c.installed),
+        Some(true)
+    );
+
+    // DNS / Proxies / Tailnet 实时流推送与取消回收
+    let mut dns_sub = daemon.subscribe_dns().await?;
+    let mut proxy_sub = daemon.subscribe_proxies().await?;
+    let mut tailnet_sub = daemon.subscribe_tailnet().await?;
+    assert_eq!(daemon.active_dns_subscriptions(), 1);
+    assert_eq!(daemon.active_proxies_subscriptions(), 1);
+    assert_eq!(daemon.active_tailnet_subscriptions(), 1);
+
+    let dns_rec = DnsQueryRecord {
+        id: 99,
+        domain: "api.example.com".into(),
+        record_type: "AAAA".into(),
+        answers: vec!["2001:db8::1".into()],
+        delay_ms: 8,
+        cached: true,
+        route_tag: "PROXY".into(),
+        timestamp_rfc3339: "2025-01-01T00:00:01Z".into(),
+    };
+    daemon.push_dns(dns_rec.clone()).await;
+    assert_eq!(
+        dns_sub.recv().await,
+        Some(StreamEvent::Data(dns_rec.clone()))
+    );
+    let recent = daemon.recent_dns_queries(1).await?;
+    assert_eq!(recent, vec![dns_rec]);
+
+    let catalog = daemon.proxies().await?;
+    daemon.push_proxies(catalog.clone()).await;
+    assert_eq!(proxy_sub.recv().await, Some(StreamEvent::Data(catalog)));
+
+    daemon.push_tailnet(updated_tailnet.clone()).await;
+    assert_eq!(
+        tailnet_sub.recv().await,
+        Some(StreamEvent::Data(updated_tailnet))
+    );
+
+    drop(dns_sub);
+    drop(proxy_sub);
+    drop(tailnet_sub);
+    assert_eq!(daemon.active_dns_subscriptions(), 0);
+    assert_eq!(daemon.active_proxies_subscriptions(), 0);
+    assert_eq!(daemon.active_tailnet_subscriptions(), 0);
+
+    let calls = daemon.recorded_calls();
+    assert!(calls.contains(&MockCall::RuntimeInfo));
+    assert!(calls.contains(&MockCall::CaptureOverview));
+    assert!(calls.contains(&MockCall::SubscribeDns));
+    assert!(calls.contains(&MockCall::RecentDnsQueries(1)));
+    assert!(calls.contains(&MockCall::SubscribeProxies));
+    assert!(calls.contains(&MockCall::TrafficReport(TrafficRange::Week, -1)));
+    assert!(calls.contains(&MockCall::SetTailnetExitNode(Some("peer-1".into()))));
+    assert!(calls.contains(&MockCall::SetMitmCapture(true)));
+    assert!(calls.contains(&MockCall::MitmGenerateCa));
     Ok(())
 }

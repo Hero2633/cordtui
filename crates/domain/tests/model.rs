@@ -407,3 +407,50 @@ fn default_service_probes_contains_expected_four_services() {
     assert_eq!(probes[3].name, "OpenAI");
     assert_eq!(probes[3].url, "https://api.openai.com");
 }
+
+#[test]
+fn route2_models_tailnet_state_and_tolerant_serde() -> serde_json::Result<()> {
+    assert_eq!(TailnetState::from_raw("running"), TailnetState::Running);
+    assert_eq!(
+        TailnetState::from_raw("needs_login"),
+        TailnetState::NeedsLogin
+    );
+    assert_eq!(
+        TailnetState::from_raw("needsApproval"),
+        TailnetState::NeedsApproval
+    );
+    assert_eq!(
+        TailnetState::from_raw("custom-state"),
+        TailnetState::Unknown("custom-state".into())
+    );
+    assert_eq!(TailnetState::NeedsLogin.to_string(), "needsLogin");
+
+    let caps: BackendCapabilities = serde_json::from_value(json!({
+        "supports_tun_toggle": true,
+        "supports_config_reload": true,
+        "supports_incremental_streams": false,
+        "supports_dns_watch": false,
+        "supports_mitm": false,
+        "supports_tailnet": false
+    }))?;
+    assert!(!caps.supports_persistent_traffic);
+    assert!(!caps.supports_core_uptime);
+
+    let runtime: CoreRuntimeInfo = serde_json::from_value(json!({
+        "engine_state": "running",
+        "started_at_unix": 1700000000,
+        "config_seq": 5
+    }))?;
+    assert_eq!(runtime.started_at_unix, Some(1_700_000_000));
+    assert!(runtime.faults.is_empty());
+
+    let mitm: MitmStatus = serde_json::from_value(json!({
+        "capture_enabled": true,
+        "total_exchanges": 42,
+        "failed_exchanges": 2
+    }))?;
+    assert!(mitm.capture_enabled);
+    assert_eq!(mitm.total_exchanges, 42);
+    assert!(mitm.ca.is_none());
+    Ok(())
+}
