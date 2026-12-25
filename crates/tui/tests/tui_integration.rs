@@ -2254,3 +2254,225 @@ async fn route2_daemon_capabilities_unlock_all_six_views_and_on_demand_streams()
 
     executor.shutdown();
 }
+
+#[tokio::test]
+async fn dashboard_engine_toggle_route2_and_route1_guard() {
+    // 1) 路线 2：点击状态卡右侧 ON/OFF 按钮热停与热启核心引擎
+    let backend = Arc::new(MockBackend::with_daemon_sample_data());
+    let config = TuiConfig {
+        language: UiLanguage::ZhCn,
+        probe_exit_ip: false,
+        ..TuiConfig::default()
+    };
+    let mut state = AppState::new(&config, true, backend.capabilities());
+    assert!(state.capabilities.supports_engine_control);
+
+    let (tx, mut rx) = mpsc::channel(256);
+    let executor = EffectExecutor::new(backend.clone(), None, config.clone(), tx);
+    executor.dispatch(Effect::LoadInitialData);
+    drain_events(&mut state, &executor, &mut rx, 80).await;
+
+    assert!(state.connected);
+    assert!(state.is_engine_running());
+    assert!(state.core_uptime_secs().is_some());
+
+    let mut terminal = Terminal::new(TestBackend::new(140, 42)).expect("test terminal");
+    let mut hit_map = HitMap::new();
+    let mut dbl = DoubleClickTracker::new();
+    let t0 = Instant::now();
+
+    let running_frame = render_test_frame(&mut terminal, &mut state, &mut hit_map);
+    assert!(running_frame.contains("运行中"));
+    assert!(running_frame.contains("ON"));
+
+    let (toggle_x, toggle_y) = hit_map
+        .center_of(&MouseTarget::OverviewToggleEngine)
+        .expect("OverviewToggleEngine must be registered on status card badge");
+
+    // 第一次点击：ON -> OFF（触发 StopEngine）
+    let effects = state.reduce(map_mouse_event(
+        &hit_map,
+        &mut dbl,
+        mouse_click(toggle_x, toggle_y),
+        t0,
+    ));
+    executor.dispatch_all(effects);
+    drain_events(&mut state, &executor, &mut rx, 80).await;
+
+    assert!(backend.recorded_calls().contains(&MockCall::StopEngine));
+    assert!(state.connected);
+    assert!(!state.is_engine_running());
+    assert!(state.core_uptime_secs().is_none());
+
+    let stopped_frame = render_test_frame(&mut terminal, &mut state, &mut hit_map);
+    assert!(stopped_frame.contains("已停止"));
+    assert!(!stopped_frame.contains("运行中"));
+    assert!(stopped_frame.contains("OFF"));
+    assert_buffer_has_zero_forbidden_chars(&terminal, "Route2/EngineStoppedZh");
+
+    // 英文停止态文案验证
+    state.language = UiLanguage::EnUs;
+    let stopped_en = render_test_frame(&mut terminal, &mut state, &mut hit_map);
+    assert!(stopped_en.contains("Stopped"));
+    assert!(!stopped_en.contains("Running"));
+    assert!(stopped_en.contains("OFF"));
+    state.language = UiLanguage::ZhCn;
+
+    // 第二次点击：OFF -> ON（触发 StartEngine）
+    let effects = state.reduce(map_mouse_event(
+        &hit_map,
+        &mut dbl,
+        mouse_click(toggle_x, toggle_y),
+        t0 + Duration::from_millis(500),
+    ));
+    executor.dispatch_all(effects);
+    drain_events(&mut state, &executor, &mut rx, 80).await;
+
+    assert!(backend.recorded_calls().contains(&MockCall::StartEngine));
+    assert!(state.connected);
+    assert!(state.is_engine_running());
+    assert!(state.core_uptime_secs().is_some());
+
+    let restarted_frame = render_test_frame(&mut terminal, &mut state, &mut hit_map);
+    assert!(restarted_frame.contains("运行中"));
+    assert!(restarted_frame.contains("ON"));
+    executor.shutdown();
+
+    // 2) 路线 1：点击右侧 ON 按钮仅给出友好提示，不触发启停 RPC 且不崩溃
+    let rest_backend = Arc::new(MockBackend::with_sample_data());
+    let mut rest_state = AppState::new(&config, false, rest_backend.capabilities());
+    assert!(!rest_state.capabilities.supports_engine_control);
+    let (tx1, mut rx1) = mpsc::channel(128);
+    let exec1 = EffectExecutor::new(rest_backend.clone(), None, config.clone(), tx1);
+    exec1.dispatch(Effect::LoadInitialData);
+    drain_events(&mut rest_state, &exec1, &mut rx1, 60).await;
+
+    render_test_frame(&mut terminal, &mut rest_state, &mut hit_map);
+    let (rx_btn, ry_btn) = hit_map
+        .center_of(&MouseTarget::OverviewToggleEngine)
+        .expect("OverviewToggleEngine registered in route 1");
+    let effects = rest_state.reduce(map_mouse_event(
+        &hit_map,
+        &mut dbl,
+        mouse_click(rx_btn, ry_btn),
+        t0 + Duration::from_millis(1000),
+    ));
+    assert!(effects.is_empty());
+    assert!(
+        rest_state
+            .status
+            .as_ref()
+            .is_some_and(|s| s.text.contains("独立模式不支持热停核心"))
+    );
+    assert!(
+        !rest_backend
+            .recorded_calls()
+            .contains(&MockCall::StopEngine)
+    );
+
+    rest_state.language = UiLanguage::EnUs;
+    let effects = rest_state.reduce(Action::ToggleEngine);
+    assert!(effects.is_empty());
+    assert!(
+        rest_state
+            .status
+            .as_ref()
+            .is_some_and(|s| s.text.contains("Route 2 daemon mode"))
+    );
+    exec1.shutdown();
+}
+
+#[tokio::test]
+async fn sysproxy_startup_and_toggle_keeps_footer_clean_while_preserving_errors() {
+    let backend = Arc::new(MockBackend::with_sample_data());
+    let sysproxy = Arc::new(MockSystemProxyController::new(SystemProxyStatus {
+        enabled: true,
+        port: 7890,
+        scope: "system".into(),
+        has_shell_hook: true,
+        no_proxy: "127.0.0.1,localhost".into(),
+    }));
+    let config = TuiConfig {
+        language: UiLanguage::ZhCn,
+        probe_exit_ip: false,
+        ..TuiConfig::default()
+    };
+    let mut state = AppState::new(&config, false, backend.capabilities());
+    state.sysproxy_available = true;
+
+    let (tx, mut rx) = mpsc::channel(256);
+    let executor = EffectExecutor::new(backend.clone(), None, config, tx)
+        .with_sysproxy(Some(sysproxy.clone() as Arc<dyn SystemProxyController>));
+
+    // 1) 启动拉取已开启的系统代理状态时，底栏状态保持 None，绝不误弹长提示
+    executor.dispatch(Effect::LoadInitialData);
+    drain_events(&mut state, &executor, &mut rx, 80).await;
+    assert!(state.sysproxy.enabled);
+    assert_eq!(state.sysproxy.port, 7890);
+    assert!(
+        state.status.is_none(),
+        "startup sysproxy sync must not set footer status, got: {:?}",
+        state.status
+    );
+
+    let mut terminal = Terminal::new(TestBackend::new(140, 42)).expect("test terminal");
+    let mut hit_map = HitMap::new();
+    let mut dbl = DoubleClickTracker::new();
+    let t0 = Instant::now();
+
+    let startup_frame = render_test_frame(&mut terminal, &mut state, &mut hit_map);
+    assert!(!startup_frame.contains("系统代理已开启"));
+    assert!(!startup_frame.contains("System proxy on"));
+
+    // 2) 手动点击切换系统代理（关 -> 开），pending 提示完成后自动清空为 None
+    let (sys_x, sys_y) = hit_map
+        .center_of(&MouseTarget::SystemProxyToggle)
+        .expect("SystemProxyToggle registered");
+    let effects = state.reduce(map_mouse_event(
+        &hit_map,
+        &mut dbl,
+        mouse_click(sys_x, sys_y),
+        t0,
+    ));
+    executor.dispatch_all(effects);
+    drain_events(&mut state, &executor, &mut rx, 80).await;
+    assert!(!state.sysproxy.enabled);
+    assert!(
+        state.status.is_none(),
+        "manual sysproxy disable should clear pending status, got: {:?}",
+        state.status
+    );
+
+    let effects = state.reduce(map_mouse_event(
+        &hit_map,
+        &mut dbl,
+        mouse_click(sys_x, sys_y),
+        t0 + Duration::from_millis(500),
+    ));
+    executor.dispatch_all(effects);
+    drain_events(&mut state, &executor, &mut rx, 80).await;
+    assert!(state.sysproxy.enabled);
+    assert!(
+        state.status.is_none(),
+        "manual sysproxy enable should clear pending status, got: {:?}",
+        state.status
+    );
+    let after_toggle_frame = render_test_frame(&mut terminal, &mut state, &mut hit_map);
+    assert!(!after_toggle_frame.contains("系统代理已开启"));
+
+    // 3) 真实错误仍正常展示在底栏
+    sysproxy.queue_error(BackendError::Internal {
+        message: "permission denied".into(),
+    });
+    let effects = state.reduce(Action::ToggleSystemProxy);
+    executor.dispatch_all(effects);
+    drain_events(&mut state, &executor, &mut rx, 80).await;
+    assert!(
+        state
+            .status
+            .as_ref()
+            .is_some_and(|s| s.text.contains("permission denied"))
+    );
+
+    executor.shutdown();
+}

@@ -337,6 +337,7 @@ pub fn map_mouse_event(
                 MouseTarget::QuitButton => Action::Quit,
 
                 // Dashboard 4 行卡片交互
+                MouseTarget::OverviewToggleEngine => Action::ToggleEngine,
                 MouseTarget::OverviewRefreshExitIp => Action::RefreshExitIp,
                 MouseTarget::ModeOption(mode) => Action::SetMode(*mode),
                 MouseTarget::SystemProxyToggle => Action::ToggleSystemProxy,

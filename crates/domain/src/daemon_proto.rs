@@ -89,6 +89,7 @@ fn static_capability_label(capability: &str) -> &'static str {
         "mitm" => "mitm",
         "mitm capture" => "mitm capture",
         "mitm ca generation" => "mitm ca generation",
+        "engine control" => "engine control",
         "exit ip probe" => "exit ip probe",
         "manual selection" => "manual selection",
         "unfix" => "unfix",
@@ -199,6 +200,8 @@ pub enum CtlRequest {
     ReloadConfig {
         source: ConfigReloadSource,
     },
+    StartEngine,
+    StopEngine,
 
     // 策略组与延迟测试
     Proxies,
@@ -446,6 +449,8 @@ mod tests {
         let requests = vec![
             CtlRequest::GetCapabilities,
             CtlRequest::RuntimeInfo,
+            CtlRequest::StartEngine,
+            CtlRequest::StopEngine,
             CtlRequest::PatchGeneral {
                 patch: GeneralPatch {
                     mode: Some(TunnelMode::Global),

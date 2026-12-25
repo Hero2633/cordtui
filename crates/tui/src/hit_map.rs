@@ -63,6 +63,7 @@ pub enum MouseTarget {
     QuitButton,
 
     /// Dashboard 4 行卡片交互目标。
+    OverviewToggleEngine,
     OverviewRefreshExitIp,
     ModeOption(TunnelMode),
     SystemProxyToggle,

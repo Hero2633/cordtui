@@ -146,7 +146,7 @@ impl EffectExecutor {
                 self.spawn_connections_snapshot();
                 self.spawn_dashboard_probes();
                 self.spawn_sysproxy_load();
-                if caps.supports_core_uptime {
+                if caps.supports_core_uptime || caps.supports_engine_control {
                     self.spawn_runtime_info_load();
                 }
                 if caps.supports_mitm || caps.supports_incremental_streams {
@@ -527,6 +527,23 @@ impl EffectExecutor {
             }
             Effect::LoadRuntimeInfo => {
                 self.spawn_runtime_info_load();
+            }
+            Effect::SetEngineRunning { enable } => {
+                let backend = Arc::clone(&self.backend);
+                let tx = self.event_tx.clone();
+                tokio::spawn(async move {
+                    let result = if enable {
+                        backend.start_engine().await
+                    } else {
+                        backend.stop_engine().await
+                    };
+                    let _ = tx
+                        .send(BackendEvent::EngineStateToggled {
+                            running: enable,
+                            result,
+                        })
+                        .await;
+                });
             }
             Effect::LoadCaptureOverview => {
                 self.spawn_capture_overview_load();

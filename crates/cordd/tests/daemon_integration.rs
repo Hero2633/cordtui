@@ -30,6 +30,7 @@ struct MockCoreStats {
     last_applied_path: StdMutex<Option<String>>,
     geo_updates: StdMutex<Vec<String>>,
     start_calls: AtomicUsize,
+    stop_calls: AtomicUsize,
     events_sub_calls: AtomicUsize,
     log_watch_opened: AtomicUsize,
     log_watch_cancelled: AtomicBool,
@@ -46,6 +47,7 @@ impl Default for MockCoreStats {
             last_applied_path: StdMutex::new(None),
             geo_updates: StdMutex::new(Vec::new()),
             start_calls: AtomicUsize::new(0),
+            stop_calls: AtomicUsize::new(0),
             events_sub_calls: AtomicUsize::new(0),
             log_watch_opened: AtomicUsize::new(0),
             log_watch_cancelled: AtomicBool::new(false),
@@ -98,7 +100,7 @@ where
                         "limits": { "maxMessage": 67108864, "maxBatchBytes": 51200 },
                         "methods": [
                             "core.hello", "core.init", "core.stats", "config.apply", "config.general",
-                            "config.patch", "engine.start", "engine.state", "events.watch",
+                            "config.patch", "engine.start", "engine.stop", "engine.state", "events.watch",
                             "traffic.watch", "connection.watch", "dns.watch", "log.watch",
                             "proxy.groups", "proxy.states", "proxy.watch", "proxy.select",
                             "rule.list", "mesh.status", "mesh.watch", "mitm.certificate", "mitm.query"
@@ -136,6 +138,10 @@ where
             }
             "engine.start" => {
                 stats.start_calls.fetch_add(1, Ordering::SeqCst);
+                json!({ "jsonrpc": "2.0", "id": id, "result": {} })
+            }
+            "engine.stop" => {
+                stats.stop_calls.fetch_add(1, Ordering::SeqCst);
                 json!({ "jsonrpc": "2.0", "id": id, "result": {} })
             }
             "engine.state" => {
@@ -591,11 +597,37 @@ async fn end_to_end_handshake_bootstrap_resync_multiclient_streams_and_ledger_pe
     assert_eq!(rt.backend_mode, "daemon");
     assert_eq!(rt.started_at_unix, Some(1_700_000_000));
     assert_eq!(rt.engine_state, "running");
+    assert!(rt.capabilities.supports_engine_control);
     assert!(
         rt.config_seq >= 20,
         "expected resynced seq >= 20, got {}",
         rt.config_seq
     );
+
+    // 校验 StopEngine / StartEngine 端到端链路与 RuntimeInfo 状态同步
+    let CtlResponse::Ack = send_rpc(&mut c1, 101, CtlRequest::StopEngine).await else {
+        panic!("expected Ack for StopEngine");
+    };
+    assert_eq!(stats.stop_calls.load(Ordering::SeqCst), 1);
+    let CtlResponse::RuntimeInfo(rt_stopped) =
+        send_rpc(&mut c1, 102, CtlRequest::RuntimeInfo).await
+    else {
+        panic!("expected RuntimeInfo after StopEngine");
+    };
+    assert_eq!(rt_stopped.engine_state, "stopped");
+    assert_eq!(rt_stopped.started_at_unix, None);
+
+    let CtlResponse::Ack = send_rpc(&mut c1, 103, CtlRequest::StartEngine).await else {
+        panic!("expected Ack for StartEngine");
+    };
+    assert_eq!(stats.start_calls.load(Ordering::SeqCst), 2);
+    let CtlResponse::RuntimeInfo(rt_started) =
+        send_rpc(&mut c1, 104, CtlRequest::RuntimeInfo).await
+    else {
+        panic!("expected RuntimeInfo after StartEngine");
+    };
+    assert_eq!(rt_started.engine_state, "running");
+    assert!(rt_started.started_at_unix.is_some());
 
     // 校验 connection.watch 增量合并结果（101 已关闭，102 活跃，总流量包含 101+102）
     let CtlResponse::Connections(snap) =

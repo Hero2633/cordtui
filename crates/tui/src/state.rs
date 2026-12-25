@@ -549,9 +549,23 @@ impl AppState {
             .unwrap_or(0)
     }
 
-    /// 路线 2 精确内核运行时长（秒）：仅当能力位开启且守护进程上报 `started_at_unix` 时返回。
+    /// 判断核心代理引擎当前是否处于运行态。
+    /// 路线 2（`supports_engine_control`）下，若 `runtime_info.engine_state` 已拉取且不为 `"running"`，视为已停止。
+    pub fn is_engine_running(&self) -> bool {
+        if !self.connected {
+            return false;
+        }
+        if self.capabilities.supports_engine_control {
+            if let Some(info) = &self.runtime_info {
+                return info.engine_state.eq_ignore_ascii_case("running");
+            }
+        }
+        true
+    }
+
+    /// 路线 2 精确内核运行时长（秒）：仅当能力位开启、引擎运行中且守护进程上报 `started_at_unix` 时返回。
     pub fn core_uptime_secs(&self) -> Option<u64> {
-        if !self.capabilities.supports_core_uptime {
+        if !self.capabilities.supports_core_uptime || !self.is_engine_running() {
             return None;
         }
         let started = self.runtime_info.as_ref()?.started_at_unix?;
@@ -867,6 +881,29 @@ impl AppState {
                     "Probing service latencies...",
                 )));
                 effects.push(Effect::ProbeServiceDelays);
+            }
+            Action::ToggleEngine => {
+                if !self.capabilities.supports_engine_control {
+                    self.status = Some(StatusMessage::warning(t(
+                        lang,
+                        "独立模式不支持热停核心，请切换至路线 2 守护进程模式",
+                        "Engine stop/start requires Route 2 daemon mode",
+                    )));
+                } else if !self.connected {
+                    self.status = Some(StatusMessage::warning(t(
+                        lang,
+                        "尚未连接到守护进程，无法控制核心引擎",
+                        "Not connected to daemon; cannot control core engine",
+                    )));
+                } else {
+                    let enable = !self.is_engine_running();
+                    self.status = Some(StatusMessage::info(if enable {
+                        t(lang, "正在启动核心引擎...", "Starting core engine...")
+                    } else {
+                        t(lang, "正在停止核心引擎...", "Stopping core engine...")
+                    }));
+                    effects.push(Effect::SetEngineRunning { enable });
+                }
             }
             Action::SetDashboardActivityTab(tab) => {
                 self.overview.activity_tab = tab;
@@ -2240,8 +2277,6 @@ impl AppState {
                 self.overview.service_probing = false;
             }
             BackendEvent::SystemProxyUpdated(status) => {
-                let was_enabled = self.sysproxy.enabled;
-                let changed = was_enabled != status.enabled || self.sysproxy.port != status.port;
                 let was_pending = matches!(
                     &self.status,
                     Some(StatusMessage {
@@ -2253,49 +2288,9 @@ impl AppState {
                         || text == "Disabling system proxy..."
                 );
                 self.sysproxy = status;
-                if changed {
-                    self.status = Some(StatusMessage::success(if self.sysproxy.enabled {
-                        match (lang, self.sysproxy.has_shell_hook) {
-                            (UiLanguage::ZhCn, true) => format!(
-                                "系统代理已开启（127.0.0.1:{}，{}）；新/已挂钩子 Bash 与 APT 生效，已有非 Shell 进程请开 TUN",
-                                self.sysproxy.port, self.sysproxy.scope
-                            ),
-                            (UiLanguage::ZhCn, false) => format!(
-                                "系统代理已开启（127.0.0.1:{}，{}）；新会话与 APT 生效，立即接管全部已有会话请开 TUN",
-                                self.sysproxy.port, self.sysproxy.scope
-                            ),
-                            (UiLanguage::EnUs, true) => format!(
-                                "System proxy on (127.0.0.1:{}, {}); applies to new/hooked bash & APT (use TUN for running apps)",
-                                self.sysproxy.port, self.sysproxy.scope
-                            ),
-                            (UiLanguage::EnUs, false) => format!(
-                                "System proxy on (127.0.0.1:{}, {}); applies to new shells & APT (use TUN for live capture)",
-                                self.sysproxy.port, self.sysproxy.scope
-                            ),
-                        }
-                    } else {
-                        t(lang, "系统代理已关闭", "System proxy disabled").into()
-                    }));
-                } else if was_pending {
-                    self.status = Some(StatusMessage::info(if self.sysproxy.enabled {
-                        match lang {
-                            UiLanguage::ZhCn => format!(
-                                "系统代理仍处于开启状态（127.0.0.1:{}，{}）",
-                                self.sysproxy.port, self.sysproxy.scope
-                            ),
-                            UiLanguage::EnUs => format!(
-                                "System proxy remains enabled (127.0.0.1:{}, {})",
-                                self.sysproxy.port, self.sysproxy.scope
-                            ),
-                        }
-                    } else {
-                        t(
-                            lang,
-                            "系统代理仍处于关闭状态",
-                            "System proxy remains disabled",
-                        )
-                        .into()
-                    }));
+                // 卡片本身已即时反馈 ON/OFF 与端口，仅清理先前的 pending 提示，不写入冗余底栏文案。
+                if was_pending {
+                    self.status = None;
                 }
             }
             BackendEvent::SystemProxyFailed(err) => {
@@ -2483,6 +2478,50 @@ impl AppState {
                     self.runtime_info = Some(info);
                 }
             }
+            BackendEvent::EngineStateToggled { running, result } => match result {
+                Ok(()) => {
+                    if let Some(info) = &mut self.runtime_info {
+                        if running {
+                            info.engine_state = "running".into();
+                            info.started_at_unix = Some(now_unix_secs());
+                        } else {
+                            info.engine_state = "stopped".into();
+                            info.started_at_unix = None;
+                        }
+                    }
+                    if !running {
+                        self.overview.current_traffic = TrafficSample::default();
+                    }
+                    self.status = Some(StatusMessage::success(if running {
+                        t(lang, "核心引擎已启动", "Core engine started")
+                    } else {
+                        t(lang, "核心引擎已停止", "Core engine stopped")
+                    }));
+                    effects.push(Effect::LoadRuntimeInfo);
+                    if running {
+                        effects.push(Effect::RefreshTab(Tab::Dashboard));
+                    }
+                }
+                Err(err) => {
+                    self.status = Some(StatusMessage::error(match lang {
+                        UiLanguage::ZhCn => {
+                            if running {
+                                format!("启动核心引擎失败：{err}")
+                            } else {
+                                format!("停止核心引擎失败：{err}")
+                            }
+                        }
+                        UiLanguage::EnUs => {
+                            if running {
+                                format!("Failed to start core engine: {err}")
+                            } else {
+                                format!("Failed to stop core engine: {err}")
+                            }
+                        }
+                    }));
+                    effects.push(Effect::LoadRuntimeInfo);
+                }
+            },
             BackendEvent::CaptureOverviewLoaded(result) => {
                 if let Ok(overview) = result {
                     self.capture_overview = Some(overview);

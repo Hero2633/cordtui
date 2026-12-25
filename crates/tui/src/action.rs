@@ -439,6 +439,7 @@ pub enum Action {
     ForceQuit,
 
     // Dashboard 快捷跳转与操作
+    ToggleEngine,
     SetDashboardActivityTab(DashboardActivityTab),
     JumpToProxyGroup(String),
     JumpToRequests {
@@ -678,6 +679,10 @@ pub enum BackendEvent {
     ProxiesStream(StreamEvent<ProxyCatalog>),
     TailnetStream(StreamEvent<TailnetStatus>),
     RuntimeInfoLoaded(Result<CoreRuntimeInfo, BackendError>),
+    EngineStateToggled {
+        running: bool,
+        result: Result<(), BackendError>,
+    },
     CaptureOverviewLoaded(Result<CaptureOverview, BackendError>),
     RecentDnsLoaded(Result<Vec<DnsQueryRecord>, BackendError>),
     TrafficReportLoaded {
@@ -776,6 +781,9 @@ pub enum Effect {
     FlushAllCaches,
     UpdateGeo,
     LoadRuntimeInfo,
+    SetEngineRunning {
+        enable: bool,
+    },
     LoadCaptureOverview,
     LoadRecentDns {
         limit: usize,

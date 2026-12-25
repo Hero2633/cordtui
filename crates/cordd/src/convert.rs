@@ -57,6 +57,7 @@ pub fn derive_capabilities(hello: &ipc::HelloResult) -> BackendCapabilities {
     caps.supports_dns_watch = has_method("dns.watch");
     caps.supports_mitm = hello.features.mitm && has_method("mitm.certificate");
     caps.supports_tailnet = has_method("mesh.status");
+    caps.supports_engine_control = has_method("engine.start") && has_method("engine.stop");
     caps
 }
 

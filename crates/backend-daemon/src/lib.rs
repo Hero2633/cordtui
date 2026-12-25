@@ -508,4 +508,12 @@ impl CoreBackend for DaemonBackend {
             other => Err(frame::unexpected_response("MitmCa", &other)),
         }
     }
+
+    async fn start_engine(&self) -> Result<(), BackendError> {
+        self.call_ack(CtlRequest::StartEngine).await
+    }
+
+    async fn stop_engine(&self) -> Result<(), BackendError> {
+        self.call_ack(CtlRequest::StopEngine).await
+    }
 }

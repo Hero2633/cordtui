@@ -341,6 +341,8 @@ async fn handle_unary(
         CtlRequest::General => to_resp(backend.general().await, CtlResponse::General),
         CtlRequest::PatchGeneral { patch } => to_ack(backend.patch_general(patch).await),
         CtlRequest::ReloadConfig { source } => to_ack(backend.reload_config(source).await),
+        CtlRequest::StartEngine => to_ack(backend.start_engine().await),
+        CtlRequest::StopEngine => to_ack(backend.stop_engine().await),
         CtlRequest::Proxies => to_resp(backend.proxies().await, CtlResponse::Proxies),
         CtlRequest::SelectProxy { group, proxy } => {
             to_ack(backend.select_proxy(&group, &proxy).await)
@@ -488,6 +490,16 @@ async fn unary_rpc_capabilities_errors_and_profile_store_proxy() -> Result<(), B
     let runtime = backend.runtime_info().await?;
     assert_eq!(runtime.engine_state, "running");
     assert_eq!(runtime.started_at_unix, Some(1_700_000_000));
+
+    backend.stop_engine().await?;
+    let stopped_runtime = backend.runtime_info().await?;
+    assert_eq!(stopped_runtime.engine_state, "stopped");
+    assert_eq!(stopped_runtime.started_at_unix, None);
+
+    backend.start_engine().await?;
+    let restarted_runtime = backend.runtime_info().await?;
+    assert_eq!(restarted_runtime.engine_state, "running");
+    assert!(restarted_runtime.started_at_unix.is_some());
 
     backend
         .patch_general(GeneralPatch {

@@ -58,6 +58,8 @@ pub enum MockCall {
     MitmStatus,
     SetMitmCapture(bool),
     MitmGenerateCa,
+    StartEngine,
+    StopEngine,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -995,6 +997,53 @@ impl CoreBackend for MockBackend {
         let mitm = state.snapshot.mitm.get_or_insert_with(MitmStatus::default);
         mitm.ca = Some(ca.clone());
         Ok(ca)
+    }
+
+    async fn start_engine(&self) -> Result<(), BackendError> {
+        let mut state = self.begin(MockCall::StartEngine)?;
+        if !state.capabilities.supports_engine_control {
+            return Err(BackendError::Unsupported("engine control"));
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(1_700_000_000, |d| d.as_secs());
+        let caps = state.capabilities;
+        let info = state
+            .snapshot
+            .runtime_info
+            .get_or_insert_with(|| CoreRuntimeInfo {
+                engine_state: "running".into(),
+                started_at_unix: Some(now),
+                faults: Vec::new(),
+                config_seq: 0,
+                backend_mode: "daemon".into(),
+                capabilities: caps,
+            });
+        info.engine_state = "running".into();
+        info.started_at_unix = Some(now);
+        Ok(())
+    }
+
+    async fn stop_engine(&self) -> Result<(), BackendError> {
+        let mut state = self.begin(MockCall::StopEngine)?;
+        if !state.capabilities.supports_engine_control {
+            return Err(BackendError::Unsupported("engine control"));
+        }
+        let caps = state.capabilities;
+        let info = state
+            .snapshot
+            .runtime_info
+            .get_or_insert_with(|| CoreRuntimeInfo {
+                engine_state: "stopped".into(),
+                started_at_unix: None,
+                faults: Vec::new(),
+                config_seq: 0,
+                backend_mode: "daemon".into(),
+                capabilities: caps,
+            });
+        info.engine_state = "stopped".into();
+        info.started_at_unix = None;
+        Ok(())
     }
 }
 

@@ -22,6 +22,8 @@ pub struct BackendCapabilities {
     pub supports_persistent_traffic: bool,
     #[serde(default)]
     pub supports_core_uptime: bool,
+    #[serde(default)]
+    pub supports_engine_control: bool,
 }
 
 impl BackendCapabilities {
@@ -41,6 +43,7 @@ impl BackendCapabilities {
             supports_tailnet: true,
             supports_persistent_traffic: true,
             supports_core_uptime: true,
+            supports_engine_control: true,
             ..Self::rest_standalone()
         }
     }
@@ -227,5 +230,13 @@ pub trait CoreBackend: Send + Sync {
 
     async fn mitm_generate_ca(&self) -> Result<MitmCaInfo, BackendError> {
         Err(BackendError::Unsupported("mitm ca generation"))
+    }
+
+    async fn start_engine(&self) -> Result<(), BackendError> {
+        Err(BackendError::Unsupported("engine control"))
+    }
+
+    async fn stop_engine(&self) -> Result<(), BackendError> {
+        Err(BackendError::Unsupported("engine control"))
     }
 }

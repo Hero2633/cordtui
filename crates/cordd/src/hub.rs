@@ -841,6 +841,13 @@ impl DaemonHub {
     async fn update_engine_status(&self, status: ipc::EngineStatus) {
         let mut m = self.mirror.write().await;
         m.engine_state = engine_state_label(status.state).to_string();
+        if status.state == ipc::EngineState::Running {
+            if m.started_at_unix.is_none() {
+                m.started_at_unix = Some(unix_now_secs());
+            }
+        } else {
+            m.started_at_unix = None;
+        }
         m.faults = status.faults.iter().map(format_fault).collect();
     }
 
@@ -1833,6 +1840,32 @@ impl DaemonHub {
                         self.apply_active_config_path(&target, None).await?;
                     }
                 }
+                Ok(CtlResponse::Ack)
+            }
+            CtlRequest::StartEngine => {
+                let client = self.require_client().await?;
+                client
+                    .engine_start_with(&ipc::EngineStartParams::default())
+                    .await
+                    .map_err(ipc_error_to_backend)?;
+                let now = unix_now_secs();
+                {
+                    let mut m = self.mirror.write().await;
+                    m.engine_state = "running".to_string();
+                    m.started_at_unix = Some(now);
+                }
+                self.probes.invalidate().await;
+                Ok(CtlResponse::Ack)
+            }
+            CtlRequest::StopEngine => {
+                let client = self.require_client().await?;
+                client.engine_stop().await.map_err(ipc_error_to_backend)?;
+                {
+                    let mut m = self.mirror.write().await;
+                    m.engine_state = "stopped".to_string();
+                    m.started_at_unix = None;
+                }
+                self.probes.invalidate().await;
                 Ok(CtlResponse::Ack)
             }
 

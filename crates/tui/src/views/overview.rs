@@ -126,9 +126,16 @@ fn render_status_card(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_m
         (inner, None)
     };
 
-    // 行 1：状态 + 运行绿胶囊 + 右上 [ 刷新 ]
+    // 行 1：状态 + 运行/停止/离线胶囊 + 右上 [ 刷新 ]
     let top_row = Rect::new(content_area.x, content_area.y, content_area.width, 1);
-    let (pill_label, pill_fg, pill_bg) = if state.connected {
+    let engine_running = state.is_engine_running();
+    let (pill_label, pill_fg, pill_bg) = if !state.connected {
+        (
+            format!(" {} {} ", icons::DOT_SOLID, t(lang, "离线", "Offline")),
+            theme::TEXT_ON_ACCENT,
+            theme::DANGER,
+        )
+    } else if engine_running {
         (
             format!(" {} {} ", icons::DOT_SOLID, t(lang, "运行中", "Running")),
             theme::TEXT_ON_ACCENT,
@@ -136,9 +143,9 @@ fn render_status_card(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_m
         )
     } else {
         (
-            format!(" {} {} ", icons::DOT_SOLID, t(lang, "离线", "Offline")),
+            format!(" {} {} ", icons::DOT_SOLID, t(lang, "已停止", "Stopped")),
             theme::TEXT_ON_ACCENT,
-            theme::DANGER,
+            theme::WARNING,
         )
     };
 
@@ -264,12 +271,19 @@ fn render_status_card(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_m
     if content_area.height >= 4 {
         let foot_y = content_area.y + content_area.height - 1;
         let foot_row = Rect::new(content_area.x, foot_y, content_area.width, 1);
-        let (label_up, uptime) = match state.core_uptime_secs() {
-            Some(secs) => (t(lang, "内核", "Core"), theme::format_duration_hms(secs)),
-            None => (
-                t(lang, "时长", "Session"),
-                theme::format_duration_hms(state.session_uptime_secs()),
-            ),
+        let (label_up, uptime) = if state.connected && !engine_running {
+            (
+                t(lang, "内核", "Core"),
+                t(lang, "已停止", "Stopped").to_owned(),
+            )
+        } else {
+            match state.core_uptime_secs() {
+                Some(secs) => (t(lang, "内核", "Core"), theme::format_duration_hms(secs)),
+                None => (
+                    t(lang, "时长", "Session"),
+                    theme::format_duration_hms(state.session_uptime_secs()),
+                ),
+            }
         };
         let fault_hint = state
             .runtime_info
@@ -307,9 +321,9 @@ fn render_status_card(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_m
         );
     }
 
-    // 右侧纯色块暖琥珀橙运行状态方块徽章（零框线字符）
+    // 右侧纯色块暖琥珀橙运行状态方块徽章（零框线字符，路线 2 点击启停核心引擎）
     if let Some(emblem) = emblem_area {
-        let (fg, bg, label) = if state.connected {
+        let (fg, bg, label) = if engine_running {
             (theme::TEXT_ON_ACCENT, theme::ACCENT, "  ON ")
         } else {
             (theme::TEXT_MUTED, theme::BG_CARD_INNER, " OFF ")
@@ -326,6 +340,7 @@ fn render_status_card(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_m
             )),
             Rect::new(badge_rect.x, mid_y, badge_rect.width, 1),
         );
+        hit_map.register(badge_rect, MouseTarget::OverviewToggleEngine);
     }
 }
 

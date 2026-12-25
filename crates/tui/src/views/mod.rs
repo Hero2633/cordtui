@@ -303,7 +303,21 @@ fn render_sidebar(
         .runtime_info
         .as_ref()
         .is_some_and(|info| !info.faults.is_empty());
-    let (dot, dot_color, status_text) = if state.connected {
+    let (dot, dot_color, status_text) = if !state.connected {
+        (
+            icons::DOT_SOLID,
+            theme::DANGER,
+            t(state.language, "已断开", "Offline").to_owned(),
+        )
+    } else if !state.is_engine_running() {
+        let stopped = t(state.language, "已停止", "Stopped");
+        let text = if compact {
+            stopped.to_owned()
+        } else {
+            format!("{} {stopped}", t(state.language, "内核", "Core"))
+        };
+        (icons::DOT_SOLID, theme::WARNING, text)
+    } else {
         let label = t(state.language, "运行中", "Running");
         let text = if compact {
             label.to_owned()
@@ -322,12 +336,6 @@ fn render_sidebar(
             theme::SUCCESS
         };
         (icons::DOT_SOLID, color, text)
-    } else {
-        (
-            icons::DOT_SOLID,
-            theme::DANGER,
-            t(state.language, "已断开", "Offline").to_owned(),
-        )
     };
 
     let mut lines = Vec::new();
