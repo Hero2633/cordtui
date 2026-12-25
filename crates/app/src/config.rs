@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{Context, Result, bail};
-use cordtui_backend_rest::RestBackendConfig;
+use cordtui_backend_rest::{RestBackendConfig, default_exit_ip_urls};
+use cordtui_domain::{ServiceProbeTarget, UiLanguage, default_service_probes};
 use cordtui_profile_store::{ProfileStoreConfig, StorePaths};
 use cordtui_tui::TuiConfig;
 
@@ -20,6 +21,7 @@ pub const DEFAULT_DELAY_TEST_TIMEOUT_MS: u32 = 5_000;
 pub const DEFAULT_DELAY_TEST_CONCURRENCY: usize = 16;
 pub const DEFAULT_LOG_BUFFER_CAPACITY: usize = 2_000;
 pub const DEFAULT_MOUSE_ENABLED: bool = true;
+pub const DEFAULT_PROBE_EXIT_IP: bool = true;
 pub const DEFAULT_LOG_LEVEL: &str = "info";
 pub const SYSTEM_APP_CONFIG_PATH: &str = "/etc/cordtui/app.toml";
 
@@ -96,6 +98,10 @@ pub struct UiSettings {
     pub delay_test_concurrency: usize,
     pub log_buffer_capacity: usize,
     pub mouse_enabled: bool,
+    pub language: UiLanguage,
+    pub probe_exit_ip: bool,
+    pub exit_ip_urls: Option<Vec<String>>,
+    pub service_probes: Vec<ServiceProbeTarget>,
 }
 
 /// `[logging]` 合并后的运行配置。
@@ -136,6 +142,10 @@ impl AppConfig {
                 delay_test_concurrency: DEFAULT_DELAY_TEST_CONCURRENCY,
                 log_buffer_capacity: DEFAULT_LOG_BUFFER_CAPACITY,
                 mouse_enabled: DEFAULT_MOUSE_ENABLED,
+                language: UiLanguage::ZhCn,
+                probe_exit_ip: DEFAULT_PROBE_EXIT_IP,
+                exit_ip_urls: None,
+                service_probes: default_service_probes(),
             },
             logging: LoggingSettings {
                 file: default_log_file_path(env),
@@ -159,6 +169,12 @@ impl AppConfig {
             base_url: self.backend.controller.clone(),
             secret: self.backend.secret.clone(),
             request_timeout_ms: self.backend.request_timeout_ms,
+            exit_ip_urls: self
+                .ui
+                .exit_ip_urls
+                .clone()
+                .filter(|urls| !urls.is_empty())
+                .unwrap_or_else(default_exit_ip_urls),
         }
     }
 
@@ -178,6 +194,9 @@ impl AppConfig {
             delay_test_timeout_ms: self.ui.delay_test_timeout_ms,
             delay_test_concurrency: self.ui.delay_test_concurrency,
             log_buffer_capacity: self.ui.log_buffer_capacity,
+            language: self.ui.language,
+            probe_exit_ip: self.ui.probe_exit_ip,
+            service_probes: self.ui.service_probes.clone(),
         }
     }
 
@@ -266,6 +285,34 @@ impl AppConfig {
             "mouse_enabled".to_owned(),
             toml::Value::Boolean(self.ui.mouse_enabled),
         );
+        ui.insert(
+            "language".to_owned(),
+            toml::Value::String(self.ui.language.as_str().to_owned()),
+        );
+        ui.insert(
+            "probe_exit_ip".to_owned(),
+            toml::Value::Boolean(self.ui.probe_exit_ip),
+        );
+        if let Some(urls) = self.ui.exit_ip_urls.as_ref() {
+            ui.insert(
+                "exit_ip_urls".to_owned(),
+                toml::Value::Array(urls.iter().cloned().map(toml::Value::String).collect()),
+            );
+        }
+        if self.ui.service_probes != default_service_probes() {
+            let probes = self
+                .ui
+                .service_probes
+                .iter()
+                .map(|probe| {
+                    let mut entry = toml::Table::new();
+                    entry.insert("name".to_owned(), toml::Value::String(probe.name.clone()));
+                    entry.insert("url".to_owned(), toml::Value::String(probe.url.clone()));
+                    toml::Value::Table(entry)
+                })
+                .collect();
+            ui.insert("service_probes".to_owned(), toml::Value::Array(probes));
+        }
         root.insert("ui".to_owned(), toml::Value::Table(ui));
 
         let mut logging = toml::Table::new();
@@ -304,6 +351,7 @@ pub struct EnvVars {
     pub delay_test_concurrency: Option<String>,
     pub log_buffer_capacity: Option<String>,
     pub mouse_enabled: Option<String>,
+    pub language: Option<String>,
     pub log_file: Option<PathBuf>,
     pub log_level: Option<String>,
 }
@@ -329,6 +377,7 @@ impl EnvVars {
             delay_test_concurrency: env_string("CORDTUI_DELAY_TEST_CONCURRENCY"),
             log_buffer_capacity: env_string("CORDTUI_LOG_BUFFER_CAPACITY"),
             mouse_enabled: env_string("CORDTUI_MOUSE_ENABLED"),
+            language: env_string("CORDTUI_LANGUAGE"),
             log_file: env_path("CORDTUI_LOG_FILE"),
             log_level: env_string("CORDTUI_LOG_LEVEL"),
         }
@@ -352,6 +401,10 @@ pub struct FileConfig {
     pub delay_test_concurrency: Option<usize>,
     pub log_buffer_capacity: Option<usize>,
     pub mouse_enabled: Option<bool>,
+    pub language: Option<String>,
+    pub probe_exit_ip: Option<bool>,
+    pub exit_ip_urls: Option<Vec<String>>,
+    pub service_probes: Option<Vec<ServiceProbeTarget>>,
     pub log_file: Option<PathBuf>,
     pub log_level: Option<String>,
 }
@@ -433,6 +486,10 @@ pub fn parse_app_toml(raw: &str) -> Result<FileConfig> {
         cfg.delay_test_concurrency = optional_usize(ui, "ui", "delay_test_concurrency")?;
         cfg.log_buffer_capacity = optional_usize(ui, "ui", "log_buffer_capacity")?;
         cfg.mouse_enabled = optional_bool(ui, "ui", "mouse_enabled")?;
+        cfg.language = optional_non_empty_string(ui, "ui", "language")?;
+        cfg.probe_exit_ip = optional_bool(ui, "ui", "probe_exit_ip")?;
+        cfg.exit_ip_urls = optional_string_array(ui, "ui", "exit_ip_urls")?;
+        cfg.service_probes = optional_service_probes(ui, "ui", "service_probes")?;
     }
 
     if let Some(logging) = optional_table(&root, "logging")? {
@@ -752,6 +809,20 @@ fn merge_config(
         file.mouse_enabled.unwrap_or(DEFAULT_MOUSE_ENABLED)
     };
 
+    let language = match env.language.as_deref().or(file.language.as_deref()) {
+        Some(raw) => raw.parse::<UiLanguage>().map_err(|_| {
+            anyhow::anyhow!("invalid UI language '{raw}': expected 'zh-CN' or 'en-US'")
+        })?,
+        None => UiLanguage::ZhCn,
+    };
+
+    let probe_exit_ip = file.probe_exit_ip.unwrap_or(DEFAULT_PROBE_EXIT_IP);
+    let exit_ip_urls = file.exit_ip_urls.clone().filter(|urls| !urls.is_empty());
+    let service_probes = file
+        .service_probes
+        .clone()
+        .unwrap_or_else(default_service_probes);
+
     let log_file = cli
         .log_file
         .clone()
@@ -784,6 +855,10 @@ fn merge_config(
             delay_test_concurrency,
             log_buffer_capacity,
             mouse_enabled,
+            language,
+            probe_exit_ip,
+            exit_ip_urls,
+            service_probes,
         },
         logging: LoggingSettings {
             file: log_file,
@@ -877,6 +952,57 @@ fn optional_bool(table: &toml::Table, section: &str, key: &str) -> Result<Option
         Some(toml::Value::Boolean(val)) => Ok(Some(*val)),
         Some(_) => bail!("invalid [{section}].{key}: expected boolean"),
     }
+}
+
+fn optional_string_array(
+    table: &toml::Table,
+    section: &str,
+    key: &str,
+) -> Result<Option<Vec<String>>> {
+    let Some(raw) = table.get(key) else {
+        return Ok(None);
+    };
+    let toml::Value::Array(items) = raw else {
+        bail!("invalid [{section}].{key}: expected array of strings");
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let toml::Value::String(s) = item else {
+            bail!("invalid [{section}].{key}: expected array of strings");
+        };
+        let trimmed = s.trim();
+        if !trimmed.is_empty() {
+            out.push(trimmed.to_owned());
+        }
+    }
+    Ok(Some(out))
+}
+
+fn optional_service_probes(
+    table: &toml::Table,
+    section: &str,
+    key: &str,
+) -> Result<Option<Vec<ServiceProbeTarget>>> {
+    let Some(raw) = table.get(key) else {
+        return Ok(None);
+    };
+    let toml::Value::Array(items) = raw else {
+        bail!("invalid [{section}].{key}: expected array of tables with name and url");
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for (idx, item) in items.iter().enumerate() {
+        let toml::Value::Table(entry) = item else {
+            bail!("invalid [{section}].{key}[{idx}]: expected table with name and url");
+        };
+        let name = optional_non_empty_string(entry, section, "name")?.ok_or_else(|| {
+            anyhow::anyhow!("invalid [{section}].{key}[{idx}].name: must be a non-empty string")
+        })?;
+        let url = optional_non_empty_string(entry, section, "url")?.ok_or_else(|| {
+            anyhow::anyhow!("invalid [{section}].{key}[{idx}].url: must be a non-empty string")
+        })?;
+        out.push(ServiceProbeTarget { name, url });
+    }
+    Ok(Some(out))
 }
 
 fn parse_positive_u64(raw: &str, name: &str) -> Result<u64> {
@@ -1084,5 +1210,92 @@ level = "warn"
         let msg = err.to_string();
         assert!(msg.contains("daemon"));
         assert!(msg.contains("Route 1") || msg.contains("cordd"));
+    }
+
+    #[test]
+    fn ui_language_and_probe_settings_parse_merge_and_passthrough() {
+        let cli = Cli::try_parse_from(["cordtui"]).unwrap();
+
+        // 默认值校验。
+        let defaults =
+            merge_config(&cli, &EnvVars::default(), &FileConfig::default(), None).unwrap();
+        assert_eq!(defaults.ui.language, UiLanguage::ZhCn);
+        assert!(defaults.ui.probe_exit_ip);
+        assert_eq!(defaults.ui.exit_ip_urls, None);
+        assert_eq!(defaults.ui.service_probes, default_service_probes());
+        assert_eq!(
+            defaults.to_rest_backend_config().exit_ip_urls,
+            default_exit_ip_urls()
+        );
+        let default_tui = defaults.to_tui_config();
+        assert_eq!(default_tui.language, UiLanguage::ZhCn);
+        assert!(default_tui.probe_exit_ip);
+        assert_eq!(default_tui.service_probes, default_service_probes());
+
+        // 从 app.toml 解析自定义双语、出口 IP 源与服务探针，且环境变量 CORDTUI_LANGUAGE 优先覆盖文件配置。
+        let file = parse_app_toml(
+            r#"
+[ui]
+language = "zh-CN"
+probe_exit_ip = false
+exit_ip_urls = ["https://geo1.example.com/json", "https://geo2.example.com/json"]
+
+[[ui.service_probes]]
+name = "Example"
+url = "https://example.com/generate_204"
+
+[[ui.service_probes]]
+name = "Docs"
+url = "https://docs.example.com"
+"#,
+        )
+        .unwrap();
+
+        let env = EnvVars {
+            language: Some("en_us".to_owned()),
+            ..EnvVars::default()
+        };
+        let merged = merge_config(&cli, &env, &file, None).unwrap();
+        assert_eq!(merged.ui.language, UiLanguage::EnUs);
+        assert!(!merged.ui.probe_exit_ip);
+        assert_eq!(
+            merged.to_rest_backend_config().exit_ip_urls,
+            vec![
+                "https://geo1.example.com/json".to_owned(),
+                "https://geo2.example.com/json".to_owned(),
+            ]
+        );
+        let tui_cfg = merged.to_tui_config();
+        assert_eq!(tui_cfg.language, UiLanguage::EnUs);
+        assert!(!tui_cfg.probe_exit_ip);
+        assert_eq!(
+            tui_cfg.service_probes,
+            vec![
+                ServiceProbeTarget {
+                    name: "Example".to_owned(),
+                    url: "https://example.com/generate_204".to_owned(),
+                },
+                ServiceProbeTarget {
+                    name: "Docs".to_owned(),
+                    url: "https://docs.example.com".to_owned(),
+                },
+            ]
+        );
+
+        // 序列化为 TOML 后再解析回来的往返一致性。
+        let serialized = merged.to_toml_string();
+        let reparsed = parse_app_toml(&serialized).unwrap();
+        let roundtrip = merge_config(&cli, &EnvVars::default(), &reparsed, None).unwrap();
+        assert_eq!(roundtrip.ui.language, UiLanguage::EnUs);
+        assert!(!roundtrip.ui.probe_exit_ip);
+        assert_eq!(roundtrip.ui.exit_ip_urls, merged.ui.exit_ip_urls);
+        assert_eq!(roundtrip.ui.service_probes, merged.ui.service_probes);
+
+        // 非法语言值必须报错。
+        let bad_env = EnvVars {
+            language: Some("jp-JP".to_owned()),
+            ..EnvVars::default()
+        };
+        assert!(merge_config(&cli, &bad_env, &FileConfig::default(), None).is_err());
     }
 }

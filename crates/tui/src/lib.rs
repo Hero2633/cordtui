@@ -15,7 +15,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Once};
 use std::time::{Duration, Instant};
 
-use cordtui_domain::{CoreBackend, ProfileStore};
+use cordtui_domain::{
+    CoreBackend, ProfileStore, ServiceProbeTarget, UiLanguage, default_service_probes,
+};
 use crossterm::cursor::{Hide, Show};
 use crossterm::event::{DisableMouseCapture, EnableMouseCapture, Event, EventStream};
 use crossterm::execute;
@@ -64,6 +66,9 @@ pub struct TuiConfig {
     pub delay_test_timeout_ms: u32,
     pub delay_test_concurrency: usize,
     pub log_buffer_capacity: usize,
+    pub language: UiLanguage,
+    pub probe_exit_ip: bool,
+    pub service_probes: Vec<ServiceProbeTarget>,
 }
 
 impl Default for TuiConfig {
@@ -74,6 +79,9 @@ impl Default for TuiConfig {
             delay_test_timeout_ms: 5000,
             delay_test_concurrency: 16,
             log_buffer_capacity: 2000,
+            language: UiLanguage::ZhCn,
+            probe_exit_ip: true,
+            service_probes: default_service_probes(),
         }
     }
 }

@@ -41,6 +41,9 @@ pub enum MockCall {
     SubscribeMemory,
     SubscribeConnections,
     SubscribeLogs(LogLevel),
+    ProbeExitIp,
+    ProbeServiceDelay(String, String, u32),
+    LocalIntranetIp,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -52,6 +55,9 @@ pub struct MockSnapshot {
     pub connections: ConnectionSnapshot,
     pub rules: Vec<RuleItem>,
     pub providers: ProviderCatalog,
+    pub exit_ip: Option<ExitIpInfo>,
+    pub intranet_ip: Option<String>,
+    pub service_probes: HashMap<String, u32>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -235,6 +241,21 @@ impl MockBackend {
                 rules: vec![provider("sample-rules", 1)],
             },
             last_reload: None,
+            exit_ip: Some(ExitIpInfo {
+                ip: "203.0.113.42".into(),
+                country_code: Some("KR".into()),
+                country: Some("South Korea".into()),
+                city: Some("Seoul".into()),
+                org: Some("Example Networks".into()),
+                asn: Some("AS64512".into()),
+            }),
+            intranet_ip: Some("192.0.2.10".into()),
+            service_probes: HashMap::from([
+                ("Google".into(), 42),
+                ("GitHub".into(), 68),
+                ("YouTube".into(), 55),
+                ("OpenAI".into(), 95),
+            ]),
         })
     }
 
@@ -244,6 +265,21 @@ impl MockBackend {
 
     pub fn set_proxy_delay(&self, name: &str, delay_ms: u32) {
         lock(&self.state).delays.insert(name.into(), delay_ms);
+    }
+
+    pub fn set_exit_ip(&self, info: Option<ExitIpInfo>) {
+        lock(&self.state).snapshot.exit_ip = info;
+    }
+
+    pub fn set_intranet_ip(&self, ip: Option<String>) {
+        lock(&self.state).snapshot.intranet_ip = ip;
+    }
+
+    pub fn set_service_probe_delay(&self, name: &str, delay_ms: u32) {
+        lock(&self.state)
+            .snapshot
+            .service_probes
+            .insert(name.into(), delay_ms);
     }
 
     pub fn queue_error(&self, error: BackendError) {
@@ -551,6 +587,51 @@ impl CoreBackend for MockBackend {
     ) -> Result<StreamSubscription<LogEntry>, BackendError> {
         let mut state = self.begin(MockCall::SubscribeLogs(level))?;
         Ok(subscribe(&mut state.logs, Some(level)))
+    }
+
+    async fn probe_exit_ip(&self) -> Result<ExitIpInfo, BackendError> {
+        let state = self.begin(MockCall::ProbeExitIp)?;
+        state
+            .snapshot
+            .exit_ip
+            .clone()
+            .ok_or(BackendError::Unsupported("exit ip probe"))
+    }
+
+    async fn probe_service_delay(
+        &self,
+        target: &ServiceProbeTarget,
+        timeout_ms: u32,
+    ) -> ServiceProbeResult {
+        let call = MockCall::ProbeServiceDelay(target.name.clone(), target.url.clone(), timeout_ms);
+        let Ok(state) = self.begin(call) else {
+            return ServiceProbeResult {
+                name: target.name.clone(),
+                url: target.url.clone(),
+                delay_ms: None,
+                ok: false,
+            };
+        };
+        let delay = state
+            .snapshot
+            .service_probes
+            .get(&target.name)
+            .or_else(|| state.snapshot.service_probes.get(&target.url))
+            .copied()
+            .filter(|&ms| ms > 0 && ms <= timeout_ms);
+        ServiceProbeResult {
+            name: target.name.clone(),
+            url: target.url.clone(),
+            delay_ms: delay,
+            ok: delay.is_some(),
+        }
+    }
+
+    async fn local_intranet_ip(&self) -> Option<String> {
+        let Ok(state) = self.begin(MockCall::LocalIntranetIp) else {
+            return None;
+        };
+        state.snapshot.intranet_ip.clone()
     }
 }
 

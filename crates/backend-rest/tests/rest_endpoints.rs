@@ -8,7 +8,7 @@ use std::time::Duration;
 use cordtui_backend_rest::{RestBackend, RestBackendConfig};
 use cordtui_domain::{
     BackendCapabilities, BackendError, ConfigReloadSource, CoreBackend, GeneralPatch, LogLevel,
-    ProxyGroupType, TunPatch, TunnelMode,
+    ProxyGroupType, ServiceProbeTarget, TunPatch, TunnelMode,
 };
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -668,6 +668,7 @@ async fn maps_http_errors_protocol_errors_timeouts_and_unreachable() {
         base_url: server.base_url.clone(),
         secret: Some("wrong-secret".to_owned()),
         request_timeout_ms: 80,
+        exit_ip_urls: Vec::new(),
     })
     .unwrap();
 
@@ -863,4 +864,259 @@ async fn reload_config_payload_fallback_rejects_symlink_path() {
     // 符号链接在本地即被拦截，不应发起第二次 payload 请求。
     let reqs = server.take_requests();
     assert_eq!(reqs.len(), 1);
+}
+
+#[tokio::test]
+async fn probe_exit_ip_uses_local_proxy_and_falls_back_across_sources() {
+    // 模拟本地 mixed-port HTTP 代理：接收绝对 URI 代理请求并按目标 URL 响应，零外网依赖。
+    let proxy_server = MockHttpServer::start(Arc::new(|req| match req.target.as_str() {
+        "http://geo1.example.test/geoip" => {
+            MockResponse::json(503, json!({ "message": "source 1 unavailable" }))
+        }
+        "http://geo2.example.test/ipwho" => {
+            MockResponse::json(200, json!({ "success": false, "message": "rate limited" }))
+        }
+        "http://geo3.example.test/ipinfo" => MockResponse::json(
+            200,
+            json!({
+                "ip": "203.0.113.88",
+                "city": "Seoul",
+                "country": "KR",
+                "org": "AS64512 Example Telecom"
+            }),
+        ),
+        "http://geo4.example.test/ipwho-ok" => MockResponse::json(
+            200,
+            json!({
+                "ip": "198.51.100.77",
+                "success": true,
+                "country": "Japan",
+                "country_code": "jp",
+                "city": "Tokyo",
+                "connection": {
+                    "asn": 64513,
+                    "org": "Example JP Corp",
+                    "isp": "Example ISP"
+                }
+            }),
+        ),
+        _ => MockResponse::json(404, json!({ "message": "unexpected proxy target" })),
+    }))
+    .await;
+
+    let proxy_port: u16 = proxy_server
+        .base_url
+        .rsplit(':')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+
+    let controller = MockHttpServer::start(Arc::new(move |req| {
+        if req.method == "GET" && req.target == "/configs" {
+            return MockResponse::json(
+                200,
+                json!({
+                    "mode": "rule",
+                    "log-level": "info",
+                    "mixed-port": proxy_port,
+                    "allow-lan": false
+                }),
+            );
+        }
+        MockResponse::empty(404)
+    }))
+    .await;
+
+    let backend = RestBackend::new(RestBackendConfig {
+        base_url: controller.base_url.clone(),
+        secret: None,
+        request_timeout_ms: 5000,
+        exit_ip_urls: vec![
+            "http://geo1.example.test/geoip".to_owned(),
+            "http://geo2.example.test/ipwho".to_owned(),
+            "http://geo3.example.test/ipinfo".to_owned(),
+        ],
+    })
+    .unwrap();
+
+    let info = backend.probe_exit_ip().await.unwrap();
+    assert_eq!(info.ip, "203.0.113.88");
+    assert_eq!(info.country_code.as_deref(), Some("KR"));
+    assert_eq!(info.flag_emoji().as_deref(), Some("🇰🇷"));
+    assert_eq!(info.city.as_deref(), Some("Seoul"));
+    assert_eq!(info.org.as_deref(), Some("AS64512 Example Telecom"));
+    assert_eq!(info.asn.as_deref(), Some("AS64512"));
+
+    // 强断言 3 个源依次经本地代理发起请求。
+    let proxied_targets: Vec<String> = proxy_server
+        .take_requests()
+        .into_iter()
+        .map(|r| r.target)
+        .collect();
+    assert_eq!(
+        proxied_targets,
+        vec![
+            "http://geo1.example.test/geoip",
+            "http://geo2.example.test/ipwho",
+            "http://geo3.example.test/ipinfo",
+        ]
+    );
+
+    // 验证 ipwho.is 嵌套 connection 对象宽容解析。
+    let backend_ipwho = RestBackend::new(RestBackendConfig {
+        base_url: controller.base_url.clone(),
+        secret: None,
+        request_timeout_ms: 5000,
+        exit_ip_urls: vec!["http://geo4.example.test/ipwho-ok".to_owned()],
+    })
+    .unwrap();
+    let info2 = backend_ipwho.probe_exit_ip().await.unwrap();
+    assert_eq!(info2.ip, "198.51.100.77");
+    assert_eq!(info2.country_code.as_deref(), Some("JP"));
+    assert_eq!(info2.flag_emoji().as_deref(), Some("🇯🇵"));
+    assert_eq!(info2.country.as_deref(), Some("Japan"));
+    assert_eq!(info2.city.as_deref(), Some("Tokyo"));
+    assert_eq!(info2.org.as_deref(), Some("Example JP Corp"));
+    assert_eq!(info2.asn.as_deref(), Some("AS64513"));
+}
+
+#[tokio::test]
+async fn probe_exit_ip_rejects_when_mixed_port_is_disabled() {
+    let controller = MockHttpServer::start(Arc::new(|req| {
+        if req.method == "GET" && req.target == "/configs" {
+            return MockResponse::json(
+                200,
+                json!({
+                    "mode": "rule",
+                    "log-level": "info",
+                    "mixed-port": 0
+                }),
+            );
+        }
+        MockResponse::empty(404)
+    }))
+    .await;
+
+    let backend = RestBackend::new(RestBackendConfig {
+        base_url: controller.base_url.clone(),
+        secret: None,
+        request_timeout_ms: 5000,
+        exit_ip_urls: vec!["http://never-direct.example.test/geoip".to_owned()],
+    })
+    .unwrap();
+
+    let err = backend.probe_exit_ip().await.unwrap_err();
+    assert!(matches!(err, BackendError::Unsupported(_)));
+
+    let probe_res = backend
+        .probe_service_delay(
+            &ServiceProbeTarget {
+                name: "Test".into(),
+                url: "http://never-direct.example.test/204".into(),
+            },
+            1000,
+        )
+        .await;
+    assert!(!probe_res.ok);
+    assert_eq!(probe_res.delay_ms, None);
+}
+
+#[tokio::test]
+async fn probe_service_delay_measures_latency_via_proxy_and_handles_errors() {
+    let proxy_server = MockHttpServer::start(Arc::new(|req| match req.target.as_str() {
+        "http://svc.example.test/fast-204" => {
+            MockResponse::empty(204).with_delay(Duration::from_millis(25))
+        }
+        "http://svc.example.test/not-found-404" => MockResponse::empty(404),
+        "http://svc.example.test/error-502" => MockResponse::empty(502),
+        "http://svc.example.test/slow" => {
+            MockResponse::empty(204).with_delay(Duration::from_millis(250))
+        }
+        _ => MockResponse::empty(500),
+    }))
+    .await;
+
+    let proxy_port: u16 = proxy_server
+        .base_url
+        .rsplit(':')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+
+    let controller = MockHttpServer::start(Arc::new(move |req| {
+        if req.method == "GET" && req.target == "/configs" {
+            return MockResponse::json(200, json!({ "mixed-port": proxy_port }));
+        }
+        MockResponse::empty(404)
+    }))
+    .await;
+
+    let backend =
+        RestBackend::new(RestBackendConfig::new(controller.base_url.clone(), None)).unwrap();
+
+    let ok_res = backend
+        .probe_service_delay(
+            &ServiceProbeTarget {
+                name: "Fast".into(),
+                url: "http://svc.example.test/fast-204".into(),
+            },
+            1500,
+        )
+        .await;
+    assert!(ok_res.ok);
+    assert!(ok_res.delay_ms.unwrap() >= 15);
+
+    // 404 < 500，视为链路连通。
+    let r404 = backend
+        .probe_service_delay(
+            &ServiceProbeTarget {
+                name: "Reachable404".into(),
+                url: "http://svc.example.test/not-found-404".into(),
+            },
+            1500,
+        )
+        .await;
+    assert!(r404.ok);
+    assert!(r404.delay_ms.is_some());
+
+    // 502 >= 500，视为探测失败。
+    let r502 = backend
+        .probe_service_delay(
+            &ServiceProbeTarget {
+                name: "BadGateway".into(),
+                url: "http://svc.example.test/error-502".into(),
+            },
+            1500,
+        )
+        .await;
+    assert!(!r502.ok);
+    assert_eq!(r502.delay_ms, None);
+
+    // 超过 timeout_ms 视为失败。
+    let timeout_res = backend
+        .probe_service_delay(
+            &ServiceProbeTarget {
+                name: "Slow".into(),
+                url: "http://svc.example.test/slow".into(),
+            },
+            60,
+        )
+        .await;
+    assert!(!timeout_res.ok);
+    assert_eq!(timeout_res.delay_ms, None);
+
+    // 确认所有 4 次探测均经由本地代理。
+    assert_eq!(proxy_server.take_requests().len(), 4);
+}
+
+#[tokio::test]
+async fn local_intranet_ip_returns_valid_non_loopback_ipv4_or_none() {
+    let backend = RestBackend::new(RestBackendConfig::new("http://127.0.0.1:9090", None)).unwrap();
+    if let Some(ip_str) = backend.local_intranet_ip().await {
+        let addr: std::net::Ipv4Addr = ip_str.parse().expect("valid IPv4 address");
+        assert!(!addr.is_loopback());
+        assert!(!addr.is_unspecified());
+    }
 }

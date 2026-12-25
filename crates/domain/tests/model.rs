@@ -333,3 +333,77 @@ fn rate_sort_defaults_to_zero_and_preserves_id_ties() {
     assert_eq!(fallback[0].id, "fast");
     assert_eq!(fallback[1].id, "new");
 }
+
+#[test]
+fn ui_language_parse_display_toggle_and_serde() -> serde_json::Result<()> {
+    let default = UiLanguage::default();
+    assert_eq!(default, UiLanguage::ZhCn);
+    assert_eq!(default.as_str(), "zh-CN");
+    assert_eq!(default.to_string(), "zh-CN");
+    assert_eq!(default.toggle(), UiLanguage::EnUs);
+    assert_eq!(default.toggle().as_str(), "en-US");
+    assert_eq!(default.toggle().to_string(), "en-US");
+    assert_eq!(default.toggle().toggle(), UiLanguage::ZhCn);
+
+    for raw in ["zh", "zh-cn", "zh_cn", "ZH-CN", " zh_CN "] {
+        assert_eq!(raw.parse::<UiLanguage>(), Ok(UiLanguage::ZhCn));
+    }
+    for raw in ["en", "en-us", "en_us", "EN-US", " en_US "] {
+        assert_eq!(raw.parse::<UiLanguage>(), Ok(UiLanguage::EnUs));
+    }
+    assert!("fr-FR".parse::<UiLanguage>().is_err());
+    assert!("".parse::<UiLanguage>().is_err());
+
+    assert_eq!(serde_json::to_value(UiLanguage::ZhCn)?, json!("zh-CN"));
+    assert_eq!(serde_json::to_value(UiLanguage::EnUs)?, json!("en-US"));
+    assert_eq!(
+        serde_json::from_value::<UiLanguage>(json!("zh_cn"))?,
+        UiLanguage::ZhCn
+    );
+    assert_eq!(
+        serde_json::from_value::<UiLanguage>(json!("en"))?,
+        UiLanguage::EnUs
+    );
+    Ok(())
+}
+
+#[test]
+fn country_code_to_flag_and_exit_ip_emoji() {
+    assert_eq!(country_code_to_flag("KR").as_deref(), Some("🇰🇷"));
+    assert_eq!(country_code_to_flag("hk").as_deref(), Some("🇭🇰"));
+    assert_eq!(country_code_to_flag("Us").as_deref(), Some("🇺🇸"));
+    assert_eq!(country_code_to_flag("jp").as_deref(), Some("🇯🇵"));
+
+    for invalid in ["", "K", "USA", "1A", "K ", " KR", "中国", "A-"] {
+        assert_eq!(
+            country_code_to_flag(invalid),
+            None,
+            "expected None for {invalid:?}"
+        );
+    }
+
+    let info = ExitIpInfo {
+        ip: "203.0.113.42".into(),
+        country_code: Some("kr".into()),
+        country: Some("South Korea".into()),
+        city: Some("Seoul".into()),
+        org: Some("Example Networks".into()),
+        asn: Some("AS64512".into()),
+    };
+    assert_eq!(info.flag_emoji().as_deref(), Some("🇰🇷"));
+    assert_eq!(ExitIpInfo::default().flag_emoji(), None);
+}
+
+#[test]
+fn default_service_probes_contains_expected_four_services() {
+    let probes = default_service_probes();
+    assert_eq!(probes.len(), 4);
+    assert_eq!(probes[0].name, "Google");
+    assert_eq!(probes[0].url, "https://www.google.com/generate_204");
+    assert_eq!(probes[1].name, "GitHub");
+    assert_eq!(probes[1].url, "https://github.com");
+    assert_eq!(probes[2].name, "YouTube");
+    assert_eq!(probes[2].url, "https://www.youtube.com/generate_204");
+    assert_eq!(probes[3].name, "OpenAI");
+    assert_eq!(probes[3].url, "https://api.openai.com");
+}

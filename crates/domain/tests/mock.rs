@@ -313,3 +313,71 @@ async fn closed_waits_for_in_flight_data_under_backpressure() -> Result<(), Back
     assert_eq!(backend.active_traffic_subscriptions(), 0);
     Ok(())
 }
+
+#[tokio::test]
+async fn probe_methods_use_sample_data_and_audit_calls() -> Result<(), BackendError> {
+    let backend = MockBackend::with_sample_data();
+    let exit_ip = backend.probe_exit_ip().await?;
+    assert_eq!(exit_ip.ip, "203.0.113.42");
+    assert_eq!(exit_ip.country_code.as_deref(), Some("KR"));
+    assert_eq!(exit_ip.flag_emoji().as_deref(), Some("🇰🇷"));
+    assert_eq!(exit_ip.org.as_deref(), Some("Example Networks"));
+
+    let intranet = backend.local_intranet_ip().await;
+    assert_eq!(intranet.as_deref(), Some("192.0.2.10"));
+
+    let targets = default_service_probes();
+    for target in &targets {
+        let res = backend.probe_service_delay(target, 5000).await;
+        assert!(res.ok, "expected sample service {} to succeed", target.name);
+        assert!(res.delay_ms.is_some());
+    }
+
+    // 超时或未知目标返回 ok = false。
+    let timed_out = backend.probe_service_delay(&targets[0], 10).await;
+    assert!(!timed_out.ok);
+    assert_eq!(timed_out.delay_ms, None);
+
+    let unknown = ServiceProbeTarget {
+        name: "Unknown".into(),
+        url: "https://example.com".into(),
+    };
+    let miss = backend.probe_service_delay(&unknown, 5000).await;
+    assert!(!miss.ok);
+    assert_eq!(miss.delay_ms, None);
+
+    let calls = backend.recorded_calls();
+    assert!(calls.contains(&MockCall::ProbeExitIp));
+    assert!(calls.contains(&MockCall::LocalIntranetIp));
+    assert!(calls.contains(&MockCall::ProbeServiceDelay(
+        targets[0].name.clone(),
+        targets[0].url.clone(),
+        5000,
+    )));
+
+    // 空白 MockBackend 默认无出口 IP，返回 Unsupported；通过 setter 可动态注入。
+    let empty = MockBackend::new();
+    assert!(matches!(
+        empty.probe_exit_ip().await,
+        Err(BackendError::Unsupported(_))
+    ));
+    assert_eq!(empty.local_intranet_ip().await, None);
+    empty.set_intranet_ip(Some("198.51.100.5".into()));
+    empty.set_service_probe_delay("Custom", 27);
+    assert_eq!(
+        empty.local_intranet_ip().await.as_deref(),
+        Some("198.51.100.5")
+    );
+    let custom_res = empty
+        .probe_service_delay(
+            &ServiceProbeTarget {
+                name: "Custom".into(),
+                url: "https://example.com/health".into(),
+            },
+            1000,
+        )
+        .await;
+    assert!(custom_res.ok);
+    assert_eq!(custom_res.delay_ms, Some(27));
+    Ok(())
+}

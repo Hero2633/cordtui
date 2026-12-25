@@ -147,4 +147,25 @@ pub trait CoreBackend: Send + Sync {
         &self,
         level: LogLevel,
     ) -> Result<StreamSubscription<LogEntry>, BackendError>;
+
+    async fn probe_exit_ip(&self) -> Result<ExitIpInfo, BackendError> {
+        Err(BackendError::Unsupported("exit ip probe"))
+    }
+
+    async fn probe_service_delay(
+        &self,
+        target: &ServiceProbeTarget,
+        _timeout_ms: u32,
+    ) -> ServiceProbeResult {
+        ServiceProbeResult {
+            name: target.name.clone(),
+            url: target.url.clone(),
+            delay_ms: None,
+            ok: false,
+        }
+    }
+
+    async fn local_intranet_ip(&self) -> Option<String> {
+        None
+    }
 }

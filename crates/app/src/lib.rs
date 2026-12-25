@@ -73,6 +73,8 @@ pub async fn run_with_config(cli: &Cli, config: &AppConfig, out: &mut dyn Write)
             tracing::info!(
                 controller = %sanitize::sanitize_url(&config.backend.controller),
                 deployment = %config.backend.deployment.as_str(),
+                language = %config.ui.language,
+                probe_exit_ip = config.ui.probe_exit_ip,
                 "starting cordtui interactive session"
             );
             let tui_config = config.to_tui_config();

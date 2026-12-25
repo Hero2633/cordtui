@@ -731,3 +731,131 @@ pub struct DnsQueryResult {
     pub status: u32,
     pub answers: Vec<DnsAnswer>,
 }
+
+/// 界面显示语言（支持中英文切换）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UiLanguage {
+    #[default]
+    #[serde(
+        rename = "zh-CN",
+        alias = "zh",
+        alias = "zh-cn",
+        alias = "zh_cn",
+        alias = "zh_CN"
+    )]
+    ZhCn,
+    #[serde(
+        rename = "en-US",
+        alias = "en",
+        alias = "en-us",
+        alias = "en_us",
+        alias = "en_US"
+    )]
+    EnUs,
+}
+
+impl UiLanguage {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::ZhCn => "zh-CN",
+            Self::EnUs => "en-US",
+        }
+    }
+
+    pub fn toggle(self) -> Self {
+        match self {
+            Self::ZhCn => Self::EnUs,
+            Self::EnUs => Self::ZhCn,
+        }
+    }
+}
+
+impl fmt::Display for UiLanguage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for UiLanguage {
+    type Err = BackendError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "zh" | "zh-cn" | "zh_cn" => Ok(Self::ZhCn),
+            "en" | "en-us" | "en_us" => Ok(Self::EnUs),
+            _ => Err(BackendError::Protocol {
+                message: "unknown ui language".into(),
+            }),
+        }
+    }
+}
+
+/// 代理出口 IP 与归属地探测信息。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExitIpInfo {
+    pub ip: String,
+    pub country_code: Option<String>,
+    pub country: Option<String>,
+    pub city: Option<String>,
+    pub org: Option<String>,
+    pub asn: Option<String>,
+}
+
+/// 将 2 位 ASCII 字母国家码（不区分大小写，如 `"KR"`/`"hk"`/`"US"`）
+/// 转换为对应 Unicode Regional Indicator 国旗 Emoji；非法输入返回 `None`。
+pub fn country_code_to_flag(code: &str) -> Option<String> {
+    let bytes = code.as_bytes();
+    if bytes.len() != 2 || !bytes[0].is_ascii_alphabetic() || !bytes[1].is_ascii_alphabetic() {
+        return None;
+    }
+    let first = char::from_u32(0x1F1E6 + u32::from(bytes[0].to_ascii_uppercase() - b'A'))?;
+    let second = char::from_u32(0x1F1E6 + u32::from(bytes[1].to_ascii_uppercase() - b'A'))?;
+    let mut flag = String::with_capacity(8);
+    flag.push(first);
+    flag.push(second);
+    Some(flag)
+}
+
+impl ExitIpInfo {
+    pub fn flag_emoji(&self) -> Option<String> {
+        self.country_code.as_deref().and_then(country_code_to_flag)
+    }
+}
+
+/// 常用服务连通性与延迟探测目标。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServiceProbeTarget {
+    pub name: String,
+    pub url: String,
+}
+
+/// 返回默认的 4 个常用服务延迟探针目标。
+pub fn default_service_probes() -> Vec<ServiceProbeTarget> {
+    vec![
+        ServiceProbeTarget {
+            name: "Google".into(),
+            url: "https://www.google.com/generate_204".into(),
+        },
+        ServiceProbeTarget {
+            name: "GitHub".into(),
+            url: "https://github.com".into(),
+        },
+        ServiceProbeTarget {
+            name: "YouTube".into(),
+            url: "https://www.youtube.com/generate_204".into(),
+        },
+        ServiceProbeTarget {
+            name: "OpenAI".into(),
+            url: "https://api.openai.com".into(),
+        },
+    ]
+}
+
+/// 单项服务延迟探测结果。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServiceProbeResult {
+    pub name: String,
+    pub url: String,
+    pub delay_ms: Option<u32>,
+    pub ok: bool,
+}

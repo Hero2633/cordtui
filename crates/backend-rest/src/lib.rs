@@ -7,17 +7,19 @@ mod ws;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::io::Read as _;
+use std::net::{IpAddr, UdpSocket};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use cordtui_domain::{
     BackendCapabilities, BackendError, ConfigReloadSource, ConnectionSnapshot, CoreBackend,
-    CoreVersion, DnsQueryResult, GeneralConfig, GeneralPatch, LogEntry, LogLevel, MemorySample,
-    ProviderCatalog, ProxyCatalog, RuleItem, StreamSubscription, TrafficSample,
+    CoreVersion, DnsQueryResult, ExitIpInfo, GeneralConfig, GeneralPatch, LogEntry, LogLevel,
+    MemorySample, ProviderCatalog, ProxyCatalog, RuleItem, ServiceProbeResult, ServiceProbeTarget,
+    StreamSubscription, TrafficSample,
 };
-use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue};
-use reqwest::{Client, Method, Response, Url};
+use reqwest::header::{ACCEPT, AUTHORIZATION, HeaderMap, HeaderValue};
+use reqwest::{Client, Method, Proxy, Response, Url, redirect};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -31,7 +33,24 @@ use crate::ws::spawn_ws_stream;
 
 const DEFAULT_REQUEST_TIMEOUT_MS: u64 = 10_000;
 const DELAY_TEST_TIMEOUT_BUFFER_MS: u64 = 1_000;
+const EXIT_IP_PROBE_TIMEOUT_MS: u64 = 6_000;
 const MAX_RELOAD_CONFIG_BYTES: u64 = 32 * 1024 * 1024;
+const PROBE_USER_AGENT: &str = "cordtui/0.1";
+
+/// 默认出口 IP 探测多源地址（按序回退）。
+pub const DEFAULT_EXIT_IP_URLS: &[&str] = &[
+    "https://api.ip.sb/geoip",
+    "https://ipwho.is/",
+    "https://ipinfo.io/json",
+];
+
+/// 返回默认的出口 IP 多源探测地址列表。
+pub fn default_exit_ip_urls() -> Vec<String> {
+    DEFAULT_EXIT_IP_URLS
+        .iter()
+        .map(|url| (*url).to_owned())
+        .collect()
+}
 
 /// REST 后端连接配置。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,6 +58,7 @@ pub struct RestBackendConfig {
     pub base_url: String,
     pub secret: Option<String>,
     pub request_timeout_ms: u64,
+    pub exit_ip_urls: Vec<String>,
 }
 
 impl RestBackendConfig {
@@ -47,6 +67,7 @@ impl RestBackendConfig {
             base_url: base_url.into(),
             secret,
             request_timeout_ms: DEFAULT_REQUEST_TIMEOUT_MS,
+            exit_ip_urls: default_exit_ip_urls(),
         }
     }
 }
@@ -58,6 +79,7 @@ pub struct RestBackend {
     base_url: String,
     secret: Option<String>,
     request_timeout_ms: u64,
+    exit_ip_urls: Vec<String>,
 }
 
 impl RestBackend {
@@ -68,6 +90,17 @@ impl RestBackend {
             DEFAULT_REQUEST_TIMEOUT_MS
         } else {
             config.request_timeout_ms
+        };
+        let exit_ip_urls: Vec<String> = config
+            .exit_ip_urls
+            .into_iter()
+            .map(|url| url.trim().to_owned())
+            .filter(|url| !url.is_empty())
+            .collect();
+        let exit_ip_urls = if exit_ip_urls.is_empty() {
+            default_exit_ip_urls()
+        } else {
+            exit_ip_urls
         };
 
         let mut default_headers = HeaderMap::new();
@@ -95,6 +128,7 @@ impl RestBackend {
             base_url,
             secret,
             request_timeout_ms,
+            exit_ip_urls,
         })
     }
 
@@ -489,6 +523,214 @@ impl CoreBackend for RestBackend {
         let path = format!("/logs?level={}", percent_encode(level.as_str()));
         spawn_ws_stream::<LogEntryDto, LogEntry>(self.base_url.clone(), path, self.secret.clone())
     }
+
+    async fn local_intranet_ip(&self) -> Option<String> {
+        detect_local_intranet_ip()
+    }
+
+    async fn probe_exit_ip(&self) -> Result<ExitIpInfo, BackendError> {
+        let general = self.general().await?;
+        if general.mixed_port == 0 {
+            return Err(BackendError::Unsupported("mixed-port is disabled"));
+        }
+
+        let client = build_proxied_client(general.mixed_port, EXIT_IP_PROBE_TIMEOUT_MS, 3)?;
+        let mut last_error: Option<BackendError> = None;
+
+        for url in &self.exit_ip_urls {
+            match fetch_exit_ip(&client, url).await {
+                Ok(info) => return Ok(info),
+                Err(err) => {
+                    tracing::debug!(error = %err, "exit ip probe source failed; trying next");
+                    last_error = Some(err);
+                }
+            }
+        }
+
+        Err(last_error.unwrap_or(BackendError::Unsupported(
+            "no exit ip probe urls configured",
+        )))
+    }
+
+    async fn probe_service_delay(
+        &self,
+        target: &ServiceProbeTarget,
+        timeout_ms: u32,
+    ) -> ServiceProbeResult {
+        let failed = ServiceProbeResult {
+            name: target.name.clone(),
+            url: target.url.clone(),
+            delay_ms: None,
+            ok: false,
+        };
+        if timeout_ms == 0 {
+            return failed;
+        }
+
+        let Ok(general) = self.general().await else {
+            return failed;
+        };
+        if general.mixed_port == 0 {
+            return failed;
+        }
+
+        let Ok(client) = build_proxied_client(general.mixed_port, u64::from(timeout_ms), 2) else {
+            return failed;
+        };
+
+        let started = Instant::now();
+        match client.get(&target.url).send().await {
+            Ok(resp) if resp.status().as_u16() < 500 => {
+                let elapsed_ms = u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX);
+                ServiceProbeResult {
+                    name: target.name.clone(),
+                    url: target.url.clone(),
+                    delay_ms: Some(elapsed_ms),
+                    ok: true,
+                }
+            }
+            _ => failed,
+        }
+    }
+}
+
+fn detect_local_intranet_ip() -> Option<String> {
+    // UDP connect 仅读取内核路由表选中的本地源地址，不会产生任何实际网络发包。
+    let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
+    socket.connect("192.0.2.1:80").ok()?;
+    match socket.local_addr().ok()?.ip() {
+        IpAddr::V4(ip) if !ip.is_loopback() && !ip.is_unspecified() => Some(ip.to_string()),
+        _ => None,
+    }
+}
+
+fn build_proxied_client(
+    mixed_port: u16,
+    timeout_ms: u64,
+    max_redirects: usize,
+) -> Result<Client, BackendError> {
+    let proxy_url = format!("http://127.0.0.1:{mixed_port}");
+    // 显式清空 no_proxy，确保所有探测流量均严格走本机 mixed-port 代理而不受宿主 NO_PROXY 影响。
+    let proxy = Proxy::all(&proxy_url)
+        .map_err(|err| BackendError::Internal {
+            message: format!("failed to construct local proxy configuration: {err}"),
+        })?
+        .no_proxy(None);
+
+    Client::builder()
+        .proxy(proxy)
+        .timeout(Duration::from_millis(timeout_ms))
+        .redirect(redirect::Policy::limited(max_redirects))
+        .user_agent(PROBE_USER_AGENT)
+        .build()
+        .map_err(|err| BackendError::Internal {
+            message: format!("failed to build proxied HTTP client: {err}"),
+        })
+}
+
+async fn fetch_exit_ip(client: &Client, url: &str) -> Result<ExitIpInfo, BackendError> {
+    let response = client
+        .get(url)
+        .header(ACCEPT, "application/json")
+        .send()
+        .await
+        .map_err(|err| map_transport_error(err, EXIT_IP_PROBE_TIMEOUT_MS))?;
+    let response = ensure_success(response).await?;
+    let value: serde_json::Value =
+        decode_json(response, "exit-ip-probe", EXIT_IP_PROBE_TIMEOUT_MS).await?;
+    parse_exit_ip_json(&value).ok_or_else(|| BackendError::Protocol {
+        message: "exit ip probe response did not contain a valid ip field".to_owned(),
+    })
+}
+
+fn parse_exit_ip_json(value: &serde_json::Value) -> Option<ExitIpInfo> {
+    if value.get("success").and_then(serde_json::Value::as_bool) == Some(false) {
+        return None;
+    }
+
+    let ip = json_non_empty_str(value, "ip").or_else(|| json_non_empty_str(value, "query"))?;
+    let country_raw = json_non_empty_str(value, "country");
+    let country_code = json_non_empty_str(value, "country_code")
+        .or_else(|| json_non_empty_str(value, "countryCode"))
+        .or_else(|| json_non_empty_str(value, "country_iso"))
+        .or_else(|| {
+            country_raw
+                .as_deref()
+                .filter(|code| is_two_letter_ascii(code))
+                .map(ToOwned::to_owned)
+        })
+        .map(|code| code.to_ascii_uppercase());
+
+    let country = json_non_empty_str(value, "country_name").or(country_raw);
+    let city = json_non_empty_str(value, "city");
+    let connection = value.get("connection");
+
+    let org = json_non_empty_str(value, "organization")
+        .or_else(|| json_non_empty_str(value, "org"))
+        .or_else(|| json_non_empty_str(value, "asn_organization"))
+        .or_else(|| json_non_empty_str(value, "isp"))
+        .or_else(|| json_non_empty_str(value, "as"))
+        .or_else(|| connection.and_then(|c| json_non_empty_str(c, "org")))
+        .or_else(|| connection.and_then(|c| json_non_empty_str(c, "isp")));
+
+    let asn = json_asn(value, "asn")
+        .or_else(|| connection.and_then(|c| json_asn(c, "asn")))
+        .or_else(|| {
+            json_non_empty_str(value, "as")
+                .as_deref()
+                .and_then(extract_leading_asn)
+        })
+        .or_else(|| org.as_deref().and_then(extract_leading_asn));
+
+    Some(ExitIpInfo {
+        ip,
+        country_code,
+        country,
+        city,
+        org,
+        asn,
+    })
+}
+
+fn json_non_empty_str(value: &serde_json::Value, key: &str) -> Option<String> {
+    value
+        .get(key)
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+fn json_asn(value: &serde_json::Value, key: &str) -> Option<String> {
+    let field = value.get(key)?;
+    if let Some(s) = field.as_str() {
+        let trimmed = s.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_owned());
+        }
+    } else if let Some(num) = field.as_u64() {
+        if num > 0 {
+            return Some(format!("AS{num}"));
+        }
+    }
+    None
+}
+
+fn extract_leading_asn(raw: &str) -> Option<String> {
+    let first = raw.split_whitespace().next()?;
+    let rest = first
+        .strip_prefix("AS")
+        .or_else(|| first.strip_prefix("as"))?;
+    if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()) {
+        Some(format!("AS{rest}"))
+    } else {
+        None
+    }
+}
+
+fn is_two_letter_ascii(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1].is_ascii_alphabetic()
 }
 
 fn is_path_sandbox_permission_denied(err: &BackendError) -> bool {
