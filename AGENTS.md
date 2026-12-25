@@ -63,7 +63,16 @@ crates/
 
 - **语言约定**：代码标识符与英文 README 使用英文；中文文档、复杂意图注释使用简体中文。注释只写“为什么”，不复述代码字面含义。
 - **错误处理**：库 crate（`domain`/`backend-rest`/`profile-store`/`tui`）使用 `thiserror` 明确错误类型；`app` 入口使用 `anyhow`；生产代码禁止未说明原因的 `unwrap()` / `expect()`。
-- **分支与提交**：`main` 保持始终可编译通过；分支按 `feat/<name>`、`fix/<name>`、`docs/<name>` 命名；提交遵循 Conventional Commits（`<type>(<scope>): <summary>`），不附加自动生成签名。
+- **分支与提交**：`main` 保持始终可编译通过；分支按 `feat/<name>`、`fix/<name>`、`docs/<name>` 命名；提交信息遵循 Conventional Commits（`<type>(<scope>): <summary>`）。
+- **AI 协作署名（`Co-authored-by`）**：
+  - 凡由 AI Agent 协助编写、重构或审查的提交，必须在 Commit Message 末尾空一行后附加标准 GitHub `Co-authored-by` 尾注；若有多个 Agent 协同参与，逐行分别标注：
+    ```text
+    <type>(<scope>): <summary>
+
+    Co-authored-by: <Agent 账号名> <<GitHub 绑定邮箱>>
+    ```
+  - **GitHub 头像关联要求**：须填写对应 AI 工具官方 GitHub 账号/Bot 真实绑定的邮箱（优先使用 `<github_user_id>+<github_login>@users.noreply.github.com` 格式，以确保 GitHub 提交记录能正确解析并展示对应 AI 官方头像）。使用前应依据该工具官方文档或 `https://api.github.com/users/<login>` 核实真实账号与邮箱，**严禁凭记忆编造 ID 或邮箱**。
+  - 纯人工独立完成的提交不附加 AI 协作署名。
 - **提交前必须通过的验证命令**：
   1. `cargo fmt --all -- --check`
   2. `cargo clippy --workspace --all-targets -- -D warnings`
