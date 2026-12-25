@@ -1,5 +1,5 @@
 //! 异步副作用执行器（`EffectExecutor`）与按需流生命周期管理。
-//! 所有网络/子进程/订阅调用全部在后台 `tokio` 任务执行，主线程零阻塞。
+//! 所有网络/子进程/订阅/探针调用全部在后台 `tokio` 任务执行，主线程零阻塞。
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -65,7 +65,7 @@ impl EffectExecutor {
         }
     }
 
-    /// 启动常驻核心流（`/traffic` 与 `/memory`），供 Overview 实时展示。
+    /// 启动常驻核心流（`/traffic` 与 `/memory`），供侧边栏与 Overview 实时展示。
     pub fn start_core_streams(&self) {
         let mut guard = self.streams.lock().unwrap_or_else(|e| e.into_inner());
         if guard.traffic.is_none() {
@@ -104,7 +104,7 @@ impl EffectExecutor {
         }
     }
 
-    /// 同步处理流生命周期变更，其余 RPC 请求全部异步 spawn 执行。
+    /// 同步处理流生命周期变更，其余 RPC 与探针请求全部异步 spawn 执行。
     pub fn dispatch(&self, effect: Effect) {
         match effect {
             Effect::LoadInitialData => {
@@ -114,11 +114,18 @@ impl EffectExecutor {
                 self.spawn_rules_load();
                 self.spawn_providers_load();
                 self.spawn_profiles_load();
+                // 轻量化拉取一次连接快照供 Dashboard 实时连接速览卡展示，不开启常驻 /connections WS 流。
+                self.spawn_connections_snapshot();
+                self.spawn_dashboard_probes();
             }
             Effect::RefreshTab(tab) => match tab {
                 Tab::Overview => {
                     self.spawn_version_load();
                     self.spawn_general_load();
+                    self.spawn_proxies_load();
+                    self.spawn_profiles_load();
+                    self.spawn_connections_snapshot();
+                    self.spawn_dashboard_probes();
                 }
                 Tab::Proxies => {
                     self.spawn_proxies_load();
@@ -138,6 +145,15 @@ impl EffectExecutor {
             },
             Effect::SyncStreams { tab, log_level } => {
                 self.sync_on_demand_streams(tab, log_level);
+            }
+            Effect::LoadDashboardProbes => {
+                self.spawn_dashboard_probes();
+            }
+            Effect::ProbeExitIp => {
+                self.spawn_exit_ip_probe();
+            }
+            Effect::ProbeServiceDelays => {
+                self.spawn_service_probes();
             }
             Effect::PatchGeneral(patch) => {
                 let backend = Arc::clone(&self.backend);
@@ -408,6 +424,78 @@ impl EffectExecutor {
             .filter(|url| !url.is_empty())
             .unwrap_or(FALLBACK_DELAY_TEST_URL)
             .to_owned()
+    }
+
+    /// 异步调度 Dashboard 探针：始终获取本机内网 IP（零外网请求），
+    /// 仅当 `config.probe_exit_ip == true` 时并发触发出口 IP 与 2×2 服务延迟探测。
+    fn spawn_dashboard_probes(&self) {
+        self.spawn_intranet_ip_load();
+        if self.config.probe_exit_ip {
+            self.spawn_exit_ip_probe();
+            self.spawn_service_probes();
+        }
+    }
+
+    fn spawn_intranet_ip_load(&self) {
+        let backend = Arc::clone(&self.backend);
+        let tx = self.event_tx.clone();
+        let cancel = self.root_cancel.child_token();
+        tokio::spawn(async move {
+            let ip = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return,
+                res = backend.local_intranet_ip() => res,
+            };
+            let _ = tx.send(BackendEvent::IntranetIpLoaded(ip)).await;
+        });
+    }
+
+    fn spawn_exit_ip_probe(&self) {
+        let backend = Arc::clone(&self.backend);
+        let tx = self.event_tx.clone();
+        let cancel = self.root_cancel.child_token();
+        tokio::spawn(async move {
+            let res = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return,
+                r = backend.probe_exit_ip() => r,
+            };
+            let _ = tx.send(BackendEvent::ExitIpProbed(res)).await;
+        });
+    }
+
+    fn spawn_service_probes(&self) {
+        let targets = self.config.service_probes.clone();
+        if targets.is_empty() {
+            return;
+        }
+        let backend = Arc::clone(&self.backend);
+        let tx = self.event_tx.clone();
+        let timeout_ms = self.config.delay_test_timeout_ms;
+        let cancel = self.root_cancel.child_token();
+
+        tokio::spawn(async move {
+            let mut handles = Vec::with_capacity(targets.len());
+            for target in targets {
+                let backend = Arc::clone(&backend);
+                let tx = tx.clone();
+                let cancel = cancel.clone();
+                handles.push(tokio::spawn(async move {
+                    let result = tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => return,
+                        r = backend.probe_service_delay(&target, timeout_ms) => r,
+                    };
+                    let _ = tx.send(BackendEvent::ServiceProbeUpdated(result)).await;
+                }));
+            }
+            for handle in handles {
+                let _ = handle.await;
+            }
+            if !cancel.is_cancelled() {
+                let _ = tx.send(BackendEvent::ServiceProbesFinished).await;
+            }
+        });
     }
 
     /// 严格按需管理 `/connections` 与 `/logs` 订阅：切入页面建立，切离页面立即取消并释放句柄。

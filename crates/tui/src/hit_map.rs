@@ -3,6 +3,7 @@
 
 use std::time::{Duration, Instant};
 
+use cordtui_domain::{LogLevel, TunnelMode, UiLanguage};
 use ratatui::layout::Rect;
 
 use crate::action::{SettingsSection, Tab};
@@ -43,41 +44,68 @@ pub enum MouseTarget {
     ImportNameInput,
     ImportSourceInput,
 
-    /// 顶栏快捷按钮。
-    ModeBadge,
-    TunBadge,
-    RefreshButton,
-
-    /// Tab 栏标签页。
+    /// 全局导航与顶栏/底栏按钮。
     Tab(Tab),
-
-    /// 底栏快捷按钮。
+    RefreshButton,
+    ToggleLanguageButton,
     HelpButton,
     CommandPaletteButton,
+    QuitButton,
 
-    /// 概览页快捷控制卡片。
-    OverviewModeToggle,
+    /// Dashboard 4 行卡片交互目标。
+    OverviewRefreshExitIp,
+    ModeOption(TunnelMode),
+    OverviewAllowLanToggle,
     OverviewTunToggle,
+    OverviewIpv6Toggle,
+    OverviewUpdateActiveProfile,
+    OverviewRefreshProbes,
+    OverviewConnectionsCard,
+    OverviewProxyGroupCard(String),
 
-    /// 滚动容器（在列表行之前注册，用于空白处滚轮定位）。
+    /// 滚动容器（在列表行/卡片之前注册，用于空白处滚轮定位）。
     ScrollArea(ScrollRegion),
 
-    /// Proxies 页面左右栏行项（索引为当前展示列表的绝对索引）。
+    /// Proxies 页面操作按钮、横向策略组胶囊与节点卡片。
+    ProxiesTestAllButton,
+    ProxiesSortButton,
+    ProxiesSearchButton,
+    ProxiesUnfixButton,
     ProxyGroupRow(usize),
     ProxyNodeRow(usize),
 
-    /// Profiles 页面行项。
+    /// Profiles 页面操作按钮与订阅卡片。
+    ProfilesImportButton,
+    ProfilesUpdateAllButton,
+    ProfilesValidateButton,
     ProfileRow(usize),
+    ProfileCardUpdate(usize),
+    ProfileCardValidate(usize),
+    ProfileCardDelete(usize),
 
-    /// Connections 页面行项。
+    /// Connections 页面操作按钮与连接行。
+    ConnectionsSortButton,
+    ConnectionsPauseButton,
+    ConnectionsSearchButton,
+    ConnectionsCloseAllButton,
     ConnectionRow(usize),
 
-    /// Settings 子区块标签与行项。
+    /// Logs 页面级别直选胶囊与操作按钮。
+    LogLevelFilter(LogLevel),
+    LogsPauseButton,
+    LogsSearchButton,
+    LogsClearButton,
+
+    /// Tools / Settings 子区块标签、语言/模式胶囊与操作按钮。
     SettingsSectionTab(SettingsSection),
+    SettingsLanguageOption(UiLanguage),
+    SettingsModeOption(TunnelMode),
     SettingsGeneralRow(usize),
     SettingsRuleRow(usize),
     SettingsProviderRow(usize),
     SettingsFlushCacheButton,
+    SettingsFlushDnsButton,
+    SettingsFlushFakeipButton,
     SettingsUpdateGeoButton,
 }
 
@@ -132,9 +160,16 @@ impl HitMap {
                 MouseTarget::ScrollArea(region) => return Some(*region),
                 MouseTarget::ProxyGroupRow(_) => return Some(ScrollRegion::ProxyGroups),
                 MouseTarget::ProxyNodeRow(_) => return Some(ScrollRegion::ProxyNodes),
-                MouseTarget::ProfileRow(_) => return Some(ScrollRegion::Profiles),
+                MouseTarget::ProfileRow(_)
+                | MouseTarget::ProfileCardUpdate(_)
+                | MouseTarget::ProfileCardValidate(_)
+                | MouseTarget::ProfileCardDelete(_) => return Some(ScrollRegion::Profiles),
                 MouseTarget::ConnectionRow(_) => return Some(ScrollRegion::Connections),
-                MouseTarget::SettingsGeneralRow(_) => return Some(ScrollRegion::SettingsGeneral),
+                MouseTarget::SettingsGeneralRow(_)
+                | MouseTarget::SettingsLanguageOption(_)
+                | MouseTarget::SettingsModeOption(_) => {
+                    return Some(ScrollRegion::SettingsGeneral);
+                }
                 MouseTarget::SettingsRuleRow(_) => return Some(ScrollRegion::SettingsRules),
                 MouseTarget::SettingsProviderRow(_) => {
                     return Some(ScrollRegion::SettingsProviders);

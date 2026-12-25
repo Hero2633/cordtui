@@ -1,5 +1,6 @@
 //! `crates/tui` 全套集成测试：基于 `MockBackend` + `MockProfileStore` + `TestBackend`，
-//! 无需真实内核即可验证全部 6 个页面、HitMap 鼠标交互、按需订阅生命周期、并发测速与命令面板。
+//! 验证 FlClash 暖碳黑布局、侧边栏导航、Dashboard 4 行卡片（含出口 IP/国旗与 2×2 服务探针）、
+//! Proxies 单击即切节点卡片网格、中英双语热切换、按需订阅 0→1→0、并发测速与弹窗遮罩拦截。
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -13,7 +14,7 @@ use cordtui_domain::{
     ConnectionSortField, CoreBackend, CoreVersion, DnsQueryResult, GeneralConfig, GeneralPatch,
     LogEntry, LogLevel, MemorySample, MockBackend, MockCall, MockProfileStore, ProfileStore,
     ProviderCatalog, ProxyCatalog, ProxyGroup, ProxyGroupType, ProxyNode, ProxySortOrder, RuleItem,
-    StreamSubscription, TrafficSample, TunnelMode, ValidationWarning,
+    StreamSubscription, TrafficSample, TunnelMode, UiLanguage, ValidationWarning,
 };
 use cordtui_tui::{
     Action, AppState, BackendEvent, CommandId, ConfirmAction, DoubleClickTracker, Effect,
@@ -70,8 +71,13 @@ fn render_test_frame(
     let buf = terminal.backend().buffer();
     let mut out = String::new();
     for y in 0..buf.area.height {
-        for x in 0..buf.area.width {
-            out.push_str(buf[(x, y)].symbol());
+        let mut x = 0u16;
+        while x < buf.area.width {
+            let sym = buf[(x, y)].symbol();
+            out.push_str(sym);
+            // ratatui 在宽字符（如中文/Emoji）后写入占位的空白格，按显示宽度步进可还原原始字符串。
+            let step = cordtui_tui::theme::display_width(sym).max(1) as u16;
+            x = x.saturating_add(step);
         }
         out.push('\n');
     }
@@ -112,23 +118,132 @@ async fn wait_until(timeout_ms: u64, mut cond: impl FnMut() -> bool) -> bool {
 }
 
 #[tokio::test]
-async fn keyboard_and_mouse_hitmap_parity_and_modal_backdrop_intercept() {
+async fn dashboard_four_rows_probes_bilingual_and_shortcut_cards() {
     let backend = Arc::new(MockBackend::with_sample_data());
     let config = TuiConfig::default();
     let mut state = AppState::new(&config, false, backend.capabilities());
     let (tx, mut rx) = mpsc::channel(128);
     let executor = EffectExecutor::new(backend.clone(), None, config, tx);
     executor.dispatch(Effect::LoadInitialData);
-    drain_events(&mut state, &executor, &mut rx, 60).await;
+    drain_events(&mut state, &executor, &mut rx, 120).await;
 
-    let mut terminal = Terminal::new(TestBackend::new(120, 36)).expect("init TestBackend");
+    // 推送两次流量采样以驱动 Braille 波形与峰值展示
+    state.overview.push_traffic(TrafficSample {
+        up_bytes_per_sec: 12_000,
+        down_bytes_per_sec: 256_000,
+    });
+    state.overview.push_traffic(TrafficSample {
+        up_bytes_per_sec: 24_000,
+        down_bytes_per_sec: 512_000,
+    });
+
+    let mut terminal = Terminal::new(TestBackend::new(128, 36)).expect("init TestBackend");
     let mut hit_map = HitMap::new();
     let mut dbl = DoubleClickTracker::new();
     let t0 = Instant::now();
 
-    let screen = render_test_frame(&mut terminal, &mut state, &mut hit_map);
-    assert!(screen.contains("cordtui"));
-    assert!(screen.contains("1 Overview"));
+    // 默认简体中文界面：核实左侧边栏 + Dashboard 出口 IP/国旗 + 内网 IP + 2x2 服务探针
+    let screen_zh = render_test_frame(&mut terminal, &mut state, &mut hit_map);
+    assert!(screen_zh.contains("cordtui"));
+    assert!(screen_zh.contains("仪表盘"));
+    assert!(screen_zh.contains("203.0.113.42"));
+    assert!(screen_zh.contains("🇰🇷"));
+    assert!(screen_zh.contains("192.0.2.10"));
+    assert!(screen_zh.contains("Google"));
+    assert!(screen_zh.contains("GitHub"));
+    assert!(screen_zh.contains("YouTube"));
+    assert!(screen_zh.contains("OpenAI"));
+    // Dashboard 仅拉取轻量化连接快照，严禁开启常驻 /connections WS 订阅
+    assert_eq!(backend.active_connections_subscriptions(), 0);
+
+    // 1) 点击 Row 2 出站模式「全局」分段胶囊，直发 SetMode(Global)
+    let (global_x, global_y) = hit_map
+        .center_of(&MouseTarget::ModeOption(TunnelMode::Global))
+        .expect("ModeOption(Global) must be registered");
+    let act = map_mouse_event(&hit_map, &mut dbl, mouse_click(global_x, global_y), t0);
+    assert_eq!(act, Action::SetMode(TunnelMode::Global));
+    let effects = state.reduce(act);
+    executor.dispatch_all(effects);
+    drain_events(&mut state, &executor, &mut rx, 60).await;
+    assert_eq!(backend.snapshot().general.mode, TunnelMode::Global);
+
+    // 2) 点击 Row 2 局域网代理与 TUN 开关胶囊
+    let (lan_x, lan_y) = hit_map
+        .center_of(&MouseTarget::OverviewAllowLanToggle)
+        .expect("OverviewAllowLanToggle registered");
+    let effects = state.reduce(map_mouse_event(
+        &hit_map,
+        &mut dbl,
+        mouse_click(lan_x, lan_y),
+        t0 + Duration::from_millis(400),
+    ));
+    executor.dispatch_all(effects);
+    drain_events(&mut state, &executor, &mut rx, 60).await;
+    assert!(backend.snapshot().general.allow_lan);
+
+    let (tun_x, tun_y) = hit_map
+        .center_of(&MouseTarget::OverviewTunToggle)
+        .expect("OverviewTunToggle registered");
+    let effects = state.reduce(map_mouse_event(
+        &hit_map,
+        &mut dbl,
+        mouse_click(tun_x, tun_y),
+        t0 + Duration::from_millis(800),
+    ));
+    executor.dispatch_all(effects);
+    drain_events(&mut state, &executor, &mut rx, 60).await;
+    assert!(backend.snapshot().general.tun.enable);
+
+    // 3) 点击右上语言切换胶囊，即时热切换至 English
+    let (lang_x, lang_y) = hit_map
+        .center_of(&MouseTarget::ToggleLanguageButton)
+        .expect("ToggleLanguageButton registered");
+    let lang_act = map_mouse_event(
+        &hit_map,
+        &mut dbl,
+        mouse_click(lang_x, lang_y),
+        t0 + Duration::from_millis(1200),
+    );
+    assert_eq!(lang_act, Action::ToggleLanguage);
+    state.reduce(lang_act);
+    assert_eq!(state.language, UiLanguage::EnUs);
+    let screen_en = render_test_frame(&mut terminal, &mut state, &mut hit_map);
+    assert!(screen_en.contains("Dashboard"));
+    assert!(screen_en.contains("Outbound Mode"));
+
+    // 4) 点击 Row 4 策略组快捷卡 "AUTO"，直接跳转 Proxies 页并选中该策略组
+    let (grp_x, grp_y) = hit_map
+        .center_of(&MouseTarget::OverviewProxyGroupCard("AUTO".into()))
+        .expect("OverviewProxyGroupCard(AUTO) registered");
+    let jump_act = map_mouse_event(
+        &hit_map,
+        &mut dbl,
+        mouse_click(grp_x, grp_y),
+        t0 + Duration::from_millis(1600),
+    );
+    assert_eq!(jump_act, Action::JumpToProxyGroup("AUTO".into()));
+    let effects = state.reduce(jump_act);
+    executor.dispatch_all(effects);
+    assert_eq!(state.active_tab, Tab::Proxies);
+    assert_eq!(state.proxies.current_group_name(), Some("AUTO"));
+
+    executor.shutdown();
+}
+
+#[tokio::test]
+async fn proxies_single_click_switches_node_and_modal_backdrop_intercepts() {
+    let backend = Arc::new(MockBackend::with_sample_data());
+    let config = TuiConfig::default();
+    let mut state = AppState::new(&config, false, backend.capabilities());
+    let (tx, mut rx) = mpsc::channel(128);
+    let executor = EffectExecutor::new(backend.clone(), None, config, tx);
+    executor.dispatch(Effect::LoadInitialData);
+    drain_events(&mut state, &executor, &mut rx, 80).await;
+
+    let mut terminal = Terminal::new(TestBackend::new(128, 36)).expect("init TestBackend");
+    let mut hit_map = HitMap::new();
+    let mut dbl = DoubleClickTracker::new();
+    let t0 = Instant::now();
 
     // 1) 键盘 1~6 / Tab / Shift+Tab 切页
     assert_eq!(
@@ -142,68 +257,42 @@ async fn keyboard_and_mouse_hitmap_parity_and_modal_backdrop_intercept() {
     state.reduce(map_key_event(&state, key(KeyCode::BackTab)));
     assert_eq!(state.active_tab, Tab::Proxies);
 
-    // 2) 从真实渲染 HitMap 取坐标点击顶栏 Tab、Mode 徽章、TUN 徽章，验证与键盘一致
+    // 2) 从真实渲染 HitMap 取左侧边栏 Tab 坐标
     render_test_frame(&mut terminal, &mut state, &mut hit_map);
     let (tab4_x, tab4_y) = hit_map
         .center_of(&MouseTarget::Tab(Tab::Connections))
-        .expect("Tab 4 must be registered in HitMap");
+        .expect("Sidebar Tab(Connections) must be registered");
     assert_eq!(
         map_mouse_event(&hit_map, &mut dbl, mouse_click(tab4_x, tab4_y), t0),
         Action::SwitchTab(Tab::Connections)
     );
 
-    let (mode_x, mode_y) = hit_map
-        .center_of(&MouseTarget::ModeBadge)
-        .expect("ModeBadge must be registered");
-    assert_eq!(
-        map_mouse_event(
-            &hit_map,
-            &mut dbl,
-            mouse_click(mode_x, mode_y),
-            t0 + Duration::from_millis(500)
-        ),
-        map_key_event(&state, key(KeyCode::Char('m')))
-    );
-
-    // 3) Proxies 双击节点行（300ms 内同坐标）触发 select_proxy
+    // 3) Proxies 节点卡片网格：**单次左键点击**即直接触发 select_proxy（FlClash 桌面手感）
     let (node1_x, node1_y) = hit_map
         .center_of(&MouseTarget::ProxyNodeRow(1))
-        .expect("ProxyNodeRow(1) must be registered");
-    let first_click = map_mouse_event(
+        .expect("ProxyNodeRow(1) card must be registered");
+    let single_click = map_mouse_event(
         &hit_map,
         &mut dbl,
         mouse_click(node1_x, node1_y),
-        t0 + Duration::from_millis(1000),
+        t0 + Duration::from_millis(500),
     );
     assert_eq!(
-        first_click,
-        Action::SelectProxyNode {
-            index: 1,
-            activate: false
-        }
-    );
-    let second_click = map_mouse_event(
-        &hit_map,
-        &mut dbl,
-        mouse_click(node1_x, node1_y),
-        t0 + Duration::from_millis(1150),
-    );
-    assert_eq!(
-        second_click,
+        single_click,
         Action::SelectProxyNode {
             index: 1,
             activate: true
         }
     );
-    let effects = state.reduce(second_click);
+    let effects = state.reduce(single_click);
     executor.dispatch_all(effects);
-    drain_events(&mut state, &executor, &mut rx, 60).await;
+    drain_events(&mut state, &executor, &mut rx, 80).await;
     assert_eq!(
         backend.snapshot().proxies.groups[0].now.as_deref(),
         Some("JP-01")
     );
 
-    // 4) 滚轮分栏滚动互不干扰
+    // 4) 滚轮滚动策略组胶囊与节点网格互不干扰
     let (grp_x, grp_y) = hit_map
         .center_of(&MouseTarget::ProxyGroupRow(0))
         .expect("ProxyGroupRow(0) registered");
@@ -211,7 +300,7 @@ async fn keyboard_and_mouse_hitmap_parity_and_modal_backdrop_intercept() {
         &hit_map,
         &mut dbl,
         mouse_scroll(grp_x, grp_y, true),
-        t0 + Duration::from_millis(1500),
+        t0 + Duration::from_millis(900),
     );
     assert_eq!(
         scroll_act,
@@ -221,7 +310,7 @@ async fn keyboard_and_mouse_hitmap_parity_and_modal_backdrop_intercept() {
         }
     );
 
-    // 5) 弹窗遮罩拦截底层点击（打开 Help 后点 Tab 坐标应关闭弹窗而非切 Tab）
+    // 5) 弹窗遮罩反向优先拦截底层点击与滚轮
     state.reduce(map_key_event(&state, key(KeyCode::Char('?'))));
     assert!(matches!(state.modal, Some(ModalState::Help { .. })));
     render_test_frame(&mut terminal, &mut state, &mut hit_map);
@@ -229,9 +318,10 @@ async fn keyboard_and_mouse_hitmap_parity_and_modal_backdrop_intercept() {
         &hit_map,
         &mut dbl,
         mouse_click(tab4_x, tab4_y),
-        t0 + Duration::from_millis(2000),
+        t0 + Duration::from_millis(1400),
     );
     assert_eq!(click_behind, Action::DismissOverlay);
+    assert_eq!(hit_map.scroll_target(tab4_x, tab4_y), None);
     state.reduce(click_behind);
     assert!(state.modal.is_none());
     assert_eq!(state.active_tab, Tab::Proxies);
@@ -241,6 +331,8 @@ async fn keyboard_and_mouse_hitmap_parity_and_modal_backdrop_intercept() {
     assert_eq!(quit_action, Action::Quit);
     state.reduce(quit_action);
     assert!(state.should_quit);
+
+    executor.shutdown();
 }
 
 #[tokio::test]
@@ -715,13 +807,14 @@ async fn concurrent_group_delay_test_respects_semaphore_and_keeps_ui_responsive(
     let effects = state.reduce(map_key_event(&state, key(KeyCode::Char('T'))));
     executor.dispatch_all(effects);
 
-    // 测速进行中立即响应 UI 输入（排序、搜索、焦点切换），耗时远低于单次测速
+    // 测速进行中立即响应 UI 输入（排序、搜索、网格四向移动），耗时远低于单次测速
     state.reduce(Action::FocusRight);
     assert_eq!(state.proxies.focus, ProxyPaneFocus::Nodes);
+    assert_eq!(state.proxies.selected_node, 1);
     state.reduce(Action::CycleProxySort);
     assert_eq!(state.proxies.sort, ProxySortOrder::DelayAsc);
     state.reduce(Action::MoveDown);
-    assert_eq!(state.proxies.selected_node, 1);
+    assert_eq!(state.proxies.selected_node, 2);
     assert!(t_start.elapsed() < Duration::from_millis(30));
 
     // 等待全部 8 个节点流式回填完成
@@ -741,7 +834,7 @@ async fn concurrent_group_delay_test_respects_semaphore_and_keeps_ui_responsive(
 }
 
 #[tokio::test]
-async fn profiles_import_validate_warnings_activate_and_command_palette() {
+async fn profiles_import_validate_warnings_activate_and_command_palette_language() {
     let backend = Arc::new(MockBackend::with_sample_data());
     let profiles = Arc::new(MockProfileStore::new());
     let config = TuiConfig::default();
@@ -753,7 +846,7 @@ async fn profiles_import_validate_warnings_activate_and_command_palette() {
         let mut terminal = Terminal::new(TestBackend::new(100, 24)).expect("TestBackend");
         let mut hit_map = HitMap::new();
         let text = render_test_frame(&mut terminal, &mut ro_state, &mut hit_map);
-        assert!(text.contains("Read-Only"));
+        assert!(text.contains("只读") || text.contains("Read-Only"));
     }
 
     // 2) 注入 ProfileStore 验证导入 -> 校验告警弹窗 -> 激活重载 -> 删除确认
@@ -777,7 +870,7 @@ async fn profiles_import_validate_warnings_activate_and_command_palette() {
         state.reduce(map_key_event(&state, key(KeyCode::Char(ch))));
     }
     state.reduce(map_key_event(&state, key(KeyCode::Tab)));
-    for ch in "https://example.com/sub.yaml".chars() {
+    for ch in "https://example.com/sub.yaml?token=secret123".chars() {
         state.reduce(map_key_event(&state, key(KeyCode::Char(ch))));
     }
     let effects = state.reduce(map_key_event(&state, key(KeyCode::Enter)));
@@ -795,6 +888,13 @@ async fn profiles_import_validate_warnings_activate_and_command_palette() {
             message: "fallback dns recommended".into(),
         }],
     );
+
+    // 验证订阅卡片不裸露查询串敏感 token
+    let mut terminal = Terminal::new(TestBackend::new(110, 30)).expect("TestBackend");
+    let mut hit_map = HitMap::new();
+    let prof_screen = render_test_frame(&mut terminal, &mut state, &mut hit_map);
+    assert!(prof_screen.contains("WorkSub"));
+    assert!(!prof_screen.contains("secret123"));
 
     // 仅校验（v）弹出告警明细弹窗
     let effects = state.reduce(map_key_event(&state, key(KeyCode::Char('v'))));
@@ -840,7 +940,7 @@ async fn profiles_import_validate_warnings_activate_and_command_palette() {
     drain_events(&mut state, &executor, &mut rx, 60).await;
     assert!(state.profiles.entries.is_empty());
 
-    // 3) 命令面板模糊搜索执行 `mode global` 与 `cache flush-dns`
+    // 3) 命令面板模糊搜索执行 `mode global`、`lang en`、`lang zh`、`cache flush-dns`
     state.reduce(map_key_event(&state, key_ctrl('p')));
     assert!(matches!(
         state.modal,
@@ -857,6 +957,20 @@ async fn profiles_import_validate_warnings_activate_and_command_palette() {
     assert_eq!(backend.snapshot().general.mode, TunnelMode::Global);
 
     state.reduce(map_key_event(&state, key(KeyCode::Char(':'))));
+    for ch in "lang en".chars() {
+        state.reduce(map_key_event(&state, key(KeyCode::Char(ch))));
+    }
+    state.reduce(map_key_event(&state, key(KeyCode::Enter)));
+    assert_eq!(state.language, UiLanguage::EnUs);
+
+    state.reduce(map_key_event(&state, key(KeyCode::Char(':'))));
+    for ch in "lang zh".chars() {
+        state.reduce(map_key_event(&state, key(KeyCode::Char(ch))));
+    }
+    state.reduce(map_key_event(&state, key(KeyCode::Enter)));
+    assert_eq!(state.language, UiLanguage::ZhCn);
+
+    state.reduce(map_key_event(&state, key(KeyCode::Char(':'))));
     for ch in "flush-dns".chars() {
         state.reduce(map_key_event(&state, key(KeyCode::Char(ch))));
     }
@@ -867,7 +981,7 @@ async fn profiles_import_validate_warnings_activate_and_command_palette() {
 }
 
 #[tokio::test]
-async fn settings_general_rules_providers_and_cache_geo_actions() {
+async fn settings_general_language_rules_providers_and_cache_geo_actions() {
     let backend = Arc::new(MockBackend::with_sample_data());
     let config = TuiConfig::default();
     let mut state = AppState::new(&config, false, backend.capabilities());
@@ -879,15 +993,28 @@ async fn settings_general_rules_providers_and_cache_geo_actions() {
     state.reduce(Action::SwitchTab(Tab::Settings));
     assert_eq!(state.settings.section, SettingsSection::General);
 
-    // 切换 allow-lan (index 2)
-    state.settings.general_selected = 2;
+    // 点击 Tools 顶部「English」分段胶囊实时切换语言
+    let mut terminal = Terminal::new(TestBackend::new(120, 32)).expect("TestBackend");
+    let mut hit_map = HitMap::new();
+    let mut dbl = DoubleClickTracker::new();
+    render_test_frame(&mut terminal, &mut state, &mut hit_map);
+    let (en_x, en_y) = hit_map
+        .center_of(&MouseTarget::SettingsLanguageOption(UiLanguage::EnUs))
+        .expect("SettingsLanguageOption(EnUs) registered");
+    let lang_act = map_mouse_event(&hit_map, &mut dbl, mouse_click(en_x, en_y), Instant::now());
+    assert_eq!(lang_act, Action::SetLanguage(UiLanguage::EnUs));
+    state.reduce(lang_act);
+    assert_eq!(state.language, UiLanguage::EnUs);
+
+    // 切换 allow-lan (index 3)
+    state.settings.general_selected = 3;
     let effects = state.reduce(map_key_event(&state, key(KeyCode::Char(' '))));
     executor.dispatch_all(effects);
     drain_events(&mut state, &executor, &mut rx, 40).await;
     assert!(backend.snapshot().general.allow_lan);
 
-    // 编辑 mixed-port (index 5)
-    state.settings.general_selected = 5;
+    // 编辑 mixed-port (index 6)
+    state.settings.general_selected = 6;
     state.reduce(map_key_event(&state, key(KeyCode::Enter)));
     assert!(matches!(state.modal, Some(ModalState::EditPort { .. })));
     state.reduce(Action::InputClear);
@@ -1053,7 +1180,7 @@ async fn connections_close_single_and_confirm_close_all_via_modal_button() {
 }
 
 #[tokio::test]
-async fn proxies_filter_unfix_and_logs_controls_and_all_views_render() {
+async fn proxies_filter_unfix_logs_level_pills_and_responsive_rendering() {
     let backend = Arc::new(MockBackend::with_sample_data());
     let config = TuiConfig::default();
     let mut state = AppState::new(&config, false, backend.capabilities());
@@ -1062,9 +1189,10 @@ async fn proxies_filter_unfix_and_logs_controls_and_all_views_render() {
     executor.dispatch(Effect::LoadInitialData);
     drain_events(&mut state, &executor, &mut rx, 60).await;
 
-    // Proxies: 选 AUTO (Fallback) 分组 -> 固定 JP-01 -> 按 u 取消固定
+    // Proxies: 按 `]` 切到 AUTO (Fallback) 分组 -> 固定 JP-01 -> 按 u 取消固定
     state.reduce(Action::SwitchTab(Tab::Proxies));
-    state.reduce(Action::SelectProxyGroup { index: 1 });
+    state.reduce(map_key_event(&state, key(KeyCode::Char(']'))));
+    assert_eq!(state.proxies.current_group_name(), Some("AUTO"));
     let effects = state.reduce(Action::SelectProxyNode {
         index: 1,
         activate: true,
@@ -1091,11 +1219,24 @@ async fn proxies_filter_unfix_and_logs_controls_and_all_views_render() {
     state.reduce(map_key_event(&state, key(KeyCode::Esc)));
     assert!(!state.proxies.searching);
 
-    // Logs: 切入 -> f 切换级别仍保持活跃订阅 1 -> c 清空
+    // Logs: 切入 -> 点击顶部 Warn 级别过滤胶囊 -> 保持活跃订阅 1 -> c 清空
     let effects = state.reduce(Action::SwitchTab(Tab::Logs));
     executor.dispatch_all(effects);
     assert!(wait_until(200, || backend.active_logs_subscriptions() == 1).await);
-    let effects = state.reduce(map_key_event(&state, key(KeyCode::Char('f'))));
+
+    let mut normal = Terminal::new(TestBackend::new(124, 36)).expect("normal TestBackend");
+    let mut hit_map = HitMap::new();
+    let mut dbl = DoubleClickTracker::new();
+    render_test_frame(&mut normal, &mut state, &mut hit_map);
+    let (warn_x, warn_y) = hit_map
+        .center_of(&MouseTarget::LogLevelFilter(LogLevel::Warning))
+        .expect("LogLevelFilter(Warning) pill must be registered");
+    let effects = state.reduce(map_mouse_event(
+        &hit_map,
+        &mut dbl,
+        mouse_click(warn_x, warn_y),
+        Instant::now(),
+    ));
     executor.dispatch_all(effects);
     assert_eq!(state.logs.min_level, LogLevel::Warning);
     assert!(
@@ -1120,13 +1261,13 @@ async fn proxies_filter_unfix_and_logs_controls_and_all_views_render() {
     state.reduce(map_key_event(&state, key(KeyCode::Char('c'))));
     assert!(state.logs.buffer.is_empty());
 
-    // 全页面渲染（含极小窗口）无 panic
-    let mut normal = Terminal::new(TestBackend::new(120, 36)).expect("normal TestBackend");
+    // 全页面渲染（宽屏、紧凑侧边栏 88x24、极小屏 12x5）无 panic
+    let mut compact = Terminal::new(TestBackend::new(88, 24)).expect("compact TestBackend");
     let mut tiny = Terminal::new(TestBackend::new(12, 5)).expect("tiny TestBackend");
-    let mut hit_map = HitMap::new();
     for tab in Tab::ALL {
         state.active_tab = tab;
         render_test_frame(&mut normal, &mut state, &mut hit_map);
+        render_test_frame(&mut compact, &mut state, &mut hit_map);
         render_test_frame(&mut tiny, &mut state, &mut hit_map);
     }
     executor.shutdown();
@@ -1162,8 +1303,6 @@ fn terminal_guard_enter_rejects_non_tty_without_polluting_stdout() {
         return;
     }
 
-    // 通过子进程显式断开 stdin 并重定向 stdout/stderr 为管道，
-    // 保证即便开发者在带 /dev/tty 的交互式终端执行 cargo test，也能稳定验证非 TTY 守卫逻辑。
     let exe = std::env::current_exe().expect("locate current test binary");
     let output = Command::new(exe)
         .env(CHILD_ENV, "1")

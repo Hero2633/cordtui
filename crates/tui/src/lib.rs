@@ -4,6 +4,7 @@
 pub mod action;
 pub mod effects;
 pub mod hit_map;
+pub mod i18n;
 pub mod input;
 pub mod state;
 pub mod theme;

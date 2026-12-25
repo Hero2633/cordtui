@@ -1,5 +1,5 @@
 //! 将 `crossterm` 键盘与鼠标事件统一归一化为 `Action`。
-//! 严格对齐 `docs/keybindings.md` 的全局快捷键、页面专属快捷键与鼠标交互规范。
+//! 支持全键盘快捷键与 FlClash 桌面级鼠标单击/双击/滚轮交互。
 
 use std::time::Instant;
 
@@ -72,7 +72,7 @@ pub fn map_key_event(state: &AppState, key: KeyEvent) -> Action {
         return page_action;
     }
 
-    // 通用列表与多栏导航。
+    // 通用列表与网格导航。
     match key.code {
         KeyCode::Up | KeyCode::Char('k') => Action::MoveUp,
         KeyCode::Down | KeyCode::Char('j') => Action::MoveDown,
@@ -202,9 +202,13 @@ fn map_page_specific_key(state: &AppState, key: KeyEvent) -> Action {
     match state.active_tab {
         Tab::Overview => match key.code {
             KeyCode::Char('T') | KeyCode::Char(' ') => Action::ToggleTun,
+            KeyCode::Char('L') => Action::ToggleAllowLan,
+            KeyCode::Char('p') => Action::RefreshProbes,
             _ => Action::Noop,
         },
         Tab::Proxies => match key.code {
+            KeyCode::Char('[') => Action::PrevProxyGroup,
+            KeyCode::Char(']') => Action::NextProxyGroup,
             KeyCode::Char('t') => Action::TestSelectedProxyDelay,
             KeyCode::Char('T') => Action::TestCurrentGroupDelays,
             KeyCode::Char('u') => Action::UnfixCurrentGroup,
@@ -288,35 +292,84 @@ pub fn map_mouse_event(
                 MouseTarget::ImportSourceInput => {
                     Action::SelectImportField(crate::action::ImportField::Source)
                 }
-                MouseTarget::ModeBadge | MouseTarget::OverviewModeToggle => Action::CycleMode,
-                MouseTarget::TunBadge | MouseTarget::OverviewTunToggle => Action::ToggleTun,
-                MouseTarget::RefreshButton => Action::RefreshCurrentView,
+
+                // 全局侧边栏与顶/底栏
                 MouseTarget::Tab(tab) => Action::SwitchTab(*tab),
+                MouseTarget::RefreshButton => Action::RefreshCurrentView,
+                MouseTarget::ToggleLanguageButton => Action::ToggleLanguage,
                 MouseTarget::HelpButton => Action::ToggleHelpModal,
                 MouseTarget::CommandPaletteButton => Action::OpenCommandPalette,
+                MouseTarget::QuitButton => Action::Quit,
+
+                // Dashboard 4 行卡片交互
+                MouseTarget::OverviewRefreshExitIp => Action::RefreshExitIp,
+                MouseTarget::ModeOption(mode) => Action::SetMode(*mode),
+                MouseTarget::OverviewAllowLanToggle => Action::ToggleAllowLan,
+                MouseTarget::OverviewTunToggle => Action::ToggleTun,
+                MouseTarget::OverviewIpv6Toggle => Action::ToggleIpv6,
+                MouseTarget::OverviewUpdateActiveProfile => Action::UpdateActiveProfile,
+                MouseTarget::OverviewRefreshProbes => Action::RefreshServiceProbes,
+                MouseTarget::OverviewConnectionsCard => Action::JumpToConnections,
+                MouseTarget::OverviewProxyGroupCard(group) => {
+                    Action::JumpToProxyGroup(group.clone())
+                }
+
+                // Proxies：单击节点卡片即选中并立即切换（FlClash 桌面手感）
+                MouseTarget::ProxiesTestAllButton => Action::TestCurrentGroupDelays,
+                MouseTarget::ProxiesSortButton => Action::CycleProxySort,
+                MouseTarget::ProxiesSearchButton => Action::EnterSearch,
+                MouseTarget::ProxiesUnfixButton => Action::UnfixCurrentGroup,
                 MouseTarget::ProxyGroupRow(index) => Action::SelectProxyGroup { index: *index },
                 MouseTarget::ProxyNodeRow(index) => Action::SelectProxyNode {
                     index: *index,
-                    activate: is_double,
+                    activate: true,
                 },
+
+                // Profiles
+                MouseTarget::ProfilesImportButton => Action::OpenImportProfileModal,
+                MouseTarget::ProfilesUpdateAllButton => Action::UpdateAllProfiles,
+                MouseTarget::ProfilesValidateButton => Action::ValidateSelectedProfile,
                 MouseTarget::ProfileRow(index) => Action::SelectProfile {
                     index: *index,
                     activate: is_double,
                 },
+                MouseTarget::ProfileCardUpdate(index) => Action::UpdateProfileByIndex(*index),
+                MouseTarget::ProfileCardValidate(index) => Action::ValidateProfileByIndex(*index),
+                MouseTarget::ProfileCardDelete(index) => {
+                    Action::RequestDeleteProfileByIndex(*index)
+                }
+
+                // Connections
+                MouseTarget::ConnectionsSortButton => Action::CycleConnectionSort,
+                MouseTarget::ConnectionsPauseButton => Action::ToggleConnectionsPause,
+                MouseTarget::ConnectionsSearchButton => Action::EnterSearch,
+                MouseTarget::ConnectionsCloseAllButton => Action::RequestCloseAllConnections,
                 MouseTarget::ConnectionRow(index) => Action::SelectConnection { index: *index },
+
+                // Logs
+                MouseTarget::LogLevelFilter(level) => Action::SetLogMinLevel(*level),
+                MouseTarget::LogsPauseButton => Action::ToggleLogsPause,
+                MouseTarget::LogsSearchButton => Action::EnterSearch,
+                MouseTarget::LogsClearButton => Action::ClearLogs,
+
+                // Tools / Settings
                 MouseTarget::SettingsSectionTab(section) => Action::SelectSettingsSection(*section),
+                MouseTarget::SettingsLanguageOption(lang) => Action::SetLanguage(*lang),
+                MouseTarget::SettingsModeOption(mode) => Action::SetMode(*mode),
                 MouseTarget::SettingsGeneralRow(index) => Action::SelectSettingsGeneral {
                     index: *index,
-                    activate: is_double,
+                    activate: true,
                 },
                 MouseTarget::SettingsRuleRow(index) => Action::SelectSettingsRule {
                     index: *index,
-                    activate: is_double,
+                    activate: true,
                 },
                 MouseTarget::SettingsProviderRow(index) => {
                     Action::SelectSettingsProvider { index: *index }
                 }
                 MouseTarget::SettingsFlushCacheButton => Action::FlushAllCaches,
+                MouseTarget::SettingsFlushDnsButton => Action::FlushDnsCache,
+                MouseTarget::SettingsFlushFakeipButton => Action::FlushFakeipCache,
                 MouseTarget::SettingsUpdateGeoButton => Action::UpdateGeo,
                 MouseTarget::ScrollArea(_) => Action::Noop,
             }

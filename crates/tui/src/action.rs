@@ -3,9 +3,10 @@
 use std::collections::HashMap;
 
 use cordtui_domain::{
-    BackendError, ConfigReloadSource, ConnectionSnapshot, CoreVersion, GeneralConfig, GeneralPatch,
-    LogEntry, LogLevel, MemorySample, ProfileEntry, ProfileValidationReport, ProviderCatalog,
-    ProxyCatalog, RuleItem, StreamEvent, TrafficSample, TunnelMode, ValidationWarning,
+    BackendError, ConfigReloadSource, ConnectionSnapshot, CoreVersion, ExitIpInfo, GeneralConfig,
+    GeneralPatch, LogEntry, LogLevel, MemorySample, ProfileEntry, ProfileValidationReport,
+    ProviderCatalog, ProxyCatalog, RuleItem, ServiceProbeResult, StreamEvent, TrafficSample,
+    TunnelMode, UiLanguage, ValidationWarning,
 };
 
 use crate::hit_map::ScrollRegion;
@@ -65,17 +66,17 @@ impl Tab {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Overview => "1 Overview",
+            Self::Overview => "1 Dashboard",
             Self::Proxies => "2 Proxies",
             Self::Profiles => "3 Profiles",
             Self::Connections => "4 Connections",
             Self::Logs => "5 Logs",
-            Self::Settings => "6 Settings",
+            Self::Settings => "6 Tools",
         }
     }
 }
 
-/// Settings 页面内部的三个子区（常规设置 / 规则 / 代理与规则集）。
+/// Tools / Settings 页面内部的三个子区（常规设置 / 规则列表 / 资源管理）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum SettingsSection {
     #[default]
@@ -177,6 +178,10 @@ pub enum CommandId {
     CacheFlushFakeip,
     GeoUpdate,
     ConnectionsCloseAll,
+    LangZh,
+    LangEn,
+    LangToggle,
+    ProbeRefresh,
     Quit,
 }
 
@@ -194,85 +199,109 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         id: CommandId::ModeRule,
         name: "mode rule",
         description: "Switch proxy mode to Rule",
-        keywords: "rule mode proxy guize",
+        keywords: "rule mode proxy guize 规则",
     },
     CommandSpec {
         id: CommandId::ModeGlobal,
         name: "mode global",
         description: "Switch proxy mode to Global",
-        keywords: "global mode proxy quanju",
+        keywords: "global mode proxy quanju 全局",
     },
     CommandSpec {
         id: CommandId::ModeDirect,
         name: "mode direct",
         description: "Switch proxy mode to Direct",
-        keywords: "direct mode proxy zhilian",
+        keywords: "direct mode proxy zhilian 直连",
     },
     CommandSpec {
         id: CommandId::TunOn,
         name: "tun on",
         description: "Enable TUN virtual interface",
-        keywords: "tun enable on kaiqi",
+        keywords: "tun enable on kaiqi 虚拟网卡 开启",
     },
     CommandSpec {
         id: CommandId::TunOff,
         name: "tun off",
         description: "Disable TUN virtual interface",
-        keywords: "tun disable off guanbi",
+        keywords: "tun disable off guanbi 虚拟网卡 关闭",
     },
     CommandSpec {
         id: CommandId::TunToggle,
         name: "tun toggle",
         description: "Toggle TUN virtual interface",
-        keywords: "tun toggle switch qiehuan",
+        keywords: "tun toggle switch qiehuan 虚拟网卡",
     },
     CommandSpec {
         id: CommandId::DelayGroup,
         name: "delay group",
         description: "Test latency for all nodes in current proxy group",
-        keywords: "delay test ping latency cesu",
+        keywords: "delay test ping latency cesu 测速",
     },
     CommandSpec {
         id: CommandId::ProfileReload,
         name: "profile reload",
         description: "Rebuild and reload active profile",
-        keywords: "profile reload config chongzai",
+        keywords: "profile reload config chongzai 重载 配置",
     },
     CommandSpec {
         id: CommandId::ProfileUpdateAll,
         name: "profile update-all",
         description: "Update all remote subscription profiles",
-        keywords: "profile update all subscription gengxin",
+        keywords: "profile update all subscription gengxin 更新 订阅",
     },
     CommandSpec {
         id: CommandId::CacheFlushDns,
         name: "cache flush-dns",
         description: "Flush core DNS cache",
-        keywords: "cache flush dns clear qingli",
+        keywords: "cache flush dns clear qingli 缓存",
     },
     CommandSpec {
         id: CommandId::CacheFlushFakeip,
         name: "cache flush-fakeip",
         description: "Flush core Fake-IP cache",
-        keywords: "cache flush fakeip clear qingli",
+        keywords: "cache flush fakeip clear qingli 缓存",
     },
     CommandSpec {
         id: CommandId::GeoUpdate,
         name: "geo update",
         description: "Update GeoIP and GeoSite databases",
-        keywords: "geo geoip geosite update database",
+        keywords: "geo geoip geosite update database 数据库",
     },
     CommandSpec {
         id: CommandId::ConnectionsCloseAll,
         name: "connections close-all",
         description: "Close all active proxy connections",
-        keywords: "connections close all kill duankai",
+        keywords: "connections close all kill duankai 断开 连接",
+    },
+    CommandSpec {
+        id: CommandId::LangZh,
+        name: "lang zh",
+        description: "Switch UI language to Simplified Chinese",
+        keywords: "lang language chinese zh zh-cn zhongwen 中文 语言",
+    },
+    CommandSpec {
+        id: CommandId::LangEn,
+        name: "lang en",
+        description: "Switch UI language to English",
+        keywords: "lang language english en en-us yingwen 英文 语言",
+    },
+    CommandSpec {
+        id: CommandId::LangToggle,
+        name: "lang toggle",
+        description: "Toggle UI language between Chinese and English",
+        keywords: "lang language toggle switch qiehuan 中英 语言",
+    },
+    CommandSpec {
+        id: CommandId::ProbeRefresh,
+        name: "probe refresh",
+        description: "Refresh exit IP and service latency probes",
+        keywords: "probe ip exit service delay refresh 探测 刷新",
     },
     CommandSpec {
         id: CommandId::Quit,
         name: "quit",
         description: "Exit cordtui (keeps core running)",
-        keywords: "quit exit tuichu",
+        keywords: "quit exit tuichu 退出",
     },
 ];
 
@@ -289,12 +318,25 @@ pub enum Action {
     SetMode(TunnelMode),
     ToggleTun,
     SetTun(bool),
+    ToggleAllowLan,
+    ToggleIpv6,
+    ToggleTcpConcurrent,
+    SetLanguage(UiLanguage),
+    ToggleLanguage,
     RefreshCurrentView,
+    RefreshProbes,
+    RefreshExitIp,
+    RefreshServiceProbes,
     DismissOverlay,
     Quit,
     ForceQuit,
 
-    // 列表与焦点导航
+    // Dashboard 快捷跳转与操作
+    JumpToProxyGroup(String),
+    JumpToConnections,
+    UpdateActiveProfile,
+
+    // 列表与网格导航
     MoveUp,
     MoveDown,
     PageUp,
@@ -318,8 +360,13 @@ pub enum Action {
 
     // 鼠标直接选中/滚轮
     SelectProxyGroup { index: usize },
+    PrevProxyGroup,
+    NextProxyGroup,
     SelectProxyNode { index: usize, activate: bool },
     SelectProfile { index: usize, activate: bool },
+    UpdateProfileByIndex(usize),
+    ValidateProfileByIndex(usize),
+    RequestDeleteProfileByIndex(usize),
     SelectConnection { index: usize },
     SelectSettingsSection(SettingsSection),
     SelectSettingsGeneral { index: usize, activate: bool },
@@ -349,6 +396,7 @@ pub enum Action {
     // Logs 专属
     ToggleLogsPause,
     CycleLogMinLevel,
+    SetLogMinLevel(LogLevel),
     ClearLogs,
 
     // Settings / Resources / Rules 专属
@@ -442,6 +490,10 @@ pub enum BackendEvent {
         result: Result<(), BackendError>,
     },
     GeoUpdated(Result<(), BackendError>),
+    ExitIpProbed(Result<ExitIpInfo, BackendError>),
+    IntranetIpLoaded(Option<String>),
+    ServiceProbeUpdated(ServiceProbeResult),
+    ServiceProbesFinished,
     TrafficStream(StreamEvent<TrafficSample>),
     MemoryStream(StreamEvent<MemorySample>),
     ConnectionsStream(StreamEvent<ConnectionSnapshot>),
@@ -454,6 +506,9 @@ pub enum Effect {
     LoadInitialData,
     RefreshTab(Tab),
     SyncStreams { tab: Tab, log_level: LogLevel },
+    LoadDashboardProbes,
+    ProbeExitIp,
+    ProbeServiceDelays,
     PatchGeneral(GeneralPatch),
     SelectProxy { group: String, proxy: String },
     UnfixProxy { group: String },
