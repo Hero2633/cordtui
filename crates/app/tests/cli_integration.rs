@@ -741,7 +741,8 @@ fn interactive_mode_writes_logs_to_file_without_polluting_stdout_or_stderr() {
     let log_file = tmp.path().join("state").join("cordtui.log");
     let bin = env!("CARGO_BIN_EXE_cordtui");
 
-    // 当前阶段 cordtui_tui::run 立即返回 Ok(())，验证交互启动路径仅写日志文件、绝不污染 stdout/stderr。
+    // 交互模式在无 TTY 管道下，真 TUI 可能会因终端初始化失败返回非零退出码并在 stderr 打印终端错误；
+    // 因此不假设退出码为 0，而是验证文件日志正确落盘且 stdout/stderr 不含 tracing 日志与 secret。
     let output = Command::new(bin)
         .env("XDG_CONFIG_HOME", tmp.path().join("cfg"))
         .env("XDG_STATE_HOME", tmp.path().join("state-home"))
@@ -758,18 +759,24 @@ fn interactive_mode_writes_logs_to_file_without_polluting_stdout_or_stderr() {
         .output()
         .expect("run interactive binary");
 
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
     assert!(
-        output.status.success(),
-        "interactive run failed: {}",
-        String::from_utf8_lossy(&output.stderr)
+        !stdout.contains("starting cordtui interactive session")
+            && !stdout.contains("cordtui_app")
+            && !stdout.contains("INFO"),
+        "stdout must not contain tracing logs in TUI mode: {stdout}"
     );
     assert!(
-        output.stdout.is_empty(),
-        "stdout must stay clean in TUI mode"
+        !stderr.contains("starting cordtui interactive session")
+            && !stderr.contains("cordtui_app")
+            && !stderr.contains("INFO"),
+        "stderr must not contain tracing logs in TUI mode: {stderr}"
     );
     assert!(
-        output.stderr.is_empty(),
-        "stderr must stay clean in TUI mode"
+        !stdout.contains("interactive-secret-999") && !stderr.contains("interactive-secret-999"),
+        "stdout/stderr must not leak secret"
     );
 
     let log_content = fs::read_to_string(&log_file).expect("read log file");
