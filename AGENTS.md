@@ -9,7 +9,7 @@
 - **双路线演进策略**：
   - **路线 1（当前主线）**：`systemd` 托管 `concord run` + `cordtui` 直连本机 REST/WebSocket（无需中间层，快速交付 90% 高频能力）。
   - **路线 2（平滑演进）**：`systemd` 托管 `cordd` + Concord 原生 IPC / JSON-RPC 2.0（解锁 DNS 流、MITM、Tailnet、增量连接流、纯 Unix Socket 隔离）。
-- **当前阶段**：**Phase 2.6 进行中（`FL-1` 已验收完成 → 当前推进 `FL-2` & `FL-3` 零错位单宽图标重塑与 FlClash 1:1 六大页面对齐，下一断点 `FL-4` 真机实测）**（Phase 1 `T1`~`T7`、Phase 2 `T8`~`T11` 及 Phase 2.5 `UI-1`~`UI-4` 已全部完成验收）。断点交接请先核对 [docs/roadmap.md](docs/roadmap.md)（已完成记录与 `FL-1`~`FL-4` / `T12`~`T14` 队列）与 [docs/route1-gaps.md](docs/route1-gaps.md)（FlClash 六大页面精确能力边界及路线 2 补齐映射），再进入对应 Crate 开发。
+- **当前阶段**：**Phase 2.6 进行中（`FL-1`~`FL-3` 与 CLI `upgrade`/`uninstall` 子命令已验收完成 → 当前推进 `FL-4` 远端 AMD Linux 真机 6 大页面全链路实测）**（Phase 1 `T1`~`T7`、Phase 2 `T8`~`T11` 及 Phase 2.5 `UI-1`~`UI-4` 已全部完成验收）。断点交接请先核对 [docs/roadmap.md](docs/roadmap.md)（已完成记录与 `FL-4` / `T12`~`T14` 队列）与 [docs/route1-gaps.md](docs/route1-gaps.md)（FlClash 六大页面精确能力边界及路线 2 补齐映射），再进入对应 Crate 开发。
 
 ## 2. 新 Agent 按需阅读路径
 
