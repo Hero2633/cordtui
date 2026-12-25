@@ -70,6 +70,25 @@
 
 ---
 
+### Phase 2.5：FlClash 桌面级视觉与交互重构（路线 1 体验打磨）
+
+> **说明**：在路线 1 既有功能闭环基础上，对标 FlClash 桌面端完成视觉层次、信息密度与鼠标/双语交互重构；路线 1 协议层受限项统一登记于 [docs/route1-gaps.md](route1-gaps.md)，留待 Phase 3 按 `BackendCapabilities` 补齐。每项子任务须经代码与测试验收后方可勾选为 `- [x]`。
+
+- [ ] **UI-1 — 路线 1 差距建档与探针/双语契约补齐**
+  - 交付：新增路线 1 能力差距文档 [docs/route1-gaps.md](route1-gaps.md)；在 `crates/domain`、`crates/backend-rest`、`crates/app` 补齐出口 IP 探测（含国旗 Emoji / `[CC]` 回退与归属组织）、本机内网 IP 获取、2×2 服务延迟探针及中英双语配置契约。
+  - DoD：保持 Crate 依赖边界零违规；`domain`/`backend-rest`/`app` 新增单测与契约测试全绿。
+- [ ] **UI-2 — FlClash 暖碳黑主题、双语热切换、侧边导航与 Dashboard 重构**
+  - 交付：`crates/tui` 重构为 FlClash 暖碳黑 + 琥珀橙 TrueColor 分层主题、支持中英双语（`zh-CN`/`en-US`）热切换、左侧垂直导航栏（含底部实时上下行速率与运行状态），以及 Dashboard 4 行完整卡片网格（含 Braille 实时速率波形、2×2 服务探针、Allow LAN + Mixed Port 快捷卡与 2 列策略组快捷卡）。
+  - DoD：不破坏事件驱动 50ms 渲染节流与空闲 CPU < 1% 红线；核心组件均注册 `HitMap`。
+- [ ] **UI-3 — 全页面视觉与交互统一重构及 `TestBackend` 集成测试**
+  - 交付：`crates/tui` 全页面视觉与交互统一升级——Proxies 顶部策略组胶囊 + 多列节点卡片网格 + **鼠标单击直接切换**、Profiles 2 列订阅卡片带流量/到期进度条、Connections / Logs / Tools(Settings) / 悬浮命令面板与弹窗统一样式，并补齐覆盖新布局与鼠标交互的全套 `TestBackend` 集成测试。
+  - DoD：键盘与鼠标操作完全对等，弹窗遮罩反向命中拦截验证通过，`cargo test -p cordtui-tui` 全绿。
+- [ ] **UI-4 — Workspace 门禁验收与远端 AMD Linux 实机全链路实测**
+  - 交付：通过全 Workspace 格式化/静态检查/测试/脱敏门禁，并在远端 AMD Linux 虚拟机使用真实订阅完成全链路实测（验证新 FlClash UI 渲染、国旗/出口 IP/2×2 服务延迟探针、鼠标单击切节点、中英双语热切换及 T7 空闲 CPU < 1%、内存 < 15 MB 性能指标）。
+  - DoD：全链路实测报告确认无回归，同步更新任务勾选状态与交接文档。
+
+---
+
 ### Phase 3：路线 2 原生守护进程演进（v0.3.0+）
 - [ ] **T12 — 新增 `crates/concord-ipc`**：实现 `concord-ipc/1` 双向 HMAC 握手、4 字节小端帧、JSON-RPC 2.0 请求/取消、`$/credit` 背压流与 `schema/api.json` 契约测试。
 - [ ] **T13 — 新增 `crates/cordd`**：守护进程托管 `concord` 子进程与 `profile-store`，实现 `seq` 状态同步、`source: replay` 快速恢复、按需引用计数流扇出与后台定时更新订阅。

@@ -9,13 +9,14 @@
 - **双路线演进策略**：
   - **路线 1（当前主线）**：`systemd` 托管 `concord run` + `cordtui` 直连本机 REST/WebSocket（无需中间层，快速交付 90% 高频能力）。
   - **路线 2（平滑演进）**：`systemd` 托管 `cordd` + Concord 原生 IPC / JSON-RPC 2.0（解锁 DNS 流、MITM、Tailnet、增量连接流、纯 Unix Socket 隔离）。
-- **当前阶段**：**路线 1（Phase 1 T1~T7 + Phase 2 T8~T11）已全部完成并通过实机验收 → 下一步规划 Phase 3（路线 2 `cordd` / 原生 JSON-RPC 2.0，T12 起步）**，任务队列见 [docs/roadmap.md](docs/roadmap.md)。
+- **当前阶段**：**Phase 2.5 进行中（FlClash 桌面级视觉与交互重构，当前推进 `UI-1`，下一断点 `UI-2`）**；路线 1 基础功能（Phase 1 T1~T7 + Phase 2 T8~T11）已完成并通过实机验收。断点交接请先核对 [docs/roadmap.md](docs/roadmap.md)（Phase 2.5 `UI-1`~`UI-4` 任务清单）与 [docs/route1-gaps.md](docs/route1-gaps.md)（路线 1 能力差距与降级约定），再进入对应 Crate 开发。
 
 ## 2. 新 Agent 按需阅读路径
 
 | 任务类型 | 必读文档 |
 | :--- | :--- |
 | 首次接手 / 确认任务队列 | [docs/roadmap.md](docs/roadmap.md) |
+| 查看路线 1 能力差距与路线 2 补齐项 | [docs/route1-gaps.md](docs/route1-gaps.md) |
 | 调整模块边界 / 依赖 / 路线 2 演进 | [docs/architecture.md](docs/architecture.md) |
 | 编写具体 Crate / 状态机 / 测试 | [docs/implementation.md](docs/implementation.md) |
 | 对接 Concord REST/WS 或原生 IPC | [docs/concord-protocol.md](docs/concord-protocol.md) |
