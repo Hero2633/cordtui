@@ -13,7 +13,6 @@ use crate::state::AppState;
 use crate::theme::{self, icons};
 
 const CARD_HEIGHT: u16 = 3;
-const CARD_GAP_X: u16 = 1;
 const CARD_GAP_Y: u16 = 1;
 
 pub fn render(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map: &mut HitMap) {
@@ -21,18 +20,21 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map: 
         return;
     }
 
+    let (tab_gap, sub_gap) = if area.height >= 12 { (1, 1) } else { (0, 0) };
     let sections = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(1), // 横向策略组胶囊 Tabs
-            Constraint::Length(1), // 副信息条 & 搜索状态
-            Constraint::Min(1),    // 高密度自适应多列节点卡片网格
+            Constraint::Length(1),       // 横向策略组胶囊 Tabs
+            Constraint::Length(tab_gap), // 留白隔离
+            Constraint::Length(1),       // 副信息条 & 搜索状态
+            Constraint::Length(sub_gap), // 留白隔离
+            Constraint::Min(1),          // 高密度自适应多列节点卡片网格
         ])
         .split(area);
 
     render_group_tabs(frame, sections[0], state, hit_map);
-    render_sub_info_bar(frame, sections[1], state);
-    render_node_grid(frame, sections[2], state, hit_map);
+    render_sub_info_bar(frame, sections[2], state);
+    render_node_grid(frame, sections[4], state, hit_map);
 }
 
 fn render_group_tabs(
@@ -235,7 +237,8 @@ fn render_node_grid(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit
     }
     state.proxies.node_scroll = row_scroll;
 
-    let total_gap_x = CARD_GAP_X.saturating_mul((cols.saturating_sub(1)) as u16);
+    let card_gap_x: u16 = if area.width >= 110 { 2 } else { 1 };
+    let total_gap_x = card_gap_x.saturating_mul((cols.saturating_sub(1)) as u16);
     let col_w = area.width.saturating_sub(total_gap_x) / (cols as u16);
     if col_w < 8 {
         return;
@@ -261,7 +264,7 @@ fn render_node_grid(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit
             };
             let x = area
                 .x
-                .saturating_add((c as u16).saturating_mul(col_w.saturating_add(CARD_GAP_X)));
+                .saturating_add((c as u16).saturating_mul(col_w.saturating_add(card_gap_x)));
             let card_rect = Rect::new(x, y, col_w, actual_h);
 
             let is_cursor = abs_idx == selected;

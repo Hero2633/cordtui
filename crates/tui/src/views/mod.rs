@@ -112,43 +112,50 @@ pub fn render(frame: &mut Frame<'_>, state: &mut AppState, hit_map: &mut HitMap)
         20
     };
 
+    let side_gap = if compact { 1u16 } else { 2u16 };
     let body = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([
             Constraint::Length(sidebar_width),
-            Constraint::Length(1),
+            Constraint::Length(side_gap),
             Constraint::Min(1),
         ])
         .split(main_area);
 
     render_sidebar(frame, body[0], state, compact, hit_map);
 
-    let right_canvas = if body[2].width >= 24 {
-        Rect::new(
-            body[2].x,
-            body[2].y,
-            body[2].width.saturating_sub(1),
-            body[2].height,
-        )
-    } else {
-        body[2]
-    };
+    let right_pad = if body[2].width >= 24 { side_gap } else { 0u16 };
+    let right_canvas = Rect::new(
+        body[2].x,
+        body[2].y,
+        body[2].width.saturating_sub(right_pad),
+        body[2].height,
+    );
 
-    let header_height = if right_canvas.height >= 12 { 2 } else { 1 };
+    // 垂直呼吸节奏：高屏顶部留白 1 行 + 标题 1 行 + 标题下固定留白 1 行 + 内容区 + 底部留白 1 行。
+    let top_pad = if right_canvas.height >= 22 { 1 } else { 0 };
+    let header_gap = if right_canvas.height >= 12 { 1 } else { 0 };
+    let bottom_pad = if right_canvas.height >= 14 { 1 } else { 0 };
     let canvas_rows = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Length(header_height), Constraint::Min(1)])
+        .constraints([
+            Constraint::Length(top_pad),
+            Constraint::Length(1),
+            Constraint::Length(header_gap),
+            Constraint::Min(1),
+            Constraint::Length(bottom_pad),
+        ])
         .split(right_canvas);
 
-    render_page_header(frame, canvas_rows[0], state, hit_map);
+    render_page_header(frame, canvas_rows[1], state, hit_map);
 
     match state.active_tab {
-        Tab::Dashboard => overview::render(frame, canvas_rows[1], state, hit_map),
-        Tab::Proxies => proxies::render(frame, canvas_rows[1], state, hit_map),
-        Tab::Profiles => profiles::render(frame, canvas_rows[1], state, hit_map),
-        Tab::Requests => requests::render(frame, canvas_rows[1], state, hit_map),
-        Tab::Traffic => traffic::render(frame, canvas_rows[1], state, hit_map),
-        Tab::Tools => tools::render(frame, canvas_rows[1], state, hit_map),
+        Tab::Dashboard => overview::render(frame, canvas_rows[3], state, hit_map),
+        Tab::Proxies => proxies::render(frame, canvas_rows[3], state, hit_map),
+        Tab::Profiles => profiles::render(frame, canvas_rows[3], state, hit_map),
+        Tab::Requests => requests::render(frame, canvas_rows[3], state, hit_map),
+        Tab::Traffic => traffic::render(frame, canvas_rows[3], state, hit_map),
+        Tab::Tools => tools::render(frame, canvas_rows[3], state, hit_map),
     }
 
     render_bottom_bar(frame, bottom_area, state, hit_map);
@@ -633,7 +640,7 @@ fn render_page_header(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_m
 }
 
 fn render_bottom_bar(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_map: &mut HitMap) {
-    frame.render_widget(Block::default().style(theme::sidebar_style()), area);
+    frame.render_widget(Block::default().style(theme::footer_style()), area);
     let lang = state.language;
 
     let pills = [
@@ -687,7 +694,7 @@ fn render_bottom_bar(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_ma
         ))
     };
     frame.render_widget(
-        Paragraph::new(left_line).style(theme::sidebar_style()),
+        Paragraph::new(left_line).style(theme::footer_style()),
         left_rect,
     );
 }

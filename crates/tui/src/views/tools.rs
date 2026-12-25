@@ -46,6 +46,7 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map: 
 enum MenuVisualLine {
     GroupHeader(&'static str),
     Spacer,
+    Divider,
     MenuItem {
         index: usize,
         title: &'static str,
@@ -54,140 +55,173 @@ enum MenuVisualLine {
 }
 
 /// FlClash 1:1 分组主菜单（顶组资源 + 核心 + MITM + 设置），分组标题写在卡片外上方。
+/// 高度 >= 33 时自动在同组相邻行之间插入 `BG_DIVIDER` 微暗色分隔带，矮屏切回紧凑模式。
 fn render_menu(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map: &mut HitMap) {
     let lang = state.language;
     hit_map.register(area, MouseTarget::ScrollArea(ScrollRegion::ToolsMenu));
+    let expanded = area.height >= 33;
 
-    let lines_spec: Vec<MenuVisualLine> = vec![
-        // 顶组卡片：资源
-        MenuVisualLine::MenuItem {
-            index: 0,
-            title: t(lang, "资源", "Resources"),
-            subtitle: t(
-                lang,
-                "代理集 / 规则集 / 规则管理与 Geo 更新",
-                "Proxy & rule providers, rules, Geo update",
+    let mut lines_spec: Vec<MenuVisualLine> = Vec::with_capacity(32);
+    let push_group = |out: &mut Vec<MenuVisualLine>,
+                      header: &'static str,
+                      items: &[(usize, &'static str, &'static str)]| {
+        out.push(MenuVisualLine::Spacer);
+        out.push(MenuVisualLine::GroupHeader(header));
+        for (pos, &(index, title, subtitle)) in items.iter().enumerate() {
+            if expanded && pos > 0 {
+                out.push(MenuVisualLine::Divider);
+            }
+            out.push(MenuVisualLine::MenuItem {
+                index,
+                title,
+                subtitle,
+            });
+        }
+    };
+
+    // 顶组卡片：资源
+    lines_spec.push(MenuVisualLine::MenuItem {
+        index: 0,
+        title: t(lang, "资源", "Resources"),
+        subtitle: t(
+            lang,
+            "代理集 / 规则集 / 规则管理与 Geo 更新",
+            "Proxy & rule providers, rules, Geo update",
+        ),
+    });
+
+    // 核心组
+    push_group(
+        &mut lines_spec,
+        t(lang, "核心", "Core"),
+        &[
+            (
+                1,
+                t(lang, "网络", "Network"),
+                t(
+                    lang,
+                    "端口、Allow LAN、IPv6、TCP 并发、TUN、进程模式",
+                    "Ports, Allow LAN, IPv6, TCP concurrent, TUN",
+                ),
             ),
-        },
-        MenuVisualLine::Spacer,
-        // 核心组
-        MenuVisualLine::GroupHeader(t(lang, "核心", "Core")),
-        MenuVisualLine::MenuItem {
-            index: 1,
-            title: t(lang, "网络", "Network"),
-            subtitle: t(
-                lang,
-                "端口、Allow LAN、IPv6、TCP 并发、TUN、进程模式",
-                "Ports, Allow LAN, IPv6, TCP concurrent, TUN",
+            (
+                2,
+                "DNS",
+                t(
+                    lang,
+                    "清空 DNS / Fake-IP 缓存 + 快捷实时 DNS 查询",
+                    "Flush DNS / Fake-IP cache & live DNS lookup",
+                ),
             ),
-        },
-        MenuVisualLine::MenuItem {
-            index: 2,
-            title: "DNS",
-            subtitle: t(
-                lang,
-                "清空 DNS / Fake-IP 缓存 + 快捷实时 DNS 查询",
-                "Flush DNS / Fake-IP cache & live DNS lookup",
+            (
+                3,
+                t(lang, "运行日志", "Logs"),
+                t(
+                    lang,
+                    "实时彩色日志流（按需订阅，离开自动释放）",
+                    "Live colored log stream (on-demand subscription)",
+                ),
             ),
-        },
-        MenuVisualLine::MenuItem {
-            index: 3,
-            title: t(lang, "运行日志", "Logs"),
-            subtitle: t(
-                lang,
-                "实时彩色日志流（按需订阅，离开自动释放）",
-                "Live colored log stream (on-demand subscription)",
+            (
+                4,
+                "Tailscale",
+                t(
+                    lang,
+                    "虚拟组网状态与对端节点（需路线 2 原生 IPC）",
+                    "Mesh network status (requires Route 2 IPC)",
+                ),
             ),
-        },
-        MenuVisualLine::MenuItem {
-            index: 4,
-            title: "Tailscale",
-            subtitle: t(
-                lang,
-                "虚拟组网状态与对端节点（需路线 2 原生 IPC）",
-                "Mesh network status (requires Route 2 IPC)",
+        ],
+    );
+
+    // MITM 组（严格 5 项）
+    push_group(
+        &mut lines_spec,
+        "MITM",
+        &[
+            (
+                5,
+                t(lang, "HTTPS 解密", "HTTPS Decrypt"),
+                t(
+                    lang,
+                    "应用层 HTTPS 抓包与报文解密",
+                    "Application-layer HTTPS inspection",
+                ),
             ),
-        },
-        MenuVisualLine::Spacer,
-        // MITM 组（严格 5 项）
-        MenuVisualLine::GroupHeader("MITM"),
-        MenuVisualLine::MenuItem {
-            index: 5,
-            title: t(lang, "HTTPS 解密", "HTTPS Decrypt"),
-            subtitle: t(
-                lang,
-                "应用层 HTTPS 抓包与报文解密",
-                "Application-layer HTTPS inspection",
+            (
+                6,
+                t(lang, "证书", "Certificate"),
+                t(
+                    lang,
+                    "根 CA 证书状态与信任指引",
+                    "Root CA certificate status",
+                ),
             ),
-        },
-        MenuVisualLine::MenuItem {
-            index: 6,
-            title: t(lang, "证书", "Certificate"),
-            subtitle: t(
-                lang,
-                "根 CA 证书状态与信任指引",
-                "Root CA certificate status",
+            (
+                7,
+                t(lang, "模块", "Modules"),
+                t(lang, "抓包脚本与重写模块", "Capture rewrite modules"),
             ),
-        },
-        MenuVisualLine::MenuItem {
-            index: 7,
-            title: t(lang, "模块", "Modules"),
-            subtitle: t(lang, "抓包脚本与重写模块", "Capture rewrite modules"),
-        },
-        MenuVisualLine::MenuItem {
-            index: 8,
-            title: t(lang, "主机名", "Hostnames"),
-            subtitle: t(lang, "MITM 目标主机名白名单", "MITM target hostnames"),
-        },
-        MenuVisualLine::MenuItem {
-            index: 9,
-            title: t(lang, "选项", "Options"),
-            subtitle: t(
-                lang,
-                "抓包缓存与过滤策略",
-                "Capture buffer and filter options",
+            (
+                8,
+                t(lang, "主机名", "Hostnames"),
+                t(lang, "MITM 目标主机名白名单", "MITM target hostnames"),
             ),
-        },
-        MenuVisualLine::Spacer,
-        // 设置组
-        MenuVisualLine::GroupHeader(t(lang, "设置", "Settings")),
-        MenuVisualLine::MenuItem {
-            index: 10,
-            title: t(lang, "语言", "Language"),
-            subtitle: t(
-                lang,
-                "即时热切换简体中文 / English",
-                "Switch Chinese / English live",
+            (
+                9,
+                t(lang, "选项", "Options"),
+                t(
+                    lang,
+                    "抓包缓存与过滤策略",
+                    "Capture buffer and filter options",
+                ),
             ),
-        },
-        MenuVisualLine::MenuItem {
-            index: 11,
-            title: t(lang, "主题", "Theme"),
-            subtitle: t(
-                lang,
-                "暖碳黑 + 琥珀橙无边框纯色块视觉规范",
-                "Warm Carbon + Amber borderless theme",
+        ],
+    );
+
+    // 设置组
+    push_group(
+        &mut lines_spec,
+        t(lang, "设置", "Settings"),
+        &[
+            (
+                10,
+                t(lang, "语言", "Language"),
+                t(
+                    lang,
+                    "即时热切换简体中文 / English",
+                    "Switch Chinese / English live",
+                ),
             ),
-        },
-        MenuVisualLine::MenuItem {
-            index: 12,
-            title: t(lang, "快捷键管理", "Keybindings"),
-            subtitle: t(
-                lang,
-                "查看全局快捷键与鼠标交互说明",
-                "Global shortcuts and mouse interactions",
+            (
+                11,
+                t(lang, "主题", "Theme"),
+                t(
+                    lang,
+                    "暖碳黑 + 琥珀橙无边框纯色块视觉规范",
+                    "Warm Carbon + Amber borderless theme",
+                ),
             ),
-        },
-        MenuVisualLine::MenuItem {
-            index: 13,
-            title: t(lang, "备份与恢复", "Backup & Restore"),
-            subtitle: t(
-                lang,
-                "配置重载、远程订阅批量更新与状态概览",
-                "Reload config, batch update subscriptions",
+            (
+                12,
+                t(lang, "快捷键管理", "Keybindings"),
+                t(
+                    lang,
+                    "查看全局快捷键与鼠标交互说明",
+                    "Global shortcuts and mouse interactions",
+                ),
             ),
-        },
-    ];
+            (
+                13,
+                t(lang, "备份与恢复", "Backup & Restore"),
+                t(
+                    lang,
+                    "配置重载、远程订阅批量更新与状态概览",
+                    "Reload config, batch update subscriptions",
+                ),
+            ),
+        ],
+    );
 
     // 定位当前选中菜单项对应的可视化行号，保证矮屏滚动时选中项始终在视口内。
     let selected_visual_row = lines_spec
@@ -209,12 +243,15 @@ fn render_menu(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map:
             MenuVisualLine::Spacer => {
                 frame.render_widget(Block::default().style(theme::canvas_style()), row_rect);
             }
+            MenuVisualLine::Divider => {
+                frame.render_widget(Block::default().style(theme::divider_style()), row_rect);
+            }
             MenuVisualLine::GroupHeader(title) => {
                 frame.render_widget(
                     Paragraph::new(Span::styled(
                         format!(" {title}"),
                         Style::default()
-                            .fg(theme::TEXT_MUTED)
+                            .fg(theme::TEXT_SECONDARY)
                             .bg(theme::BG_CANVAS)
                             .add_modifier(Modifier::BOLD),
                     ))
@@ -253,7 +290,7 @@ fn render_menu_item_row(
     frame.render_widget(Block::default().style(row_style), row_rect);
     hit_map.register(row_rect, MouseTarget::ToolsMenuRow(index));
 
-    // 左侧指示条 + 标题 + 次要说明
+    // 左侧指示条 + 标题 + 次要说明（选中/未选中严格对齐在 4 列之后）
     let mut left_spans = Vec::new();
     if is_sel {
         left_spans.push(theme::accent_bar_span());
@@ -262,7 +299,7 @@ fn render_menu_item_row(
             Style::default().fg(theme::ACCENT).bg(bg),
         ));
     } else {
-        left_spans.push(Span::styled("   ", row_style));
+        left_spans.push(Span::styled("    ", row_style));
     }
     // 留足英文菜单标题宽度（如 "Backup & Restore" / "HTTPS Decryption" 均为 16 列），避免截断。
     let title_w = 18usize;
@@ -281,7 +318,7 @@ fn render_menu_item_row(
     ));
     left_spans.push(Span::styled(" ".repeat(pad_t + 1), row_style));
 
-    let desc_budget = usize::from(row_rect.width).saturating_sub(title_w + 28);
+    let desc_budget = usize::from(row_rect.width).saturating_sub(title_w + 30);
     if desc_budget >= 6 {
         left_spans.push(Span::styled(
             theme::truncate_display(subtitle, desc_budget),
@@ -293,8 +330,8 @@ fn render_menu_item_row(
         row_rect,
     );
 
-    // 右侧直接交互控件或状态标签 + ›
-    let right_edge = row_rect.x.saturating_add(row_rect.width).saturating_sub(1);
+    // 右侧直接交互控件或状态标签 + ›（预留 2 列右边距，不贴卡片边缘）
+    let right_edge = row_rect.x.saturating_add(row_rect.width).saturating_sub(2);
     match index {
         4 => {
             // Tailscale 状态
@@ -769,6 +806,11 @@ fn render_network(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_map: 
         if y >= inner.y.saturating_add(inner.height) {
             break;
         }
+        // 双倍行距时在相邻两行间渲染 `BG_DIVIDER` 微暗色分隔带。
+        if step == 2 && idx > 0 {
+            let div_rect = Rect::new(inner.x, y.saturating_sub(1), inner.width, 1);
+            frame.render_widget(Block::default().style(theme::divider_style()), div_rect);
+        }
         let row_rect = Rect::new(inner.x, y, inner.width, 1);
         let is_selected = idx == state.tools.network_selected;
         let row_bg = if is_selected {
@@ -814,7 +856,7 @@ fn render_network(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_map: 
             row_rect,
         );
 
-        let right_edge = row_rect.x.saturating_add(row_rect.width);
+        let right_edge = row_rect.x.saturating_add(row_rect.width).saturating_sub(1);
         match idx {
             0 => {
                 let modes = [TunnelMode::Rule, TunnelMode::Global, TunnelMode::Direct];
@@ -891,7 +933,13 @@ fn render_right_pill(frame: &mut Frame<'_>, row_rect: Rect, span: Span<'static>)
     if w == 0 {
         return;
     }
-    let rect = Rect::new(row_rect.x + row_rect.width - w, row_rect.y, w, 1);
+    let right_pad = u16::from(row_rect.width > w + 1);
+    let rect = Rect::new(
+        row_rect.x + row_rect.width - w - right_pad,
+        row_rect.y,
+        w,
+        1,
+    );
     frame.render_widget(Paragraph::new(span), rect);
 }
 
@@ -1322,11 +1370,19 @@ fn render_theme_info(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
         Line::from(""),
         Line::from(vec![
             Span::styled("  ", Style::default().bg(theme::BG_SIDEBAR)),
-            Span::raw(" BG_SIDEBAR #141312   "),
+            Span::raw(" BG_SIDEBAR #0D0D0E   "),
             Span::styled("  ", Style::default().bg(theme::BG_CANVAS)),
-            Span::raw(" BG_CANVAS #1A1918   "),
+            Span::raw(" BG_CANVAS #131314   "),
+            Span::styled("  ", Style::default().bg(theme::BG_DIVIDER)),
+            Span::raw(" BG_DIVIDER #1A1918"),
+        ]),
+        Line::from(vec![
             Span::styled("  ", Style::default().bg(theme::BG_CARD)),
-            Span::raw(" BG_CARD #252321"),
+            Span::raw(" BG_CARD #23211F      "),
+            Span::styled("  ", Style::default().bg(theme::BG_CARD_INNER)),
+            Span::raw(" BG_INNER #322F2B    "),
+            Span::styled("  ", Style::default().bg(theme::BG_ACTIVE_TINT)),
+            Span::raw(" BG_ACTIVE #402E1B"),
         ]),
         Line::from(vec![
             Span::styled("  ", Style::default().bg(theme::ACCENT)),

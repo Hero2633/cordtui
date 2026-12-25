@@ -33,9 +33,10 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map: 
         return;
     }
 
+    let pane_gap = if area.width >= 110 { 2 } else { 1 };
     let cols = Layout::default()
         .direction(Direction::Horizontal)
-        .spacing(1)
+        .spacing(pane_gap)
         .constraints([Constraint::Percentage(34), Constraint::Percentage(66)])
         .split(area);
 
@@ -92,7 +93,14 @@ fn render_left_pane(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit
         hit_map.register(rect, MouseTarget::RequestsLeftTab(tab));
     }
 
-    let body = Rect::new(inner.x, inner.y + 1, inner.width, inner.height - 1);
+    let tab_gap = u16::from(inner.height >= 6);
+    let body_y = inner.y.saturating_add(1 + tab_gap);
+    let body = Rect::new(
+        inner.x,
+        body_y,
+        inner.width,
+        inner.y.saturating_add(inner.height).saturating_sub(body_y),
+    );
     match state.requests.left_tab {
         RequestsLeftTab::Connections => render_left_connections(frame, body, state, hit_map),
         RequestsLeftTab::Dns => render_left_dns(frame, body, state, hit_map),
@@ -175,7 +183,14 @@ fn render_left_connections(
     if area.height < 2 {
         return;
     }
-    let list_area = Rect::new(area.x, area.y + 1, area.width, area.height - 1);
+    let list_gap = u16::from(area.height >= 5);
+    let list_y = area.y.saturating_add(1 + list_gap);
+    let list_area = Rect::new(
+        area.x,
+        list_y,
+        area.width,
+        area.y.saturating_add(area.height).saturating_sub(list_y),
+    );
     hit_map.register(
         list_area,
         MouseTarget::ScrollArea(ScrollRegion::RequestsConnections),
@@ -260,7 +275,7 @@ fn render_left_connections(
         }
 
         let content_x = item_rect.x + 2;
-        let content_w = item_rect.width.saturating_sub(2);
+        let content_w = item_rect.width.saturating_sub(3);
         if content_w == 0 {
             continue;
         }
@@ -352,7 +367,14 @@ fn render_left_dns(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_
     if area.height < 2 {
         return;
     }
-    let list_area = Rect::new(area.x, area.y + 1, area.width, area.height - 1);
+    let list_gap = u16::from(area.height >= 5);
+    let list_y = area.y.saturating_add(1 + list_gap);
+    let list_area = Rect::new(
+        area.x,
+        list_y,
+        area.width,
+        area.y.saturating_add(area.height).saturating_sub(list_y),
+    );
     hit_map.register(
         list_area,
         MouseTarget::ScrollArea(ScrollRegion::RequestsDns),
@@ -436,7 +458,7 @@ fn render_left_dns(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_
         }
 
         let cx = item_rect.x + 2;
-        let cw = item_rect.width.saturating_sub(2);
+        let cw = item_rect.width.saturating_sub(3);
         if cw == 0 {
             continue;
         }
@@ -488,7 +510,9 @@ fn render_right_pane(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_ma
     if area.height < 6 || area.width < 12 {
         return;
     }
-    let (r1, r2) = if area.height >= 24 {
+    let (r1, r2) = if area.height >= 28 {
+        (6, 7)
+    } else if area.height >= 24 {
         (5, 7)
     } else if area.height >= 16 {
         (4, 5)
@@ -566,7 +590,8 @@ fn render_capture_overview(frame: &mut Frame<'_>, area: Rect, state: &AppState) 
     if inner.height < 2 {
         return;
     }
-    let grid_y = inner.y + 1;
+    let header_gap = u16::from(inner.height >= 5);
+    let grid_y = inner.y + 1 + header_gap;
     let grid_h = inner.y + inner.height - grid_y;
     let cols = Layout::default()
         .direction(Direction::Horizontal)
@@ -668,9 +693,10 @@ fn render_capture_overview(frame: &mut Frame<'_>, area: Rect, state: &AppState) 
 
 /// 右栏行 2：左 50% 实时吞吐（Braille 波形）| 右 50% 分流与质量（三色比例条）
 fn render_throughput_and_split(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
+    let gap = if area.width >= 80 { 2 } else { 1 };
     let cols = Layout::default()
         .direction(Direction::Horizontal)
-        .spacing(1)
+        .spacing(gap)
         .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
         .split(area);
 

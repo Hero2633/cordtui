@@ -5,23 +5,25 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Padding};
 
-/// 侧边栏深底 `#141312`
-pub const BG_SIDEBAR: Color = Color::Rgb(20, 19, 18);
-/// 主画布底色 `#1A1918`
-pub const BG_CANVAS: Color = Color::Rgb(26, 25, 24);
-/// 浮起卡片底 `#252321`
-pub const BG_CARD: Color = Color::Rgb(37, 35, 33);
-/// 内嵌微卡底 `#2E2B28`
-pub const BG_CARD_INNER: Color = Color::Rgb(46, 43, 40);
-/// 选中/高亮暖橙底 `#36291C`
-pub const BG_ACTIVE_TINT: Color = Color::Rgb(54, 41, 28);
-/// 悬浮弹窗底 `#2B2825`
-pub const BG_MODAL: Color = Color::Rgb(43, 40, 37);
-/// 进度条未填充暗轨道 `#3A3531`
-pub const BG_TRACK: Color = Color::Rgb(58, 53, 49);
+/// 侧边栏深底 `#0D0D0E`（最深静谧锚点）
+pub const BG_SIDEBAR: Color = Color::Rgb(13, 13, 14);
+/// 主画布底色 `#131314`
+pub const BG_CANVAS: Color = Color::Rgb(19, 19, 20);
+/// 卡片内部行间微分隔色带 `#1A1918`（比卡片略暗、比画布略亮，零线框字符却清晰分出每一行）
+pub const BG_DIVIDER: Color = Color::Rgb(26, 25, 24);
+/// 浮起卡片底 `#23211F`（相对画布抬高 +16，清晰浮起）
+pub const BG_CARD: Color = Color::Rgb(35, 33, 31);
+/// 内嵌微卡底 `#322F2B`（相对卡片再抬高 +15）
+pub const BG_CARD_INNER: Color = Color::Rgb(50, 47, 43);
+/// 选中/高亮暖橙底 `#402E1B`（更通透温暖的琥珀橙选中态）
+pub const BG_ACTIVE_TINT: Color = Color::Rgb(64, 46, 27);
+/// 悬浮弹窗底 `#2A2724`
+pub const BG_MODAL: Color = Color::Rgb(42, 39, 36);
+/// 进度条未填充暗轨道 `#3A3632`
+pub const BG_TRACK: Color = Color::Rgb(58, 54, 50);
 
-/// 极低对比度辅助基线色 `#3A3531`（用于 Braille 画布空态基准线）
-pub const BORDER_SUBTLE: Color = Color::Rgb(58, 53, 49);
+/// 极低对比度辅助基线色 `#3A3632`（用于 Braille 画布空态基准线）
+pub const BORDER_SUBTLE: Color = Color::Rgb(58, 54, 50);
 
 /// 主强调色：暖琥珀橙 `#F09A3E`
 pub const ACCENT: Color = Color::Rgb(240, 154, 62);
@@ -38,9 +40,9 @@ pub const INFO: Color = Color::Rgb(96, 165, 250);
 
 /// 文字层级
 pub const TEXT_PRIMARY: Color = Color::Rgb(243, 239, 234);
-pub const TEXT_SECONDARY: Color = Color::Rgb(168, 162, 155);
-pub const TEXT_MUTED: Color = Color::Rgb(120, 114, 108);
-pub const TEXT_ON_ACCENT: Color = Color::Rgb(20, 19, 18);
+pub const TEXT_SECONDARY: Color = Color::Rgb(182, 176, 168);
+pub const TEXT_MUTED: Color = Color::Rgb(130, 124, 117);
+pub const TEXT_ON_ACCENT: Color = Color::Rgb(13, 13, 14);
 
 /// 跨终端绝对安全的单宽图标表（全部字符 East Asian Width == N 或 Na，严格 1 列宽）。
 pub mod icons {
@@ -101,6 +103,16 @@ pub fn canvas_style() -> Style {
 
 pub fn sidebar_style() -> Style {
     Style::default().fg(TEXT_PRIMARY).bg(BG_SIDEBAR)
+}
+
+/// 卡片内部行间微分隔色带样式。
+pub fn divider_style() -> Style {
+    Style::default().bg(BG_DIVIDER)
+}
+
+/// 底部栏锚定样式（使用 `BG_SIDEBAR` 深色底托住整屏）。
+pub fn footer_style() -> Style {
+    Style::default().fg(TEXT_SECONDARY).bg(BG_SIDEBAR)
 }
 
 pub fn card_style() -> Style {
@@ -640,5 +652,37 @@ mod tests {
         assert_eq!(format_bytes_compact(104_857_600), "100M");
         assert_eq!(format_rate_compact(0), "0B/s");
         assert_eq!(format_rate_compact(9_479_127), "9.0M/s");
+    }
+
+    #[test]
+    fn dark_surface_luminance_ladder_is_strictly_ascending_with_clear_card_pop() {
+        fn rgb_luma(color: Color) -> f64 {
+            match color {
+                Color::Rgb(r, g, b) => {
+                    0.2126 * f64::from(r) + 0.7152 * f64::from(g) + 0.0722 * f64::from(b)
+                }
+                other => panic!("expected Color::Rgb, got {other:?}"),
+            }
+        }
+        let sidebar = rgb_luma(BG_SIDEBAR);
+        let canvas = rgb_luma(BG_CANVAS);
+        let divider = rgb_luma(BG_DIVIDER);
+        let card = rgb_luma(BG_CARD);
+        let inner = rgb_luma(BG_CARD_INNER);
+        assert!(
+            sidebar < canvas,
+            "BG_SIDEBAR ({sidebar}) < BG_CANVAS ({canvas})"
+        );
+        assert!(
+            canvas < divider,
+            "BG_CANVAS ({canvas}) < BG_DIVIDER ({divider})"
+        );
+        assert!(divider < card, "BG_DIVIDER ({divider}) < BG_CARD ({card})");
+        assert!(card < inner, "BG_CARD ({card}) < BG_CARD_INNER ({inner})");
+        assert!(
+            card - canvas >= 12.0,
+            "BG_CARD must pop clearly above BG_CANVAS (delta = {})",
+            card - canvas
+        );
     }
 }

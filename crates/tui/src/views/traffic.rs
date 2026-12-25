@@ -402,9 +402,10 @@ fn render_bottom_rankings(
     hit_map: &mut HitMap,
 ) {
     let lang = state.language;
+    let rank_gap = if area.width >= 110 { 2 } else { 1 };
     let cols = Layout::default()
         .direction(Direction::Horizontal)
-        .spacing(1)
+        .spacing(rank_gap)
         .constraints([
             Constraint::Ratio(1, 3),
             Constraint::Ratio(1, 3),

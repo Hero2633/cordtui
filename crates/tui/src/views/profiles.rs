@@ -53,6 +53,7 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map: 
     let (search_area, grid_area) = if show_search {
         let chunks = Layout::default()
             .direction(Direction::Vertical)
+            .spacing(1)
             .constraints([Constraint::Length(1), Constraint::Min(3)])
             .split(area);
         (Some(chunks[0]), chunks[1])
@@ -126,7 +127,8 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map: 
     }
     state.profiles.scroll = row_scroll;
 
-    let total_gap = (cols.saturating_sub(1)) as u16;
+    let gap_x: u16 = if grid_area.width >= 110 { 2 } else { 1 };
+    let total_gap = gap_x.saturating_mul((cols.saturating_sub(1)) as u16);
     let col_w = grid_area.width.saturating_sub(total_gap) / (cols as u16);
     if col_w < 12 {
         return;
@@ -152,7 +154,7 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map: 
             };
             let x = grid_area
                 .x
-                .saturating_add((c as u16).saturating_mul(col_w + 1));
+                .saturating_add((c as u16).saturating_mul(col_w.saturating_add(gap_x)));
             let card_rect = Rect::new(x, y, col_w, actual_h);
 
             let is_selected = abs_idx == selected;

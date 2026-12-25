@@ -54,6 +54,10 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map: 
     }
 }
 
+fn card_col_gap(width: u16) -> u16 {
+    if width >= 110 { 2 } else { 1 }
+}
+
 /// Row 1 (2:1:1)：状态卡（50%） + UP 上传波形卡（25%） + DN 下载波形卡（25%）
 fn render_row1(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_map: &mut HitMap) {
     if area.height < 2 || area.width < 12 {
@@ -61,7 +65,7 @@ fn render_row1(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_map: &mu
     }
     let cols = Layout::default()
         .direction(Direction::Horizontal)
-        .spacing(1)
+        .spacing(card_col_gap(area.width))
         .constraints([
             Constraint::Percentage(50),
             Constraint::Percentage(25),
@@ -454,7 +458,7 @@ fn render_row2(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_map: &mu
     }
     let cols = Layout::default()
         .direction(Direction::Horizontal)
-        .spacing(1)
+        .spacing(card_col_gap(area.width))
         .constraints([
             Constraint::Percentage(50),
             Constraint::Percentage(25),
@@ -630,7 +634,7 @@ fn render_row3(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_map: &mu
     }
     let cols = Layout::default()
         .direction(Direction::Horizontal)
-        .spacing(1)
+        .spacing(card_col_gap(area.width))
         .constraints([
             Constraint::Percentage(19),
             Constraint::Percentage(26),
@@ -1103,7 +1107,7 @@ fn render_row4(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_map: &mu
     }
     let cols = Layout::default()
         .direction(Direction::Horizontal)
-        .spacing(1)
+        .spacing(card_col_gap(area.width))
         .constraints([Constraint::Percentage(60), Constraint::Percentage(40)])
         .split(area);
 

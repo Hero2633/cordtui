@@ -20,6 +20,7 @@ pub fn render(frame: &mut Frame<'_>, full_area: Rect, state: &AppState, hit_map:
     let Some(modal) = &state.modal else {
         return;
     };
+    dim_backdrop(frame, full_area);
     let lang = state.language;
 
     match modal {
@@ -119,6 +120,28 @@ fn centered_rect(area: Rect, percent_x: u16, height: u16) -> Rect {
     Rect::new(x, y, w, h)
 }
 
+/// 对弹窗底层画面做柔和暗化遮罩（仅压暗 RGB 亮度，不改动任何字符，零违禁符号风险）。
+fn dim_backdrop(frame: &mut Frame<'_>, area: Rect) {
+    let dim_color = |color: Color| -> Color {
+        match color {
+            Color::Rgb(r, g, b) => Color::Rgb(
+                ((u16::from(r) * 45) / 100) as u8,
+                ((u16::from(g) * 45) / 100) as u8,
+                ((u16::from(b) * 45) / 100) as u8,
+            ),
+            _ => theme::BG_SIDEBAR,
+        }
+    };
+    let buf = frame.buffer_mut();
+    for y in area.y..area.y.saturating_add(area.height) {
+        for x in area.x..area.x.saturating_add(area.width) {
+            let cell = &mut buf[(x, y)];
+            cell.set_bg(dim_color(cell.bg));
+            cell.set_fg(dim_color(cell.fg));
+        }
+    }
+}
+
 /// 绘制无边框浮起弹窗底座 + 顶部标题色条，返回正文区矩形。
 fn render_modal_shell(
     frame: &mut Frame<'_>,
@@ -140,8 +163,8 @@ fn render_modal_shell(
     frame.render_widget(
         Paragraph::new(Span::styled(
             format!(
-                " {}",
-                theme::truncate_display(title, usize::from(title_bar.width.saturating_sub(2)))
+                "  {}",
+                theme::truncate_display(title, usize::from(title_bar.width.saturating_sub(3)))
             ),
             Style::default()
                 .fg(accent)
@@ -152,11 +175,12 @@ fn render_modal_shell(
         title_bar,
     );
 
+    let top_pad = u16::from(popup.height >= 10);
     Rect::new(
-        popup.x + 2,
-        popup.y + 1,
-        popup.width.saturating_sub(3),
-        popup.height.saturating_sub(2),
+        popup.x + 3,
+        popup.y + 1 + top_pad,
+        popup.width.saturating_sub(5),
+        popup.height.saturating_sub(2 + top_pad),
     )
 }
 
@@ -168,7 +192,7 @@ fn render_command_palette(
     lang: UiLanguage,
     hit_map: &mut HitMap,
 ) {
-    let popup = centered_rect(full_area, 72, 19);
+    let popup = centered_rect(full_area, 72, 20);
     let inner = render_modal_shell(
         frame,
         popup,
@@ -284,7 +308,7 @@ fn render_help_modal(
     lang: UiLanguage,
     hit_map: &mut HitMap,
 ) {
-    let popup = centered_rect(full_area, 76, 23);
+    let popup = centered_rect(full_area, 76, 24);
     let inner = render_modal_shell(
         frame,
         popup,
@@ -403,7 +427,7 @@ fn render_confirm_modal(
     lang: UiLanguage,
     hit_map: &mut HitMap,
 ) {
-    let popup = centered_rect(full_area, 56, 8);
+    let popup = centered_rect(full_area, 56, 9);
     let inner = render_modal_shell(frame, popup, title, theme::WARNING, hit_map);
     if inner.height < 2 || inner.width < 10 {
         return;
@@ -443,7 +467,7 @@ fn render_import_modal(
     lang: UiLanguage,
     hit_map: &mut HitMap,
 ) {
-    let popup = centered_rect(full_area, 68, 12);
+    let popup = centered_rect(full_area, 68, 14);
     let title = if prefer_local_file {
         t(
             lang,
@@ -548,7 +572,7 @@ fn render_dns_query_modal(
     lang: UiLanguage,
     hit_map: &mut HitMap,
 ) {
-    let popup = centered_rect(full_area, 60, 12);
+    let popup = centered_rect(full_area, 60, 14);
     let inner = render_modal_shell(
         frame,
         popup,
@@ -641,7 +665,7 @@ fn render_edit_port_modal(
     lang: UiLanguage,
     hit_map: &mut HitMap,
 ) {
-    let popup = centered_rect(full_area, 50, 9);
+    let popup = centered_rect(full_area, 50, 10);
     let inner = render_modal_shell(
         frame,
         popup,
@@ -732,7 +756,7 @@ fn render_warnings_modal(
     lang: UiLanguage,
     hit_map: &mut HitMap,
 ) {
-    let popup = centered_rect(full_area, 76, 18);
+    let popup = centered_rect(full_area, 76, 19);
     let title = match (reloaded, lang) {
         (true, UiLanguage::ZhCn) => {
             format!("已激活 '{}' ({} 条告警)", profile_name, warnings.len())
@@ -855,7 +879,7 @@ fn render_traffic_rank_detail_modal(
         ),
     };
     let title = format!("{dim_title} ({} / {total_count})", items.len());
-    let popup = centered_rect(full_area, 72, 20);
+    let popup = centered_rect(full_area, 72, 21);
     let inner = render_modal_shell(frame, popup, &title, accent, hit_map);
     if inner.height < 3 || inner.width < 12 {
         return;
