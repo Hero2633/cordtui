@@ -13,13 +13,14 @@ use std::io::Write;
 use std::sync::Arc;
 
 use anyhow::Result;
+use cordtui_backend_daemon::DaemonBackend;
 use cordtui_backend_rest::RestBackend;
 use cordtui_domain::{CoreBackend, ProfileStore, SystemProxyController};
 use cordtui_profile_store::FileProfileStore;
 
 use crate::cli::{Cli, Command, SysProxyAction};
 use crate::config::{
-    AppConfig, DeploymentMode, EnvVars, SYSTEM_APP_CONFIG_PATH, load_config_with_env,
+    AppConfig, BackendMode, DeploymentMode, EnvVars, SYSTEM_APP_CONFIG_PATH, load_config_with_env,
 };
 use crate::logging::init_tui_file_logging;
 use crate::manage::ManageContext;
@@ -114,17 +115,35 @@ pub async fn run_with_config(cli: &Cli, config: &AppConfig, out: &mut dyn Write)
 
     let secrets: Vec<&str> = config.backend.secret.as_deref().into_iter().collect();
 
-    let rest_backend = RestBackend::new(config.to_rest_backend_config())
-        .map_err(|err| anyhow::anyhow!("{}", redact_text(&err.to_string(), &secrets)))?;
-    let backend: Arc<dyn CoreBackend> = Arc::new(rest_backend);
-
-    let profile_store = FileProfileStore::new(config.to_profile_store_config());
-    let profiles: Arc<dyn ProfileStore> = Arc::new(profile_store);
+    let (backend, profiles): (Arc<dyn CoreBackend>, Arc<dyn ProfileStore>) = match config
+        .backend
+        .mode
+    {
+        BackendMode::Rest => {
+            let rest_backend = RestBackend::new(config.to_rest_backend_config())
+                .map_err(|err| anyhow::anyhow!("{}", redact_text(&err.to_string(), &secrets)))?;
+            let profile_store = FileProfileStore::new(config.to_profile_store_config());
+            (Arc::new(rest_backend), Arc::new(profile_store))
+        }
+        BackendMode::Daemon => {
+            let daemon_cfg = config.to_daemon_backend_config();
+            let daemon_backend = if cli.command.is_some() {
+                DaemonBackend::connect(daemon_cfg)
+                    .await
+                    .map_err(|err| anyhow::anyhow!("{}", redact_text(&err.to_string(), &secrets)))?
+            } else {
+                DaemonBackend::connect_or_fallback(daemon_cfg).await
+            };
+            let profile_store = daemon_backend.profile_store();
+            (Arc::new(daemon_backend), Arc::new(profile_store))
+        }
+    };
 
     match &cli.command {
         Some(command) => {
             commands::execute_command(
                 command,
+                config.backend.mode,
                 backend.as_ref(),
                 profiles.as_ref(),
                 config.backend.secret.as_deref(),
@@ -136,7 +155,9 @@ pub async fn run_with_config(cli: &Cli, config: &AppConfig, out: &mut dyn Write)
             // 交互模式必须在启动 TUI 前初始化纯文件日志，禁止向 stdout/stderr 输出任何日志。
             let _destination = init_tui_file_logging(&config.logging.file, &config.logging.level);
             tracing::info!(
+                backend_mode = %config.backend.mode.as_str(),
                 controller = %sanitize::sanitize_url(&config.backend.controller),
+                socket = %config.backend.socket.display(),
                 deployment = %config.backend.deployment.as_str(),
                 language = %config.ui.language,
                 probe_exit_ip = config.ui.probe_exit_ip,

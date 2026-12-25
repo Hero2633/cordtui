@@ -1,0 +1,511 @@
+//! 路线 2 守护进程客户端适配器（`cordtui-backend-daemon`）。
+//!
+//! 仅依赖 `cordtui-domain`，通过 Unix Domain Socket（默认 `/run/cordtui/ctl.sock`）
+//! 交换 4 字节小端长度前缀 + JSON 编码的 `CtlEnvelope`，实现 `CoreBackend` 与 `ProfileStore`。
+
+pub mod frame;
+mod profile;
+mod stream;
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use cordtui_domain::{
+    BackendCapabilities, BackendError, CaptureOverview, ConfigReloadSource, ConnectionSnapshot,
+    CoreBackend, CoreRuntimeInfo, CoreVersion, CtlRequest, CtlResponse, CtlStreamFrame,
+    CtlStreamKind, DnsQueryRecord, DnsQueryResult, ExitIpInfo, GeneralConfig, GeneralPatch,
+    LogEntry, LogLevel, MemorySample, MitmCaInfo, MitmStatus, ProviderCatalog, ProxyCatalog,
+    RuleItem, ServiceProbeResult, ServiceProbeTarget, StreamSubscription, TailnetStatus,
+    TrafficRange, TrafficSample, TrafficStatsReport,
+};
+use tracing::warn;
+
+pub use profile::DaemonProfileStore;
+
+/// 系统级 `cordd` 控制面默认 Unix Socket 路径。
+pub const DEFAULT_DAEMON_SOCKET_SYSTEM: &str = "/run/cordtui/ctl.sock";
+
+/// 单次控制面请求默认超时（毫秒）。
+pub const DEFAULT_DAEMON_REQUEST_TIMEOUT_MS: u64 = 10_000;
+
+/// `DaemonBackend` 连接配置。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DaemonBackendConfig {
+    pub socket_path: PathBuf,
+    pub request_timeout_ms: u64,
+    /// 连接尚未建立或 `GetCapabilities` 暂时不可达时使用的回退能力集。
+    pub fallback_capabilities: BackendCapabilities,
+}
+
+impl Default for DaemonBackendConfig {
+    fn default() -> Self {
+        Self {
+            socket_path: PathBuf::from(DEFAULT_DAEMON_SOCKET_SYSTEM),
+            request_timeout_ms: DEFAULT_DAEMON_REQUEST_TIMEOUT_MS,
+            fallback_capabilities: BackendCapabilities::daemon_native(),
+        }
+    }
+}
+
+/// 路线 2 `CoreBackend` 实现：对接本机 `cordd` Unix Domain Socket 控制面。
+#[derive(Clone)]
+pub struct DaemonBackend {
+    socket_path: PathBuf,
+    request_timeout: Duration,
+    capabilities: Arc<RwLock<BackendCapabilities>>,
+}
+
+impl DaemonBackend {
+    /// 构造客户端实例（不立即发网络/Socket 请求，能力集初始为 `config.fallback_capabilities`）。
+    pub fn new(config: DaemonBackendConfig) -> Self {
+        let timeout_ms = config.request_timeout_ms.max(1);
+        Self {
+            socket_path: config.socket_path,
+            request_timeout: Duration::from_millis(timeout_ms),
+            capabilities: Arc::new(RwLock::new(config.fallback_capabilities)),
+        }
+    }
+
+    /// 连接 `cordd` 并通过 `GetCapabilities` 协商真实能力集；若不可达则返回错误。
+    pub async fn connect(config: DaemonBackendConfig) -> Result<Self, BackendError> {
+        let client = Self::new(config);
+        let _ = client.refresh_capabilities().await?;
+        Ok(client)
+    }
+
+    /// 尽力连接并协商真实能力集；若 `cordd` 暂不可达则保留回退能力集并记录告警，供交互 TUI 自动重连。
+    pub async fn connect_or_fallback(config: DaemonBackendConfig) -> Self {
+        let client = Self::new(config);
+        if let Err(err) = client.refresh_capabilities().await {
+            warn!(
+                socket = %client.socket_path.display(),
+                error = %err,
+                "failed to query cordd capabilities at startup; using fallback capability set"
+            );
+        }
+        client
+    }
+
+    /// 向 `cordd` 重新拉取真实 `BackendCapabilities` 并刷新本地缓存。
+    pub async fn refresh_capabilities(&self) -> Result<BackendCapabilities, BackendError> {
+        let resp = self.call(CtlRequest::GetCapabilities).await?;
+        match resp {
+            CtlResponse::Capabilities(caps) => {
+                if let Ok(mut guard) = self.capabilities.write() {
+                    *guard = caps;
+                }
+                Ok(caps)
+            }
+            other => Err(frame::unexpected_response("Capabilities", &other)),
+        }
+    }
+
+    pub fn socket_path(&self) -> &Path {
+        &self.socket_path
+    }
+
+    /// 基于同一 `ctl.sock` 与超时配置构造远程 `ProfileStore` 代理。
+    pub fn profile_store(&self) -> DaemonProfileStore {
+        DaemonProfileStore::new(self.socket_path.clone(), self.request_timeout)
+    }
+
+    async fn call(&self, request: CtlRequest) -> Result<CtlResponse, BackendError> {
+        frame::exchange_unary(&self.socket_path, self.request_timeout, request).await
+    }
+
+    async fn call_ack(&self, request: CtlRequest) -> Result<(), BackendError> {
+        match self.call(request).await? {
+            CtlResponse::Ack => Ok(()),
+            other => Err(frame::unexpected_response("Ack", &other)),
+        }
+    }
+}
+
+#[async_trait]
+impl CoreBackend for DaemonBackend {
+    fn capabilities(&self) -> BackendCapabilities {
+        self.capabilities
+            .read()
+            .map(|guard| *guard)
+            .unwrap_or_else(|poisoned| *poisoned.into_inner())
+    }
+
+    async fn version(&self) -> Result<CoreVersion, BackendError> {
+        match self.call(CtlRequest::Version).await? {
+            CtlResponse::Version(version) => Ok(version),
+            other => Err(frame::unexpected_response("Version", &other)),
+        }
+    }
+
+    async fn general(&self) -> Result<GeneralConfig, BackendError> {
+        match self.call(CtlRequest::General).await? {
+            CtlResponse::General(general) => Ok(general),
+            other => Err(frame::unexpected_response("General", &other)),
+        }
+    }
+
+    async fn patch_general(&self, patch: GeneralPatch) -> Result<(), BackendError> {
+        self.call_ack(CtlRequest::PatchGeneral { patch }).await
+    }
+
+    async fn reload_config(&self, source: ConfigReloadSource) -> Result<(), BackendError> {
+        self.call_ack(CtlRequest::ReloadConfig { source }).await
+    }
+
+    async fn proxies(&self) -> Result<ProxyCatalog, BackendError> {
+        match self.call(CtlRequest::Proxies).await? {
+            CtlResponse::Proxies(catalog) => Ok(catalog),
+            other => Err(frame::unexpected_response("Proxies", &other)),
+        }
+    }
+
+    async fn select_proxy(&self, group: &str, proxy: &str) -> Result<(), BackendError> {
+        self.call_ack(CtlRequest::SelectProxy {
+            group: group.to_owned(),
+            proxy: proxy.to_owned(),
+        })
+        .await
+    }
+
+    async fn unfix_proxy(&self, group: &str) -> Result<(), BackendError> {
+        self.call_ack(CtlRequest::UnfixProxy {
+            group: group.to_owned(),
+        })
+        .await
+    }
+
+    async fn test_proxy_delay(
+        &self,
+        proxy: &str,
+        url: &str,
+        timeout_ms: u32,
+    ) -> Result<u32, BackendError> {
+        match self
+            .call(CtlRequest::TestProxyDelay {
+                proxy: proxy.to_owned(),
+                url: url.to_owned(),
+                timeout_ms,
+            })
+            .await?
+        {
+            CtlResponse::ProxyDelay { delay_ms } => Ok(delay_ms),
+            other => Err(frame::unexpected_response("ProxyDelay", &other)),
+        }
+    }
+
+    async fn test_group_delay(
+        &self,
+        group: &str,
+        url: &str,
+        timeout_ms: u32,
+    ) -> Result<HashMap<String, u32>, BackendError> {
+        match self
+            .call(CtlRequest::TestGroupDelay {
+                group: group.to_owned(),
+                url: url.to_owned(),
+                timeout_ms,
+            })
+            .await?
+        {
+            CtlResponse::GroupDelays { delays } => Ok(delays),
+            other => Err(frame::unexpected_response("GroupDelays", &other)),
+        }
+    }
+
+    async fn connections_snapshot(&self) -> Result<ConnectionSnapshot, BackendError> {
+        match self.call(CtlRequest::ConnectionsSnapshot).await? {
+            CtlResponse::Connections(snapshot) => Ok(snapshot),
+            other => Err(frame::unexpected_response("Connections", &other)),
+        }
+    }
+
+    async fn close_connection(&self, id: &str) -> Result<(), BackendError> {
+        self.call_ack(CtlRequest::CloseConnection { id: id.to_owned() })
+            .await
+    }
+
+    async fn close_all_connections(&self) -> Result<(), BackendError> {
+        self.call_ack(CtlRequest::CloseAllConnections).await
+    }
+
+    async fn rules(&self) -> Result<Vec<RuleItem>, BackendError> {
+        match self.call(CtlRequest::Rules).await? {
+            CtlResponse::Rules(rules) => Ok(rules),
+            other => Err(frame::unexpected_response("Rules", &other)),
+        }
+    }
+
+    async fn set_rules_disabled(&self, toggles: HashMap<usize, bool>) -> Result<(), BackendError> {
+        self.call_ack(CtlRequest::SetRulesDisabled { toggles })
+            .await
+    }
+
+    async fn providers(&self) -> Result<ProviderCatalog, BackendError> {
+        match self.call(CtlRequest::Providers).await? {
+            CtlResponse::Providers(providers) => Ok(providers),
+            other => Err(frame::unexpected_response("Providers", &other)),
+        }
+    }
+
+    async fn update_proxy_provider(&self, name: &str) -> Result<(), BackendError> {
+        self.call_ack(CtlRequest::UpdateProxyProvider {
+            name: name.to_owned(),
+        })
+        .await
+    }
+
+    async fn healthcheck_proxy_provider(&self, name: &str) -> Result<(), BackendError> {
+        self.call_ack(CtlRequest::HealthcheckProxyProvider {
+            name: name.to_owned(),
+        })
+        .await
+    }
+
+    async fn update_rule_provider(&self, name: &str) -> Result<(), BackendError> {
+        self.call_ack(CtlRequest::UpdateRuleProvider {
+            name: name.to_owned(),
+        })
+        .await
+    }
+
+    async fn update_geo(&self) -> Result<(), BackendError> {
+        self.call_ack(CtlRequest::UpdateGeo).await
+    }
+
+    async fn dns_query(
+        &self,
+        name: &str,
+        record_type: &str,
+    ) -> Result<DnsQueryResult, BackendError> {
+        match self
+            .call(CtlRequest::DnsQuery {
+                name: name.to_owned(),
+                record_type: record_type.to_owned(),
+            })
+            .await?
+        {
+            CtlResponse::DnsQuery(result) => Ok(result),
+            other => Err(frame::unexpected_response("DnsQuery", &other)),
+        }
+    }
+
+    async fn flush_dns_cache(&self) -> Result<(), BackendError> {
+        self.call_ack(CtlRequest::FlushDnsCache).await
+    }
+
+    async fn flush_fakeip_cache(&self) -> Result<(), BackendError> {
+        self.call_ack(CtlRequest::FlushFakeipCache).await
+    }
+
+    async fn subscribe_traffic(&self) -> Result<StreamSubscription<TrafficSample>, BackendError> {
+        Ok(stream::spawn_ctl_stream(
+            self.socket_path.clone(),
+            CtlStreamKind::Traffic,
+            self.request_timeout,
+            |frame| match frame {
+                CtlStreamFrame::Traffic(ev) => Ok(ev.into()),
+                other => Err(BackendError::Protocol {
+                    message: format!("expected Traffic stream frame, got {other:?}"),
+                }),
+            },
+        ))
+    }
+
+    async fn subscribe_memory(&self) -> Result<StreamSubscription<MemorySample>, BackendError> {
+        Ok(stream::spawn_ctl_stream(
+            self.socket_path.clone(),
+            CtlStreamKind::Memory,
+            self.request_timeout,
+            |frame| match frame {
+                CtlStreamFrame::Memory(ev) => Ok(ev.into()),
+                other => Err(BackendError::Protocol {
+                    message: format!("expected Memory stream frame, got {other:?}"),
+                }),
+            },
+        ))
+    }
+
+    async fn subscribe_connections(
+        &self,
+    ) -> Result<StreamSubscription<ConnectionSnapshot>, BackendError> {
+        Ok(stream::spawn_ctl_stream(
+            self.socket_path.clone(),
+            CtlStreamKind::Connections,
+            self.request_timeout,
+            |frame| match frame {
+                CtlStreamFrame::Connections(ev) => Ok(ev.into()),
+                other => Err(BackendError::Protocol {
+                    message: format!("expected Connections stream frame, got {other:?}"),
+                }),
+            },
+        ))
+    }
+
+    async fn subscribe_logs(
+        &self,
+        level: LogLevel,
+    ) -> Result<StreamSubscription<LogEntry>, BackendError> {
+        Ok(stream::spawn_ctl_stream(
+            self.socket_path.clone(),
+            CtlStreamKind::Logs { level },
+            self.request_timeout,
+            |frame| match frame {
+                CtlStreamFrame::Logs(ev) => Ok(ev.into()),
+                other => Err(BackendError::Protocol {
+                    message: format!("expected Logs stream frame, got {other:?}"),
+                }),
+            },
+        ))
+    }
+
+    async fn probe_exit_ip(&self) -> Result<ExitIpInfo, BackendError> {
+        match self.call(CtlRequest::ProbeExitIp).await? {
+            CtlResponse::ExitIp(info) => Ok(info),
+            other => Err(frame::unexpected_response("ExitIp", &other)),
+        }
+    }
+
+    async fn probe_service_delay(
+        &self,
+        target: &ServiceProbeTarget,
+        timeout_ms: u32,
+    ) -> ServiceProbeResult {
+        match self
+            .call(CtlRequest::ProbeServiceDelay {
+                target: target.clone(),
+                timeout_ms,
+            })
+            .await
+        {
+            Ok(CtlResponse::ServiceProbe(result)) => result,
+            _ => ServiceProbeResult {
+                name: target.name.clone(),
+                url: target.url.clone(),
+                delay_ms: None,
+                ok: false,
+            },
+        }
+    }
+
+    async fn local_intranet_ip(&self) -> Option<String> {
+        match self.call(CtlRequest::LocalIntranetIp).await {
+            Ok(CtlResponse::IntranetIp { ip }) => ip,
+            _ => None,
+        }
+    }
+
+    async fn runtime_info(&self) -> Result<CoreRuntimeInfo, BackendError> {
+        match self.call(CtlRequest::RuntimeInfo).await? {
+            CtlResponse::RuntimeInfo(info) => Ok(info),
+            other => Err(frame::unexpected_response("RuntimeInfo", &other)),
+        }
+    }
+
+    async fn capture_overview(&self) -> Result<CaptureOverview, BackendError> {
+        match self.call(CtlRequest::CaptureOverview).await? {
+            CtlResponse::CaptureOverview(overview) => Ok(overview),
+            other => Err(frame::unexpected_response("CaptureOverview", &other)),
+        }
+    }
+
+    async fn subscribe_dns(&self) -> Result<StreamSubscription<DnsQueryRecord>, BackendError> {
+        Ok(stream::spawn_ctl_stream(
+            self.socket_path.clone(),
+            CtlStreamKind::Dns,
+            self.request_timeout,
+            |frame| match frame {
+                CtlStreamFrame::Dns(ev) => Ok(ev.into()),
+                other => Err(BackendError::Protocol {
+                    message: format!("expected Dns stream frame, got {other:?}"),
+                }),
+            },
+        ))
+    }
+
+    async fn recent_dns_queries(&self, limit: usize) -> Result<Vec<DnsQueryRecord>, BackendError> {
+        match self.call(CtlRequest::RecentDnsQueries { limit }).await? {
+            CtlResponse::RecentDnsQueries(records) => Ok(records),
+            other => Err(frame::unexpected_response("RecentDnsQueries", &other)),
+        }
+    }
+
+    async fn subscribe_proxies(&self) -> Result<StreamSubscription<ProxyCatalog>, BackendError> {
+        Ok(stream::spawn_ctl_stream(
+            self.socket_path.clone(),
+            CtlStreamKind::Proxies,
+            self.request_timeout,
+            |frame| match frame {
+                CtlStreamFrame::Proxies(ev) => Ok(ev.into()),
+                other => Err(BackendError::Protocol {
+                    message: format!("expected Proxies stream frame, got {other:?}"),
+                }),
+            },
+        ))
+    }
+
+    async fn traffic_report(
+        &self,
+        range: TrafficRange,
+        period_offset: i32,
+    ) -> Result<TrafficStatsReport, BackendError> {
+        match self
+            .call(CtlRequest::TrafficReport {
+                range,
+                period_offset,
+            })
+            .await?
+        {
+            CtlResponse::TrafficReport(report) => Ok(report),
+            other => Err(frame::unexpected_response("TrafficReport", &other)),
+        }
+    }
+
+    async fn tailnet_status(&self) -> Result<TailnetStatus, BackendError> {
+        match self.call(CtlRequest::TailnetStatus).await? {
+            CtlResponse::TailnetStatus(status) => Ok(status),
+            other => Err(frame::unexpected_response("TailnetStatus", &other)),
+        }
+    }
+
+    async fn subscribe_tailnet(&self) -> Result<StreamSubscription<TailnetStatus>, BackendError> {
+        Ok(stream::spawn_ctl_stream(
+            self.socket_path.clone(),
+            CtlStreamKind::Tailnet,
+            self.request_timeout,
+            |frame| match frame {
+                CtlStreamFrame::Tailnet(ev) => Ok(ev.into()),
+                other => Err(BackendError::Protocol {
+                    message: format!("expected Tailnet stream frame, got {other:?}"),
+                }),
+            },
+        ))
+    }
+
+    async fn set_tailnet_exit_node(&self, node: Option<&str>) -> Result<(), BackendError> {
+        self.call_ack(CtlRequest::SetTailnetExitNode {
+            node: node.map(ToOwned::to_owned),
+        })
+        .await
+    }
+
+    async fn mitm_status(&self) -> Result<MitmStatus, BackendError> {
+        match self.call(CtlRequest::MitmStatus).await? {
+            CtlResponse::MitmStatus(status) => Ok(status),
+            other => Err(frame::unexpected_response("MitmStatus", &other)),
+        }
+    }
+
+    async fn set_mitm_capture(&self, enabled: bool) -> Result<(), BackendError> {
+        self.call_ack(CtlRequest::SetMitmCapture { enabled }).await
+    }
+
+    async fn mitm_generate_ca(&self) -> Result<MitmCaInfo, BackendError> {
+        match self.call(CtlRequest::MitmGenerateCa).await? {
+            CtlResponse::MitmCa(ca) => Ok(ca),
+            other => Err(frame::unexpected_response("MitmCa", &other)),
+        }
+    }
+}

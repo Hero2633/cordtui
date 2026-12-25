@@ -6,14 +6,16 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{Context, Result, bail};
+use cordtui_backend_daemon::{DEFAULT_DAEMON_SOCKET_SYSTEM, DaemonBackendConfig};
 use cordtui_backend_rest::{RestBackendConfig, default_exit_ip_urls};
-use cordtui_domain::{ServiceProbeTarget, UiLanguage, default_service_probes};
+use cordtui_domain::{BackendCapabilities, ServiceProbeTarget, UiLanguage, default_service_probes};
 use cordtui_profile_store::{ProfileStoreConfig, StorePaths};
 use cordtui_tui::TuiConfig;
 
 use crate::cli::Cli;
 
 pub const DEFAULT_BACKEND_MODE: &str = "rest";
+pub const DEFAULT_SYSTEM_DAEMON_SOCKET: &str = DEFAULT_DAEMON_SOCKET_SYSTEM;
 pub const DEFAULT_CONTROLLER_URL: &str = "http://127.0.0.1:9090";
 pub const DEFAULT_CONCORD_BIN: &str = "concord";
 pub const DEFAULT_REQUEST_TIMEOUT_MS: u64 = 10_000;
@@ -81,6 +83,7 @@ impl DeploymentMode {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BackendSettings {
     pub mode: BackendMode,
+    pub socket: PathBuf,
     pub controller: String,
     pub controller_addr: String,
     pub secret: Option<String>,
@@ -124,10 +127,12 @@ impl AppConfig {
     /// 基于给定环境构造安全默认配置（不依赖磁盘上已有 `app.toml`）。
     pub fn default_for_env(env: &EnvVars) -> Self {
         let store_paths = StorePaths::user_from_env(env.xdg_config_home.clone(), env.home.clone());
+        let socket = default_daemon_socket_path(DeploymentMode::User, env, &store_paths, false);
         Self {
             config_path: None,
             backend: BackendSettings {
                 mode: BackendMode::Rest,
+                socket,
                 controller: DEFAULT_CONTROLLER_URL.to_owned(),
                 controller_addr: "127.0.0.1:9090".to_owned(),
                 secret: None,
@@ -154,13 +159,24 @@ impl AppConfig {
         }
     }
 
-    /// 校验当前后端模式是否可用（路线 1 仅支持 `rest`，`daemon` 给出友好错误）。
+    /// 校验当前后端模式配置是否合法（路线 1 `rest` 与路线 2 `daemon` 均已支持）。
     pub fn ensure_supported_backend(&self) -> Result<()> {
         match self.backend.mode {
             BackendMode::Rest => Ok(()),
-            BackendMode::Daemon => bail!(
-                "backend.mode = \"daemon\" is not available yet: cordtui is currently on Route 1 (standalone REST/WebSocket), and Route 2 (cordd native IPC daemon) has not been enabled yet. Please set backend.mode = \"rest\" or omit it."
-            ),
+            BackendMode::Daemon => {
+                if self.backend.socket.as_os_str().is_empty() {
+                    bail!("backend.mode = \"daemon\" requires a non-empty [backend].socket path");
+                }
+                Ok(())
+            }
+        }
+    }
+
+    pub fn to_daemon_backend_config(&self) -> DaemonBackendConfig {
+        DaemonBackendConfig {
+            socket_path: self.backend.socket.clone(),
+            request_timeout_ms: self.backend.request_timeout_ms,
+            fallback_capabilities: BackendCapabilities::daemon_native(),
         }
     }
 
@@ -208,6 +224,10 @@ impl AppConfig {
         backend.insert(
             "mode".to_owned(),
             toml::Value::String(self.backend.mode.as_str().to_owned()),
+        );
+        backend.insert(
+            "socket".to_owned(),
+            toml::Value::String(self.backend.socket.to_string_lossy().into_owned()),
         );
         backend.insert(
             "controller".to_owned(),
@@ -335,9 +355,11 @@ impl AppConfig {
 pub struct EnvVars {
     pub xdg_config_home: Option<PathBuf>,
     pub xdg_state_home: Option<PathBuf>,
+    pub xdg_runtime_dir: Option<PathBuf>,
     pub home: Option<PathBuf>,
     pub config: Option<PathBuf>,
     pub backend_mode: Option<String>,
+    pub socket: Option<PathBuf>,
     pub controller: Option<String>,
     pub secret: Option<String>,
     pub concord_bin: Option<PathBuf>,
@@ -361,9 +383,11 @@ impl EnvVars {
         Self {
             xdg_config_home: env_path("XDG_CONFIG_HOME"),
             xdg_state_home: env_path("XDG_STATE_HOME"),
+            xdg_runtime_dir: env_path("XDG_RUNTIME_DIR"),
             home: env_path("HOME"),
             config: env_path("CORDTUI_CONFIG"),
             backend_mode: env_string("CORDTUI_BACKEND_MODE"),
+            socket: env_path("CORDTUI_SOCKET"),
             controller: env_string("CORDTUI_CONTROLLER"),
             secret: env_string("CORDTUI_SECRET"),
             concord_bin: env_path("CORDTUI_CONCORD_BIN"),
@@ -388,6 +412,7 @@ impl EnvVars {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FileConfig {
     pub backend_mode: Option<String>,
+    pub socket: Option<PathBuf>,
     pub controller: Option<String>,
     pub secret: Option<String>,
     pub concord_bin: Option<PathBuf>,
@@ -466,6 +491,7 @@ pub fn parse_app_toml(raw: &str) -> Result<FileConfig> {
 
     if let Some(backend) = optional_table(&root, "backend")? {
         cfg.backend_mode = optional_non_empty_string(backend, "backend", "mode")?;
+        cfg.socket = optional_non_empty_string(backend, "backend", "socket")?.map(PathBuf::from);
         cfg.controller = optional_non_empty_string(backend, "backend", "controller")?;
         cfg.secret = optional_string_allow_empty(backend, "backend", "secret")?;
         cfg.concord_bin =
@@ -682,9 +708,10 @@ fn merge_config(
     file: &FileConfig,
     config_path: Option<PathBuf>,
 ) -> Result<AppConfig> {
-    let mode_raw = env
+    let mode_raw = cli
         .backend_mode
-        .as_deref()
+        .map(|m| m.as_str())
+        .or(env.backend_mode.as_deref())
         .or(file.backend_mode.as_deref())
         .unwrap_or(DEFAULT_BACKEND_MODE);
     let mode = BackendMode::parse(mode_raw)?;
@@ -766,6 +793,16 @@ fn merge_config(
         store_paths.active_config_path = active_path;
     }
 
+    let socket = cli
+        .socket
+        .clone()
+        .or_else(|| env.socket.clone())
+        .or_else(|| file.socket.clone())
+        .unwrap_or_else(|| {
+            let system_sock_exists = Path::new(DEFAULT_SYSTEM_DAEMON_SOCKET).exists();
+            default_daemon_socket_path(deployment, env, &store_paths, system_sock_exists)
+        });
+
     let delay_test_url = env
         .delay_test_url
         .as_deref()
@@ -841,6 +878,7 @@ fn merge_config(
         config_path,
         backend: BackendSettings {
             mode,
+            socket,
             controller,
             controller_addr,
             secret,
@@ -865,6 +903,28 @@ fn merge_config(
             level: log_level,
         },
     })
+}
+
+/// 推导路线 2 `cordd` 控制面默认 Unix Socket 路径：
+/// - 系统级部署或宿主机已存在 `/run/cordtui/ctl.sock` → `/run/cordtui/ctl.sock`；
+/// - 否则优先 `$XDG_RUNTIME_DIR/cordtui/ctl.sock`，回退 `store_paths.config_dir/ctl.sock`。
+pub fn default_daemon_socket_path(
+    deployment: DeploymentMode,
+    env: &EnvVars,
+    store_paths: &StorePaths,
+    system_socket_exists: bool,
+) -> PathBuf {
+    if deployment == DeploymentMode::System || system_socket_exists {
+        return PathBuf::from(DEFAULT_SYSTEM_DAEMON_SOCKET);
+    }
+    if let Some(runtime_dir) = env
+        .xdg_runtime_dir
+        .as_ref()
+        .filter(|p| !p.as_os_str().is_empty())
+    {
+        return runtime_dir.join("cordtui").join("ctl.sock");
+    }
+    store_paths.config_dir.join("ctl.sock")
 }
 
 fn normalize_optional_secret(raw: Option<&str>) -> Option<String> {
@@ -1199,17 +1259,58 @@ level = "warn"
     }
 
     #[test]
-    fn daemon_mode_produces_friendly_route_error() {
-        let cli = Cli::try_parse_from(["cordtui"]).unwrap();
+    fn daemon_mode_is_supported_and_socket_priority_merges_correctly() {
+        let cli = Cli::try_parse_from([
+            "cordtui",
+            "--backend-mode",
+            "daemon",
+            "--socket",
+            "/tmp/cli-ctl.sock",
+        ])
+        .unwrap();
         let env = EnvVars {
-            backend_mode: Some("daemon".to_owned()),
+            backend_mode: Some("rest".to_owned()),
+            socket: Some(PathBuf::from("/tmp/env-ctl.sock")),
+            xdg_runtime_dir: Some(PathBuf::from("/run/user/1000")),
             ..EnvVars::default()
         };
-        let cfg = merge_config(&cli, &env, &FileConfig::default(), None).unwrap();
-        let err = cfg.ensure_supported_backend().unwrap_err();
-        let msg = err.to_string();
-        assert!(msg.contains("daemon"));
-        assert!(msg.contains("Route 1") || msg.contains("cordd"));
+        let file = parse_app_toml(
+            r#"
+[backend]
+mode = "rest"
+socket = "/tmp/file-ctl.sock"
+"#,
+        )
+        .unwrap();
+
+        // CLI > env > file
+        let cfg = merge_config(&cli, &env, &file, None).unwrap();
+        assert_eq!(cfg.backend.mode, BackendMode::Daemon);
+        assert_eq!(cfg.backend.socket, PathBuf::from("/tmp/cli-ctl.sock"));
+        cfg.ensure_supported_backend().unwrap();
+        assert_eq!(
+            cfg.to_daemon_backend_config().socket_path,
+            PathBuf::from("/tmp/cli-ctl.sock")
+        );
+
+        // 默认 socket 推导：系统级与系统 socket 存在时优先 /run/cordtui/ctl.sock；用户级优先 XDG_RUNTIME_DIR，再回退 config_dir
+        let paths = StorePaths::user_from_env(Some(PathBuf::from("/xdg/cfg")), None);
+        assert_eq!(
+            default_daemon_socket_path(DeploymentMode::System, &env, &paths, false),
+            PathBuf::from(DEFAULT_SYSTEM_DAEMON_SOCKET)
+        );
+        assert_eq!(
+            default_daemon_socket_path(DeploymentMode::User, &env, &paths, true),
+            PathBuf::from(DEFAULT_SYSTEM_DAEMON_SOCKET)
+        );
+        assert_eq!(
+            default_daemon_socket_path(DeploymentMode::User, &env, &paths, false),
+            PathBuf::from("/run/user/1000/cordtui/ctl.sock")
+        );
+        assert_eq!(
+            default_daemon_socket_path(DeploymentMode::User, &EnvVars::default(), &paths, false),
+            PathBuf::from("/xdg/cfg/cordtui/ctl.sock")
+        );
     }
 
     #[test]

@@ -18,6 +18,14 @@ pub struct Cli {
     #[arg(short, long, global = true, value_name = "PATH")]
     pub config: Option<PathBuf>,
 
+    /// Backend transport mode: rest | daemon [env: CORDTUI_BACKEND_MODE]
+    #[arg(long = "backend-mode", global = true, value_enum, ignore_case = true)]
+    pub backend_mode: Option<BackendModeArg>,
+
+    /// Path to cordd Unix Domain Socket (daemon mode) [env: CORDTUI_SOCKET]
+    #[arg(long, global = true, value_name = "PATH")]
+    pub socket: Option<PathBuf>,
+
     /// Controller base URL (e.g. http://127.0.0.1:9090) [env: CORDTUI_CONTROLLER]
     #[arg(long, global = true, value_name = "URL")]
     pub controller: Option<String>,
@@ -159,6 +167,21 @@ pub struct UninstallArgs {
     /// Print planned removal actions without deleting any files
     #[arg(long)]
     pub dry_run: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum BackendModeArg {
+    Rest,
+    Daemon,
+}
+
+impl BackendModeArg {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Rest => "rest",
+            Self::Daemon => "daemon",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]

@@ -3,21 +3,24 @@
 
 use std::fmt::Write as _;
 use std::io::Write;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Result, bail};
 use cordtui_domain::{
-    ConfigReloadSource, ConnectionSnapshot, CoreBackend, CoreVersion, GeneralConfig, GeneralPatch,
-    ProfileEntry, ProfileStore, ProfileValidationReport, ProxyCatalog, SystemProxyStatus, TunPatch,
-    TunnelMode,
+    ConfigReloadSource, ConnectionSnapshot, CoreBackend, CoreRuntimeInfo, CoreVersion,
+    GeneralConfig, GeneralPatch, ProfileEntry, ProfileStore, ProfileValidationReport, ProxyCatalog,
+    SystemProxyStatus, TunPatch, TunnelMode,
 };
 
 use crate::cli::{Command, ProfileAction, SysProxyAction};
+use crate::config::BackendMode;
 use crate::sanitize::{redact_text, sanitize_url};
 use crate::sysproxy::{self, SysProxyContext};
 
 /// 执行单条非交互 CLI 子命令并将结果写入 `out`。
 pub async fn execute_command(
     command: &Command,
+    backend_mode: BackendMode,
     backend: &dyn CoreBackend,
     profiles: &dyn ProfileStore,
     secret: Option<&str>,
@@ -25,7 +28,7 @@ pub async fn execute_command(
 ) -> Result<()> {
     let secrets: Vec<&str> = secret.into_iter().collect();
     let result = match command {
-        Command::Status { json } => run_status(backend, *json, out).await,
+        Command::Status { json } => run_status(backend_mode, backend, *json, out).await,
         Command::Mode { value } => run_mode(backend, (*value).into(), out).await,
         Command::Switch { group, proxy } => run_switch(backend, group, proxy, out).await,
         Command::Tun { state } => run_tun(backend, state.is_enabled(), state.as_str(), out).await,
@@ -54,20 +57,45 @@ pub async fn execute_command(
     result.map_err(|err| anyhow::anyhow!("{}", redact_text(&err.to_string(), &secrets)))
 }
 
-async fn run_status(backend: &dyn CoreBackend, json: bool, out: &mut dyn Write) -> Result<()> {
+async fn run_status(
+    backend_mode: BackendMode,
+    backend: &dyn CoreBackend,
+    json: bool,
+    out: &mut dyn Write,
+) -> Result<()> {
     let (version, general, catalog, connections) = tokio::try_join!(
         backend.version(),
         backend.general(),
         backend.proxies(),
         backend.connections_snapshot()
     )?;
+    // 路线 1 下 `runtime_info()` 返回 Unsupported，优雅回退为 None，不影响 status 成功返回。
+    let runtime = backend.runtime_info().await.ok();
+    let effective_mode = runtime
+        .as_ref()
+        .map(|r| r.backend_mode.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| backend_mode.as_str());
+    let uptime_secs = runtime
+        .as_ref()
+        .and_then(|r| r.started_at_unix)
+        .map(compute_uptime_secs);
 
     if json {
-        let rendered = render_status_json(&version, &general, &catalog, &connections);
+        let rendered = render_status_json(
+            effective_mode,
+            runtime.as_ref(),
+            uptime_secs,
+            &version,
+            &general,
+            &catalog,
+            &connections,
+        );
         writeln!(out, "{rendered}")?;
         return Ok(());
     }
 
+    writeln!(out, "Backend:     {effective_mode}")?;
     writeln!(
         out,
         "Core:        {} (meta={})",
@@ -78,6 +106,14 @@ async fn run_status(backend: &dyn CoreBackend, json: bool, out: &mut dyn Write) 
         },
         version.meta
     )?;
+    if let Some(rt) = &runtime {
+        if !rt.engine_state.is_empty() {
+            writeln!(out, "Engine:      {}", rt.engine_state)?;
+        }
+    }
+    if let Some(secs) = uptime_secs {
+        writeln!(out, "Uptime:      {}", format_uptime(secs))?;
+    }
     writeln!(out, "Mode:        {}", general.mode)?;
     match general.tun.device.as_deref().filter(|d| !d.is_empty()) {
         Some(device) => writeln!(
@@ -453,14 +489,58 @@ fn format_bytes(bytes: u64) -> String {
     }
 }
 
+fn compute_uptime_secs(started_at_unix: u64) -> u64 {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    now.saturating_sub(started_at_unix)
+}
+
+fn format_uptime(total_secs: u64) -> String {
+    let days = total_secs / 86_400;
+    let rem = total_secs % 86_400;
+    let hours = rem / 3600;
+    let mins = (rem % 3600) / 60;
+    let secs = rem % 60;
+    if days > 0 {
+        format!("{days}d {hours:02}:{mins:02}:{secs:02}")
+    } else {
+        format!("{hours:02}:{mins:02}:{secs:02}")
+    }
+}
+
 /// 生成 `cordtui status --json` 的合法 RFC 8259 JSON 输出（零额外依赖）。
 fn render_status_json(
+    backend_mode: &str,
+    runtime: Option<&CoreRuntimeInfo>,
+    uptime_secs: Option<u64>,
     version: &CoreVersion,
     general: &GeneralConfig,
     catalog: &ProxyCatalog,
     connections: &ConnectionSnapshot,
 ) -> String {
+    let engine_state = runtime
+        .map(|r| r.engine_state.as_str())
+        .filter(|s| !s.is_empty());
+    let started_at_unix = runtime.and_then(|r| r.started_at_unix);
+
     let mut out = String::from("{\n");
+    let _ = writeln!(out, "  \"backend_mode\": {},", json_string(backend_mode));
+    let _ = writeln!(
+        out,
+        "  \"engine_state\": {},",
+        json_opt_string(engine_state)
+    );
+    let _ = writeln!(
+        out,
+        "  \"started_at_unix\": {},",
+        started_at_unix.map_or_else(|| "null".to_owned(), |v| v.to_string())
+    );
+    let _ = writeln!(
+        out,
+        "  \"uptime_secs\": {},",
+        uptime_secs.map_or_else(|| "null".to_owned(), |v| v.to_string())
+    );
     let _ = writeln!(out, "  \"version\": {},", json_string(&version.version));
     let _ = writeln!(out, "  \"meta\": {},", version.meta);
     let _ = writeln!(out, "  \"mode\": {},", json_string(general.mode.as_str()));

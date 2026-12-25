@@ -27,9 +27,10 @@ pub const DEFAULT_ALPINE_BRANCH: &str = "v3.21";
 pub const DEFAULT_ALPINE_MIRROR: &str = "https://dl-cdn.alpinelinux.org/alpine";
 const MIN_CONCORD_GNU_GLIBC: (u32, u32) = (2, 39);
 
-const SYSTEMD_UNITS: [&str; 3] = [
+const SYSTEMD_UNITS: [&str; 4] = [
     "cordtui-update.timer",
     "cordtui-update.service",
+    "cordd.service",
     "concord.service",
 ];
 
@@ -326,12 +327,14 @@ fn infer_upgrade_mode(
     let sys_cordtui = ctx.root_join("usr/local/bin/cordtui");
     let sys_concord = ctx.root_join("usr/local/bin/concord");
     let sys_service = ctx.root_join("etc/systemd/system/concord.service");
+    let sys_cordd_service = ctx.root_join("etc/systemd/system/cordd.service");
 
     if current_exe == sys_cordtui
         || current_exe.starts_with(ctx.root_join("usr/local/bin"))
         || current_exe.starts_with(ctx.root_join("usr/bin"))
         || configured_concord_bin.is_some_and(|p| p == sys_concord)
         || sys_service.exists()
+        || sys_cordd_service.exists()
     {
         TargetMode::System
     } else {
@@ -517,8 +520,21 @@ fn upgrade_cordtui(
     })?;
 
     let verified_ver = atomic_replace_binary(&extracted_bin, current_exe, &["--version"])?;
+    let mut cordd_note = String::new();
+    if let Some(extracted_cordd) = find_binary_in_dir(&stage_dir, "cordd", 2)? {
+        if let Some(bin_dir) = current_exe.parent() {
+            let cordd_dest = bin_dir.join("cordd");
+            let cordd_ver = atomic_replace_binary(&extracted_cordd, &cordd_dest, &["--version"])?;
+            let restarted = maybe_restart_unit("cordd.service", args.skip_restart, ctx, out);
+            cordd_note = if restarted {
+                format!(", cordd updated ({cordd_ver}, service restarted)")
+            } else {
+                format!(", cordd updated ({cordd_ver})")
+            };
+        }
+    }
     let msg = format!(
-        "upgraded {} -> {} ({})",
+        "upgraded {} -> {} ({}){cordd_note}",
         display_tag(current_ver),
         display_tag(&release.tag),
         verified_ver
@@ -558,7 +574,7 @@ fn upgrade_concord(
         if mode == TargetMode::System && !args.skip_restart {
             writeln!(
                 out,
-                "[DRY-RUN] concord: would run `systemctl restart concord.service` if active"
+                "[DRY-RUN] concord: would run `systemctl restart concord.service` / `cordd.service` if active"
             )?;
         }
         return Ok(format!(
@@ -942,41 +958,52 @@ fn parse_alpine_runtime_packages(index_txt: &str) -> Vec<String> {
     pkgs
 }
 
-fn maybe_restart_concord_service(
-    mode: TargetMode,
+fn maybe_restart_unit(
+    unit: &str,
     skip_restart: bool,
     ctx: &ManageContext,
     out: &mut dyn Write,
 ) -> bool {
-    if mode != TargetMode::System || skip_restart || !ctx.is_system_root() {
+    if skip_restart || !ctx.is_system_root() {
         return false;
     }
     if find_in_path("systemctl").is_none() || !Path::new("/run/systemd/system").is_dir() {
         return false;
     }
     let active = Command::new("systemctl")
-        .args(["is-active", "--quiet", "concord.service"])
+        .args(["is-active", "--quiet", unit])
         .status()
         .is_ok_and(|s| s.success());
     if !active {
         return false;
     }
-    match Command::new("systemctl")
-        .args(["restart", "concord.service"])
-        .status()
-    {
+    match Command::new("systemctl").args(["restart", unit]).status() {
         Ok(s) if s.success() => {
-            let _ = writeln!(out, "[INFO] Restarted concord.service");
+            let _ = writeln!(out, "[INFO] Restarted {unit}");
             true
         }
         _ => {
             let _ = writeln!(
                 out,
-                "[WARN] Failed to restart concord.service automatically; please run `sudo systemctl restart concord.service`"
+                "[WARN] Failed to restart {unit} automatically; please run `sudo systemctl restart {unit}`"
             );
             false
         }
     }
+}
+
+fn maybe_restart_concord_service(
+    mode: TargetMode,
+    skip_restart: bool,
+    ctx: &ManageContext,
+    out: &mut dyn Write,
+) -> bool {
+    if mode != TargetMode::System {
+        return false;
+    }
+    let restarted_cordd = maybe_restart_unit("cordd.service", skip_restart, ctx, out);
+    let restarted_concord = maybe_restart_unit("concord.service", skip_restart, ctx, out);
+    restarted_cordd || restarted_concord
 }
 
 // ---------------------------------------------------------------------------
@@ -1092,6 +1119,8 @@ fn resolve_uninstall_mode(
 fn has_system_install(ctx: &ManageContext) -> bool {
     let checks = [
         "usr/local/bin/cordtui",
+        "usr/local/bin/cordd",
+        "etc/systemd/system/cordd.service",
         "etc/systemd/system/concord.service",
         "etc/systemd/system/cordtui-update.service",
         "etc/systemd/system/cordtui-update.timer",
@@ -1174,6 +1203,8 @@ fn uninstall_system(args: &UninstallArgs, ctx: &ManageContext, out: &mut dyn Wri
 
     let cordtui_bin = ctx.root_join("usr/local/bin/cordtui");
     remove_path_if_exists(&cordtui_bin, args.dry_run, out)?;
+    let cordd_bin = ctx.root_join("usr/local/bin/cordd");
+    remove_path_if_exists(&cordd_bin, args.dry_run, out)?;
     if let Some(exe) = &ctx.current_exe {
         if exe != &cordtui_bin
             && exe.starts_with(ctx.root_join("usr/local/bin"))
@@ -1306,6 +1337,8 @@ fn uninstall_user(args: &UninstallArgs, ctx: &ManageContext, out: &mut dyn Write
 
     let cordtui_bin = bin_dir.join("cordtui");
     remove_path_if_exists(&cordtui_bin, args.dry_run, out)?;
+    let cordd_bin = bin_dir.join("cordd");
+    remove_path_if_exists(&cordd_bin, args.dry_run, out)?;
     if let Some(exe) = &ctx.current_exe {
         if exe != &cordtui_bin
             && exe.starts_with(&bin_dir)

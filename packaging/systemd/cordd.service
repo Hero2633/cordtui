@@ -1,0 +1,31 @@
+[Unit]
+Description=cordd Daemon for cordtui (Route 2 Native Concord IPC)
+After=network-online.target nftables.service iptables.service
+Wants=network-online.target
+Conflicts=concord.service
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=cordtui
+Group=cordtui
+# 运行时控制 Socket 目录：/run/cordtui/ctl.sock（由 cordd 创建并设为 0660，供 cordtui 属组成员附着）
+RuntimeDirectory=cordtui
+RuntimeDirectoryMode=0750
+# 属组权限 0770，保持与配置/状态目录权限模型一致
+StateDirectory=cordtui
+StateDirectoryMode=0770
+ConfigurationDirectory=cordtui
+ConfigurationDirectoryMode=0770
+# 仅授予托管 concord 子进程开启 TUN 与低端口绑定所需的最小权限，避免以完整 root 运行
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
+NoNewPrivileges=true
+ExecStart=/usr/local/bin/cordd --config-dir /etc/cordtui --state-dir /var/lib/cordtui --socket /run/cordtui/ctl.sock
+Restart=on-failure
+RestartSec=5
+LimitNOFILE=1048576
+
+[Install]
+WantedBy=multi-user.target

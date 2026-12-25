@@ -741,9 +741,11 @@ fn uninstall_system_isolated_root_removes_units_bins_and_purges_dirs() {
         fs::create_dir_all(d).expect("mkdir sys fixture");
     }
     fs::write(sys_units.join("concord.service"), b"[Unit]\n").expect("write unit");
+    fs::write(sys_units.join("cordd.service"), b"[Unit]\n").expect("write unit");
     fs::write(sys_units.join("cordtui-update.service"), b"[Unit]\n").expect("write unit");
     fs::write(sys_units.join("cordtui-update.timer"), b"[Unit]\n").expect("write unit");
     fs::write(local_bin.join("cordtui"), b"bin").expect("write cordtui");
+    fs::write(local_bin.join("cordd"), b"bin").expect("write cordd");
     fs::write(local_bin.join("concord"), b"bin").expect("write concord");
     fs::write(opt_concord.join("lib.so"), b"lib").expect("write opt lib");
     fs::write(etc_cordtui.join("app.toml"), b"cfg").expect("write app.toml");
@@ -779,9 +781,11 @@ fn uninstall_system_isolated_root_removes_units_bins_and_purges_dirs() {
     let mut input = Cursor::new(Vec::<u8>::new());
     execute_uninstall(&uninstall_args, &ctx, &mut out, &mut input).expect("system uninstall");
     assert!(!sys_units.join("concord.service").exists());
+    assert!(!sys_units.join("cordd.service").exists());
     assert!(!sys_units.join("cordtui-update.service").exists());
     assert!(!sys_units.join("cordtui-update.timer").exists());
     assert!(!local_bin.join("cordtui").exists());
+    assert!(!local_bin.join("cordd").exists());
     assert!(!local_bin.join("concord").exists());
     assert!(!opt_concord.exists());
     assert!(etc_cordtui.exists());

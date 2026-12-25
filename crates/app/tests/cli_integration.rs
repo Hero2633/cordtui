@@ -861,3 +861,139 @@ fn extract_id_from_output(output: &str) -> Option<String> {
     let end = rest.find([',', ')'])?;
     Some(rest[..end].to_owned())
 }
+
+#[tokio::test]
+async fn daemon_mode_cli_status_and_profile_commands_via_unix_socket() {
+    use cordtui_backend_daemon::frame::{CTL_WRITE_TIMEOUT, read_ctl_frame, write_ctl_frame};
+    use cordtui_domain::{
+        BackendCapabilities, CoreBackend, CtlEnvelope, CtlMessage, CtlRequest, CtlResponse,
+        MockBackend, MockProfileStore, ProfileStore,
+    };
+    use tokio::net::UnixListener;
+
+    let tmp = TempDirGuard::new("daemon-cli");
+    let sock_path = tmp.path().join("ctl.sock");
+    let listener = UnixListener::bind(&sock_path).expect("bind mock cordd socket");
+
+    let mock_backend = MockBackend::with_daemon_sample_data();
+    let mock_profiles = MockProfileStore::new();
+    let imported = mock_profiles
+        .import_url(
+            "Daemon Sub",
+            "https://example.com/sub.yaml?token=secret-123",
+        )
+        .await
+        .expect("seed mock profile");
+
+    let server_task = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let backend = mock_backend.clone();
+            let profiles = mock_profiles.clone();
+            tokio::spawn(async move {
+                let Ok(env) = read_ctl_frame(&mut stream).await else {
+                    return;
+                };
+                let CtlMessage::Request(req) = env.message else {
+                    return;
+                };
+                let resp = match req {
+                    CtlRequest::GetCapabilities => {
+                        CtlResponse::Capabilities(BackendCapabilities::daemon_native())
+                    }
+                    CtlRequest::Version => {
+                        CtlResponse::Version(backend.version().await.expect("version"))
+                    }
+                    CtlRequest::RuntimeInfo => {
+                        CtlResponse::RuntimeInfo(backend.runtime_info().await.expect("runtime"))
+                    }
+                    CtlRequest::General => {
+                        CtlResponse::General(backend.general().await.expect("general"))
+                    }
+                    CtlRequest::Proxies => {
+                        CtlResponse::Proxies(backend.proxies().await.expect("proxies"))
+                    }
+                    CtlRequest::ConnectionsSnapshot => CtlResponse::Connections(
+                        backend.connections_snapshot().await.expect("conns"),
+                    ),
+                    CtlRequest::ProfileList => {
+                        CtlResponse::Profiles(profiles.list_profiles().await.expect("profiles"))
+                    }
+                    other => CtlResponse::Error(
+                        cordtui_domain::BackendError::Protocol {
+                            message: format!("unexpected test request: {other:?}"),
+                        }
+                        .into(),
+                    ),
+                };
+                let _ = write_ctl_frame(
+                    &mut stream,
+                    &CtlEnvelope::response(env.id, resp),
+                    CTL_WRITE_TIMEOUT,
+                )
+                .await;
+            });
+        }
+    });
+
+    // 1. status 文本输出包含 Backend: daemon、Engine: running 与 Uptime
+    let cli = Cli::try_parse_from([
+        "cordtui",
+        "--backend-mode",
+        "daemon",
+        "--socket",
+        sock_path.to_str().expect("utf8 sock"),
+        "status",
+    ])
+    .expect("parse daemon status cli");
+    let cfg = load_config_with_env(&cli, &EnvVars::default(), None).expect("load daemon cfg");
+    let mut text_buf = Vec::new();
+    run_with_config(&cli, &cfg, &mut text_buf)
+        .await
+        .expect("daemon status text ok");
+    let text_out = String::from_utf8(text_buf).expect("utf8");
+    assert!(text_out.contains("Backend:     daemon"));
+    assert!(text_out.contains("Engine:      running"));
+    assert!(text_out.contains("Uptime:"));
+
+    // 2. status --json 输出包含 backend_mode / engine_state / started_at_unix / uptime_secs
+    let json_cli = Cli::try_parse_from([
+        "cordtui",
+        "--backend-mode",
+        "daemon",
+        "--socket",
+        sock_path.to_str().expect("utf8 sock"),
+        "status",
+        "--json",
+    ])
+    .expect("parse daemon status --json cli");
+    let mut json_buf = Vec::new();
+    run_with_config(&json_cli, &cfg, &mut json_buf)
+        .await
+        .expect("daemon status --json ok");
+    let json_out = String::from_utf8(json_buf).expect("utf8");
+    assert!(json_out.contains("\"backend_mode\": \"daemon\""));
+    assert!(json_out.contains("\"engine_state\": \"running\""));
+    assert!(json_out.contains("\"started_at_unix\": 1700000000"));
+
+    // 3. profile list 通过 DaemonProfileStore 走 ctl.sock 返回并保持脱敏
+    let list_cli = Cli::try_parse_from([
+        "cordtui",
+        "--backend-mode",
+        "daemon",
+        "--socket",
+        sock_path.to_str().expect("utf8 sock"),
+        "profile",
+        "list",
+    ])
+    .expect("parse daemon profile list cli");
+    let mut list_buf = Vec::new();
+    run_with_config(&list_cli, &cfg, &mut list_buf)
+        .await
+        .expect("daemon profile list ok");
+    let list_out = String::from_utf8(list_buf).expect("utf8");
+    assert!(list_out.contains(&imported.id));
+    assert!(list_out.contains("Daemon Sub"));
+    assert!(!list_out.contains("secret-123"));
+
+    server_task.abort();
+}
