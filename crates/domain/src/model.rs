@@ -542,7 +542,7 @@ impl ConnectionItem {
     }
 }
 
-fn rfc3339_nanos(value: &str) -> Option<i128> {
+pub(crate) fn rfc3339_nanos(value: &str) -> Option<i128> {
     fn number(digits: &[u8]) -> Option<i128> {
         digits.iter().try_fold(0, |n, &digit| {
             digit
