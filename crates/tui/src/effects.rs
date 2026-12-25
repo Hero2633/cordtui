@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use cordtui_domain::{CoreBackend, LogLevel, ProfileStore, StreamEvent, StreamSubscription};
 use tokio::sync::{Semaphore, mpsc};
@@ -11,7 +12,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::debug;
 
 use crate::TuiConfig;
-use crate::action::{BackendEvent, Effect, Tab};
+use crate::action::{BackendEvent, Effect, Tab, ToolsSubpage};
 
 /// 当配置未提供自定义探测端点时使用的 RFC 2606 占位探测 URL。
 pub const FALLBACK_DELAY_TEST_URL: &str = "https://example.com/generate_204";
@@ -65,7 +66,7 @@ impl EffectExecutor {
         }
     }
 
-    /// 启动常驻核心流（`/traffic` 与 `/memory`），供侧边栏与 Overview 实时展示。
+    /// 启动常驻核心流（`/traffic` 与 `/memory`），供侧边栏与 Dashboard/Traffic 实时展示。
     pub fn start_core_streams(&self) {
         let mut guard = self.streams.lock().unwrap_or_else(|e| e.into_inner());
         if guard.traffic.is_none() {
@@ -114,12 +115,12 @@ impl EffectExecutor {
                 self.spawn_rules_load();
                 self.spawn_providers_load();
                 self.spawn_profiles_load();
-                // 轻量化拉取一次连接快照供 Dashboard 实时连接速览卡展示，不开启常驻 /connections WS 流。
+                // 轻量化拉取一次连接快照供 Dashboard 实时连接速览卡与 TrafficLedger 初始化，不开启常驻 /connections WS 流。
                 self.spawn_connections_snapshot();
                 self.spawn_dashboard_probes();
             }
             Effect::RefreshTab(tab) => match tab {
-                Tab::Overview => {
+                Tab::Dashboard => {
                     self.spawn_version_load();
                     self.spawn_general_load();
                     self.spawn_proxies_load();
@@ -133,18 +134,25 @@ impl EffectExecutor {
                 Tab::Profiles => {
                     self.spawn_profiles_load();
                 }
-                Tab::Connections => {
+                Tab::Requests => {
                     self.spawn_connections_snapshot();
                 }
-                Tab::Logs => {}
-                Tab::Settings => {
+                Tab::Traffic => {
+                    // 进入流量统计页时拉取一次轻量连接快照补充应用/域名/节点三榜，不开常驻 /connections WS。
+                    self.spawn_connections_snapshot();
+                }
+                Tab::Tools => {
                     self.spawn_general_load();
                     self.spawn_rules_load();
                     self.spawn_providers_load();
                 }
             },
-            Effect::SyncStreams { tab, log_level } => {
-                self.sync_on_demand_streams(tab, log_level);
+            Effect::SyncStreams {
+                tab,
+                tools_subpage,
+                log_level,
+            } => {
+                self.sync_on_demand_streams(tab, tools_subpage, log_level);
             }
             Effect::LoadDashboardProbes => {
                 self.spawn_dashboard_probes();
@@ -312,6 +320,26 @@ impl EffectExecutor {
                     let _ = tx.send(BackendEvent::AllConnectionsClosed(result)).await;
                 });
             }
+            Effect::DnsQuery {
+                domain,
+                record_type,
+            } => {
+                let backend = Arc::clone(&self.backend);
+                let tx = self.event_tx.clone();
+                tokio::spawn(async move {
+                    let started = Instant::now();
+                    let result = backend.dns_query(&domain, &record_type).await;
+                    let delay_ms = started.elapsed().as_millis().min(u128::from(u32::MAX)) as u32;
+                    let _ = tx
+                        .send(BackendEvent::DnsQueryCompleted {
+                            domain,
+                            record_type,
+                            delay_ms,
+                            result,
+                        })
+                        .await;
+                });
+            }
             Effect::SetRulesDisabled(toggles) => {
                 let backend = Arc::clone(&self.backend);
                 let tx = self.event_tx.clone();
@@ -426,8 +454,6 @@ impl EffectExecutor {
             .to_owned()
     }
 
-    /// 异步调度 Dashboard 探针：始终获取本机内网 IP（零外网请求），
-    /// 仅当 `config.probe_exit_ip == true` 时并发触发出口 IP 与 2×2 服务延迟探测。
     fn spawn_dashboard_probes(&self) {
         self.spawn_intranet_ip_load();
         if self.config.probe_exit_ip {
@@ -498,12 +524,13 @@ impl EffectExecutor {
         });
     }
 
-    /// 严格按需管理 `/connections` 与 `/logs` 订阅：切入页面建立，切离页面立即取消并释放句柄。
-    fn sync_on_demand_streams(&self, tab: Tab, log_level: LogLevel) {
+    /// 严格按需管理 `/connections` 与 `/logs` 订阅：
+    /// - `/connections` 仅在 `Tab::Requests` 保持活跃；
+    /// - `/logs` 仅在 `Tab::Tools && tools_subpage == ToolsSubpage::Logs` 保持活跃。
+    fn sync_on_demand_streams(&self, tab: Tab, tools_subpage: ToolsSubpage, log_level: LogLevel) {
         let mut guard = self.streams.lock().unwrap_or_else(|e| e.into_inner());
 
-        // Connections 流：仅 Tab::Connections 保持活跃
-        if tab == Tab::Connections {
+        if tab == Tab::Requests {
             if guard.connections.is_none() {
                 debug!("activating on-demand connections stream");
                 guard.connections = Some(self.spawn_connections_stream());
@@ -513,8 +540,8 @@ impl EffectExecutor {
             stream.stop_now();
         }
 
-        // Logs 流：仅 Tab::Logs 保持活跃，级别变更时先等旧连接彻底释放再建新订阅
-        if tab == Tab::Logs {
+        let logs_active = tab == Tab::Tools && tools_subpage == ToolsSubpage::Logs;
+        if logs_active {
             let need_restart = match &guard.logs {
                 Some((current_level, _)) => *current_level != log_level,
                 None => true,
@@ -798,14 +825,13 @@ async fn forward_stream<T, F>(
         tokio::select! {
             biased;
             _ = stop.cancelled() => {
-                // 显式取消订阅句柄，确保后端立即感知并回收连接。
                 sub.cancel();
                 break;
             }
-            next = sub.recv() => {
-                match next {
-                    Some(event) => {
-                        if tx.send(wrap(event)).await.is_err() {
+            maybe_item = sub.recv() => {
+                match maybe_item {
+                    Some(item) => {
+                        if tx.send(wrap(item)).await.is_err() {
                             sub.cancel();
                             break;
                         }

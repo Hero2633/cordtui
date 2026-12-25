@@ -1,0 +1,959 @@
+//! 页面 4：请求分析工作台（Requests — 1:1 复刻 FlClash 双栏布局）。
+//! - 严格按需订阅 `/connections`（进入开启、切离立即取消）并喂入 `TrafficLedger`。
+//! - 左栏（34%）：`[ 连接 ]` / `[ DNS ]` 切换 + 活跃连接列表 / 主动 DNS 查询记录列表。
+//! - 右栏（66%）：行 1 抓包概览（4 等分微卡）、行 2 实时吞吐 + 分流与质量、行 3 热点主机排行（按连接/按流量）。
+
+use ratatui::Frame;
+use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Paragraph};
+
+use crate::action::RequestsLeftTab;
+use crate::hit_map::{HitMap, MouseTarget, ScrollRegion};
+use crate::i18n::{self, t};
+use crate::state::AppState;
+use crate::theme::{self, icons};
+use crate::views::{compute_scroll_offset, overview};
+
+pub fn render(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map: &mut HitMap) {
+    if area.height < 4 || area.width < 16 {
+        return;
+    }
+
+    // 窄屏自动退化为上下排列，常规屏（>=76）严格采用 34% / 66% 左右双栏。
+    if area.width < 76 {
+        let split = Layout::default()
+            .direction(Direction::Vertical)
+            .spacing(1)
+            .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
+            .split(area);
+        render_left_pane(frame, split[0], state, hit_map);
+        render_right_pane(frame, split[1], state, hit_map);
+        return;
+    }
+
+    let cols = Layout::default()
+        .direction(Direction::Horizontal)
+        .spacing(1)
+        .constraints([Constraint::Percentage(34), Constraint::Percentage(66)])
+        .split(area);
+
+    render_left_pane(frame, cols[0], state, hit_map);
+    render_right_pane(frame, cols[1], state, hit_map);
+}
+
+fn render_left_pane(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map: &mut HitMap) {
+    let lang = state.language;
+    let block = theme::card_block();
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    if inner.height < 2 || inner.width < 8 {
+        return;
+    }
+
+    // 顶部双段大胶囊：[  连接  ] [  DNS  ]
+    let tab_row = Rect::new(inner.x, inner.y, inner.width, 1);
+    let tabs = Layout::default()
+        .direction(Direction::Horizontal)
+        .spacing(1)
+        .constraints([Constraint::Ratio(1, 2), Constraint::Ratio(1, 2)])
+        .split(tab_row);
+
+    let conn_label = format!(
+        "[ {} ({}) ]",
+        t(lang, "连接", "Conns"),
+        state.connections.snapshot.connections.len()
+    );
+    let dns_label = format!(
+        "[ {} ({}) ]",
+        t(lang, "DNS", "DNS"),
+        state.dns_records.len()
+    );
+
+    for (rect, tab, label) in [
+        (tabs[0], RequestsLeftTab::Connections, conn_label),
+        (tabs[1], RequestsLeftTab::Dns, dns_label),
+    ] {
+        let style = if state.requests.left_tab == tab {
+            theme::pill_accent_style()
+        } else {
+            theme::pill_subtle_style()
+        };
+        frame.render_widget(
+            Paragraph::new(Span::styled(
+                theme::truncate_display(&label, usize::from(rect.width)),
+                style,
+            ))
+            .centered()
+            .style(style),
+            rect,
+        );
+        hit_map.register(rect, MouseTarget::RequestsLeftTab(tab));
+    }
+
+    let body = Rect::new(inner.x, inner.y + 1, inner.width, inner.height - 1);
+    match state.requests.left_tab {
+        RequestsLeftTab::Connections => render_left_connections(frame, body, state, hit_map),
+        RequestsLeftTab::Dns => render_left_dns(frame, body, state, hit_map),
+    }
+}
+
+fn render_left_connections(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    state: &mut AppState,
+    hit_map: &mut HitMap,
+) {
+    let lang = state.language;
+    if area.height == 0 || area.width == 0 {
+        return;
+    }
+
+    // 子状态条：排序 / 暂停 / 过滤词
+    let sub_bar = Rect::new(area.x, area.y, area.width, 1);
+    let sort_label = format!(
+        "[ {}: {} ]",
+        t(lang, "排序", "Sort"),
+        i18n::conn_sort_label(state.connections.sort, lang)
+    );
+    let sort_w = (theme::display_width(&sort_label) as u16).min(sub_bar.width);
+    if sort_w > 0 {
+        let sort_rect = Rect::new(sub_bar.x, sub_bar.y, sort_w, 1);
+        frame.render_widget(
+            Paragraph::new(Span::styled(sort_label, theme::pill_subtle_style())),
+            sort_rect,
+        );
+        hit_map.register(sort_rect, MouseTarget::ConnectionsSortButton);
+    }
+    if sub_bar.width > sort_w + 1 {
+        let mut status_spans = Vec::new();
+        if state.connections.paused {
+            status_spans.push(Span::styled(
+                format!(" [{}]", t(lang, "暂停", "PAUSED")),
+                theme::status_warn_style(),
+            ));
+        }
+        if state.connections.searching {
+            status_spans.push(Span::styled(
+                format!(" /{}_", state.connections.search_query),
+                Style::default()
+                    .fg(theme::ACCENT)
+                    .add_modifier(Modifier::BOLD),
+            ));
+        } else if !state.connections.search_query.is_empty() {
+            status_spans.push(Span::styled(
+                format!(" /{}", state.connections.search_query),
+                Style::default().fg(theme::WARNING),
+            ));
+        }
+        frame.render_widget(
+            Paragraph::new(Line::from(status_spans)).style(theme::card_style()),
+            Rect::new(
+                sub_bar.x + sort_w + 1,
+                sub_bar.y,
+                sub_bar.width - sort_w - 1,
+                1,
+            ),
+        );
+    }
+
+    if area.height < 2 {
+        return;
+    }
+    let list_area = Rect::new(area.x, area.y + 1, area.width, area.height - 1);
+    hit_map.register(
+        list_area,
+        MouseTarget::ScrollArea(ScrollRegion::RequestsConnections),
+    );
+
+    let rows = state.connections.visible_rows();
+    let total = rows.len();
+    if total == 0 {
+        frame.render_widget(
+            Paragraph::new(Span::styled(
+                t(lang, "暂无活跃连接", "No active connections"),
+                theme::muted_style(),
+            ))
+            .style(theme::card_style()),
+            list_area,
+        );
+        return;
+    }
+
+    let item_h: u16 = if list_area.height >= 6 { 2 } else { 1 };
+    let stride: u16 = if item_h == 2 && list_area.height >= 8 {
+        3
+    } else {
+        item_h
+    };
+    let visible = usize::from(list_area.height.saturating_add(1) / stride.max(1)).max(1);
+    let selected = state.connections.selected.min(total - 1);
+    let scroll = compute_scroll_offset(selected, state.connections.scroll, visible, total);
+
+    let rendered: Vec<(usize, String, String, String, String)> = rows
+        .into_iter()
+        .enumerate()
+        .skip(scroll)
+        .take(visible)
+        .map(|(abs_idx, conn)| {
+            let target = if conn.host.is_empty() {
+                format!("{}:{}", conn.destination_ip, conn.destination_port)
+            } else if conn.destination_port.is_empty() {
+                conn.host.clone()
+            } else {
+                format!("{}:{}", conn.host, conn.destination_port)
+            };
+            let net = conn.network.to_ascii_uppercase();
+            let exit = conn.chains.first().map(String::as_str).unwrap_or("-");
+            let rule_exit = if conn.rule.is_empty() {
+                exit.to_owned()
+            } else {
+                format!("{} {} {exit}", conn.rule, icons::CHEVRON_RIGHT)
+            };
+            let bytes = format!(
+                "DN {} UP {}",
+                theme::format_bytes_compact(conn.download_bytes),
+                theme::format_bytes_compact(conn.upload_bytes)
+            );
+            (abs_idx, net, target, rule_exit, bytes)
+        })
+        .collect();
+    state.connections.scroll = scroll;
+
+    for (idx, (abs_idx, net, target, rule_exit, bytes)) in rendered.into_iter().enumerate() {
+        let y = list_area.y.saturating_add((idx as u16) * stride);
+        if y >= list_area.y.saturating_add(list_area.height) {
+            break;
+        }
+        let actual_h = item_h.min(list_area.y + list_area.height - y);
+        let item_rect = Rect::new(list_area.x, y, list_area.width, actual_h);
+        let is_sel = abs_idx == selected;
+        let bg = if is_sel {
+            theme::BG_ACTIVE_TINT
+        } else {
+            theme::BG_CARD_INNER
+        };
+        let bg_style = Style::default().fg(theme::TEXT_PRIMARY).bg(bg);
+        frame.render_widget(Block::default().style(bg_style), item_rect);
+        hit_map.register(item_rect, MouseTarget::ConnectionRow(abs_idx));
+
+        if is_sel {
+            frame.render_widget(
+                Block::default().style(Style::default().bg(theme::ACCENT)),
+                Rect::new(item_rect.x, item_rect.y, 1, item_rect.height),
+            );
+        }
+
+        let content_x = item_rect.x + 2;
+        let content_w = item_rect.width.saturating_sub(2);
+        if content_w == 0 {
+            continue;
+        }
+        let w = usize::from(content_w);
+
+        let net_badge = format!("[{net}] ");
+        let host_txt =
+            theme::truncate_display(&target, w.saturating_sub(theme::display_width(&net_badge)));
+        let line1 = Line::from(vec![
+            Span::styled(
+                net_badge,
+                Style::default()
+                    .fg(if net == "UDP" {
+                        theme::INFO
+                    } else {
+                        theme::ACCENT
+                    })
+                    .bg(bg)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                host_txt,
+                Style::default()
+                    .fg(theme::TEXT_PRIMARY)
+                    .bg(bg)
+                    .add_modifier(if is_sel {
+                        Modifier::BOLD
+                    } else {
+                        Modifier::empty()
+                    }),
+            ),
+        ]);
+        frame.render_widget(
+            Paragraph::new(line1).style(bg_style),
+            Rect::new(content_x, item_rect.y, content_w, 1),
+        );
+
+        if actual_h >= 2 {
+            let bw = theme::display_width(&bytes);
+            let left_budget = w.saturating_sub(bw + 1);
+            let left_txt = theme::truncate_display(&rule_exit, left_budget);
+            let gap = w.saturating_sub(theme::display_width(&left_txt) + bw);
+            let line2 = Line::from(vec![
+                Span::styled(left_txt, Style::default().fg(theme::TEXT_SECONDARY).bg(bg)),
+                Span::styled(" ".repeat(gap), bg_style),
+                Span::styled(bytes, Style::default().fg(theme::TEXT_MUTED).bg(bg)),
+            ]);
+            frame.render_widget(
+                Paragraph::new(line2).style(bg_style),
+                Rect::new(content_x, item_rect.y + 1, content_w, 1),
+            );
+        }
+    }
+}
+
+fn render_left_dns(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map: &mut HitMap) {
+    let lang = state.language;
+    if area.height == 0 || area.width == 0 {
+        return;
+    }
+
+    // 顶部计数 + [ + 查询 ] 按钮
+    let top_row = Rect::new(area.x, area.y, area.width, 1);
+    let btn_label = format!("[ + {} ]", t(lang, "查询", "Query"));
+    let btn_w = (theme::display_width(&btn_label) as u16).min(top_row.width);
+    if top_row.width > btn_w + 2 {
+        let btn_rect = Rect::new(top_row.x + top_row.width - btn_w, top_row.y, btn_w, 1);
+        frame.render_widget(
+            Paragraph::new(Span::styled(btn_label, theme::pill_accent_style())),
+            btn_rect,
+        );
+        hit_map.register(btn_rect, MouseTarget::RequestsNewDnsQueryButton);
+    }
+    let records_count = state.dns_records.len();
+    let count_str = match lang {
+        crate::UiLanguage::ZhCn => format!("已记录 {records_count} 条"),
+        crate::UiLanguage::EnUs => format!("{records_count} record(s)"),
+    };
+    frame.render_widget(
+        Paragraph::new(Span::styled(count_str, theme::muted_style())).style(theme::card_style()),
+        Rect::new(
+            top_row.x,
+            top_row.y,
+            top_row.width.saturating_sub(btn_w + 1),
+            1,
+        ),
+    );
+
+    if area.height < 2 {
+        return;
+    }
+    let list_area = Rect::new(area.x, area.y + 1, area.width, area.height - 1);
+    hit_map.register(
+        list_area,
+        MouseTarget::ScrollArea(ScrollRegion::RequestsDns),
+    );
+
+    let records = state.filtered_dns_records();
+    let total = records.len();
+    if total == 0 {
+        let hint = vec![
+            Line::from(Span::styled(
+                t(lang, "暂无 DNS 查询记录", "No DNS records yet"),
+                theme::muted_style(),
+            )),
+            Line::from(Span::styled(
+                t(
+                    lang,
+                    "按 n 或点击 [ + 查询 ] 发起实时解析（实时 DNS 流需路线 2）",
+                    "Press n or [ + Query ] to lookup (live DNS stream requires Route 2)",
+                ),
+                theme::muted_style(),
+            )),
+        ];
+        frame.render_widget(Paragraph::new(hint).style(theme::card_style()), list_area);
+        return;
+    }
+
+    let item_h: u16 = if list_area.height >= 6 { 2 } else { 1 };
+    let stride: u16 = if item_h == 2 && list_area.height >= 8 {
+        3
+    } else {
+        item_h
+    };
+    let visible = usize::from(list_area.height.saturating_add(1) / stride.max(1)).max(1);
+    let selected = state.requests.dns_selected.min(total - 1);
+    let scroll = compute_scroll_offset(selected, state.requests.dns_scroll, visible, total);
+
+    let rendered: Vec<(usize, String, String, String, u32)> = records
+        .into_iter()
+        .enumerate()
+        .skip(scroll)
+        .take(visible)
+        .map(|(abs_idx, rec)| {
+            let ans = if rec.answers.is_empty() {
+                t(lang, "无解析结果", "no answers").to_owned()
+            } else {
+                rec.answers.join(", ")
+            };
+            (
+                abs_idx,
+                rec.record_type.clone(),
+                rec.domain.clone(),
+                ans,
+                rec.delay_ms,
+            )
+        })
+        .collect();
+    state.requests.dns_scroll = scroll;
+
+    for (idx, (abs_idx, rtype, domain, answers, delay_ms)) in rendered.into_iter().enumerate() {
+        let y = list_area.y.saturating_add((idx as u16) * stride);
+        if y >= list_area.y.saturating_add(list_area.height) {
+            break;
+        }
+        let actual_h = item_h.min(list_area.y + list_area.height - y);
+        let item_rect = Rect::new(list_area.x, y, list_area.width, actual_h);
+        let is_sel = abs_idx == selected;
+        let bg = if is_sel {
+            theme::BG_ACTIVE_TINT
+        } else {
+            theme::BG_CARD_INNER
+        };
+        let bg_style = Style::default().fg(theme::TEXT_PRIMARY).bg(bg);
+        frame.render_widget(Block::default().style(bg_style), item_rect);
+        hit_map.register(item_rect, MouseTarget::DnsRecordRow(abs_idx));
+
+        if is_sel {
+            frame.render_widget(
+                Block::default().style(Style::default().bg(theme::ACCENT)),
+                Rect::new(item_rect.x, item_rect.y, 1, item_rect.height),
+            );
+        }
+
+        let cx = item_rect.x + 2;
+        let cw = item_rect.width.saturating_sub(2);
+        if cw == 0 {
+            continue;
+        }
+        let w = usize::from(cw);
+
+        let badge = format!(" {rtype} ");
+        let ms_str = format!("{delay_ms}ms");
+        let dom_budget =
+            w.saturating_sub(theme::display_width(&badge) + theme::display_width(&ms_str) + 2);
+        let dom = theme::truncate_display(&domain, dom_budget);
+        let gap = w.saturating_sub(
+            theme::display_width(&badge)
+                + 1
+                + theme::display_width(&dom)
+                + theme::display_width(&ms_str),
+        );
+        let line1 = Line::from(vec![
+            Span::styled(badge, theme::pill_soft_accent_style()),
+            Span::styled(" ", bg_style),
+            Span::styled(
+                dom,
+                Style::default()
+                    .fg(theme::TEXT_PRIMARY)
+                    .bg(bg)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(" ".repeat(gap), bg_style),
+            Span::styled(ms_str, Style::default().fg(theme::SUCCESS).bg(bg)),
+        ]);
+        frame.render_widget(
+            Paragraph::new(line1).style(bg_style),
+            Rect::new(cx, item_rect.y, cw, 1),
+        );
+
+        if actual_h >= 2 {
+            frame.render_widget(
+                Paragraph::new(Span::styled(
+                    theme::truncate_display(&answers, w),
+                    Style::default().fg(theme::TEXT_SECONDARY).bg(bg),
+                ))
+                .style(bg_style),
+                Rect::new(cx, item_rect.y + 1, cw, 1),
+            );
+        }
+    }
+}
+
+fn render_right_pane(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_map: &mut HitMap) {
+    if area.height < 6 || area.width < 12 {
+        return;
+    }
+    let (r1, r2) = if area.height >= 24 {
+        (5, 7)
+    } else if area.height >= 16 {
+        (4, 5)
+    } else {
+        (3, 4)
+    };
+
+    let rows = Layout::default()
+        .direction(Direction::Vertical)
+        .spacing(1)
+        .constraints([
+            Constraint::Length(r1),
+            Constraint::Length(r2),
+            Constraint::Min(3),
+        ])
+        .split(area);
+
+    render_capture_overview(frame, rows[0], state);
+    render_throughput_and_split(frame, rows[1], state);
+    render_hot_hosts_card(frame, rows[2], state, hit_map);
+}
+
+/// 右栏行 1：抓包概览（4 等分微卡 + 路线 2 MITM 状态胶囊）
+fn render_capture_overview(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
+    let lang = state.language;
+    let block = theme::card_block();
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    if inner.height == 0 || inner.width < 12 {
+        return;
+    }
+
+    let badge_text = if state.capabilities.supports_mitm {
+        format!(
+            " {} {} ",
+            icons::DOT_SOLID,
+            t(lang, "抓包就绪", "Capture Ready")
+        )
+    } else {
+        format!(
+            " {} {} ",
+            icons::DOT_SOLID,
+            t(lang, "抓包已关闭 (路线 2)", "Capture Off (Route 2)")
+        )
+    };
+    let badge_color = if state.capabilities.supports_mitm {
+        theme::SUCCESS
+    } else {
+        theme::TEXT_MUTED
+    };
+    let title = t(lang, "抓包概览", "Capture Overview");
+    let w = usize::from(inner.width);
+    let bw = theme::display_width(&badge_text);
+    let tw = theme::display_width(title);
+    let header_line = if tw + bw < w {
+        Line::from(vec![
+            Span::styled(title, theme::heading_style()),
+            Span::raw(" ".repeat(w.saturating_sub(tw + bw))),
+            Span::styled(
+                badge_text,
+                Style::default().fg(badge_color).bg(theme::BG_CARD_INNER),
+            ),
+        ])
+    } else {
+        Line::from(Span::styled(
+            theme::truncate_display(title, w),
+            theme::heading_style(),
+        ))
+    };
+    frame.render_widget(
+        Paragraph::new(header_line).style(theme::card_style()),
+        Rect::new(inner.x, inner.y, inner.width, 1),
+    );
+
+    if inner.height < 2 {
+        return;
+    }
+    let grid_y = inner.y + 1;
+    let grid_h = inner.y + inner.height - grid_y;
+    let cols = Layout::default()
+        .direction(Direction::Horizontal)
+        .spacing(1)
+        .constraints([
+            Constraint::Ratio(1, 4),
+            Constraint::Ratio(1, 4),
+            Constraint::Ratio(1, 4),
+            Constraint::Ratio(1, 4),
+        ])
+        .split(Rect::new(inner.x, grid_y, inner.width, grid_h));
+
+    let active_count = state.connections.snapshot.connections.len();
+    let total_seen = state
+        .traffic_ledger
+        .total_seen_connections()
+        .max(active_count as u64);
+    let closed_count = state.traffic_ledger.closed_connections();
+
+    let cards = [
+        (
+            t(lang, "活跃连接", "Active Conns"),
+            active_count.to_string(),
+            match lang {
+                crate::UiLanguage::ZhCn => format!("累计 {total_seen}"),
+                crate::UiLanguage::EnUs => format!("Seen {total_seen}"),
+            },
+            theme::ACCENT,
+        ),
+        (
+            t(lang, "HTTP 请求", "HTTP Reqs"),
+            "--".to_owned(),
+            t(lang, "路线 2 MITM", "Route 2 MITM").to_owned(),
+            theme::TEXT_MUTED,
+        ),
+        (
+            t(lang, "DNS 查询", "DNS Queries"),
+            state.dns_records.len().to_string(),
+            t(lang, "交互查询", "Manual").to_owned(),
+            theme::INFO,
+        ),
+        (
+            t(lang, "已关闭连接", "Closed Conns"),
+            closed_count.to_string(),
+            t(lang, "附着统计", "Session").to_owned(),
+            theme::SUCCESS,
+        ),
+    ];
+
+    for (rect, (label, val, sub, color)) in cols.iter().zip(cards) {
+        frame.render_widget(Block::default().style(theme::inner_card_style()), *rect);
+        let pad_rect = Rect::new(
+            rect.x + 1,
+            rect.y,
+            rect.width.saturating_sub(2),
+            rect.height,
+        );
+        if pad_rect.width == 0 || pad_rect.height == 0 {
+            continue;
+        }
+        let cw = usize::from(pad_rect.width);
+        frame.render_widget(
+            Paragraph::new(Span::styled(
+                theme::truncate_display(label, cw),
+                Style::default()
+                    .fg(theme::TEXT_SECONDARY)
+                    .bg(theme::BG_CARD_INNER),
+            ))
+            .style(theme::inner_card_style()),
+            Rect::new(pad_rect.x, pad_rect.y, pad_rect.width, 1),
+        );
+        if pad_rect.height >= 2 {
+            frame.render_widget(
+                Paragraph::new(Span::styled(
+                    theme::truncate_display(&val, cw),
+                    Style::default()
+                        .fg(color)
+                        .bg(theme::BG_CARD_INNER)
+                        .add_modifier(Modifier::BOLD),
+                ))
+                .style(theme::inner_card_style()),
+                Rect::new(pad_rect.x, pad_rect.y + 1, pad_rect.width, 1),
+            );
+        }
+        if pad_rect.height >= 3 {
+            frame.render_widget(
+                Paragraph::new(Span::styled(
+                    theme::truncate_display(&sub, cw),
+                    Style::default()
+                        .fg(theme::TEXT_MUTED)
+                        .bg(theme::BG_CARD_INNER),
+                ))
+                .style(theme::inner_card_style()),
+                Rect::new(pad_rect.x, pad_rect.y + 2, pad_rect.width, 1),
+            );
+        }
+    }
+}
+
+/// 右栏行 2：左 50% 实时吞吐（Braille 波形）| 右 50% 分流与质量（三色比例条）
+fn render_throughput_and_split(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
+    let cols = Layout::default()
+        .direction(Direction::Horizontal)
+        .spacing(1)
+        .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
+        .split(area);
+
+    render_throughput_card(frame, cols[0], state);
+    render_split_quality_card(frame, cols[1], state);
+}
+
+fn render_throughput_card(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
+    let lang = state.language;
+    let block = theme::card_block();
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    if inner.height == 0 || inner.width < 8 {
+        return;
+    }
+
+    let w = usize::from(inner.width);
+    let title = t(lang, "实时吞吐", "Throughput");
+    let peak = format!(
+        "{} {}",
+        t(lang, "峰值", "Peak"),
+        theme::format_rate_compact(state.overview.peak_down.max(state.overview.peak_up))
+    );
+    let gap = w.saturating_sub(theme::display_width(title) + theme::display_width(&peak));
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(title, theme::heading_style()),
+            Span::raw(" ".repeat(gap)),
+            Span::styled(peak, theme::muted_style()),
+        ]))
+        .style(theme::card_style()),
+        Rect::new(inner.x, inner.y, inner.width, 1),
+    );
+
+    if inner.height >= 2 {
+        let down_r = theme::format_rate_compact(state.overview.current_traffic.down_bytes_per_sec);
+        let up_r = theme::format_rate_compact(state.overview.current_traffic.up_bytes_per_sec);
+        let down_tot = theme::format_bytes_compact(
+            state
+                .connections
+                .snapshot
+                .download_total
+                .max(state.overview.session_download_total),
+        );
+        let up_tot = theme::format_bytes_compact(
+            state
+                .connections
+                .snapshot
+                .upload_total
+                .max(state.overview.session_upload_total),
+        );
+        let summary = format!("DN {down_r} ({down_tot})  UP {up_r} ({up_tot})");
+        frame.render_widget(
+            Paragraph::new(Span::styled(
+                theme::truncate_display(&summary, w),
+                theme::secondary_text_style(),
+            ))
+            .style(theme::card_style()),
+            Rect::new(inner.x, inner.y + 1, inner.width, 1),
+        );
+    }
+
+    if inner.height >= 3 {
+        let wave_rect = Rect::new(inner.x, inner.y + 2, inner.width, inner.height - 2);
+        overview::render_braille_wave(
+            frame,
+            wave_rect,
+            &state.overview.down_series(),
+            theme::SUCCESS,
+        );
+    }
+}
+
+fn render_split_quality_card(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
+    let lang = state.language;
+    let block = theme::card_block();
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    if inner.height == 0 || inner.width < 8 {
+        return;
+    }
+
+    let w = usize::from(inner.width);
+    let split = state.connections.snapshot.split_summary();
+
+    frame.render_widget(
+        Paragraph::new(Span::styled(
+            t(lang, "分流与质量", "Split & Quality"),
+            theme::heading_style(),
+        ))
+        .style(theme::card_style()),
+        Rect::new(inner.x, inner.y, inner.width, 1),
+    );
+
+    if inner.height >= 2 {
+        let total = split.total_count.max(1) as f64;
+        let bar = if split.total_count == 0 {
+            theme::progress_bar_line(0.0, w, theme::ACCENT)
+        } else {
+            theme::triple_progress_bar_line(
+                split.proxy_count as f64 / total,
+                split.direct_count as f64 / total,
+                split.reject_count as f64 / total,
+                w,
+                theme::ACCENT,
+                theme::INFO,
+                theme::DANGER,
+            )
+        };
+        frame.render_widget(
+            Paragraph::new(bar).style(theme::card_style()),
+            Rect::new(inner.x, inner.y + 1, inner.width, 1),
+        );
+    }
+
+    if inner.height >= 3 {
+        let legend = Line::from(vec![
+            Span::styled(
+                format!("{} ", icons::DOT_SOLID),
+                Style::default().fg(theme::ACCENT),
+            ),
+            Span::styled(
+                format!("{} {}  ", t(lang, "代理", "Proxy"), split.proxy_count),
+                theme::secondary_text_style(),
+            ),
+            Span::styled(
+                format!("{} ", icons::DOT_SOLID),
+                Style::default().fg(theme::INFO),
+            ),
+            Span::styled(
+                format!("{} {}  ", t(lang, "直连", "Direct"), split.direct_count),
+                theme::secondary_text_style(),
+            ),
+            Span::styled(
+                format!("{} ", icons::DOT_SOLID),
+                Style::default().fg(theme::DANGER),
+            ),
+            Span::styled(
+                format!("{} {}", t(lang, "拦截", "Reject"), split.reject_count),
+                theme::secondary_text_style(),
+            ),
+        ]);
+        frame.render_widget(
+            Paragraph::new(legend).style(theme::card_style()),
+            Rect::new(inner.x, inner.y + 2, inner.width, 1),
+        );
+    }
+
+    if inner.height >= 4 {
+        let dns_avg = match state.average_dns_delay_ms() {
+            Some(ms) => format!("{ms} ms"),
+            None => "--".to_owned(),
+        };
+        let quality_line = format!(
+            "{}: {dns_avg}   {}   {}: {}",
+            t(lang, "DNS 平均耗时", "DNS Avg"),
+            icons::PIPE,
+            t(lang, "模式", "Mode"),
+            i18n::tunnel_mode_label(state.general.mode, lang)
+        );
+        frame.render_widget(
+            Paragraph::new(Span::styled(
+                theme::truncate_display(&quality_line, w),
+                theme::muted_style(),
+            ))
+            .style(theme::card_style()),
+            Rect::new(inner.x, inner.y + inner.height - 1, inner.width, 1),
+        );
+    }
+}
+
+/// 右栏行 3：热点主机排行（按连接 / 按流量切换）
+fn render_hot_hosts_card(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    state: &AppState,
+    hit_map: &mut HitMap,
+) {
+    let lang = state.language;
+    let block = theme::card_block();
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    if inner.height < 2 || inner.width < 12 {
+        return;
+    }
+
+    // 顶部标题 + 右上切换胶囊 [ 按连接 ] [ 按流量 ]
+    let top_row = Rect::new(inner.x, inner.y, inner.width, 1);
+    let btn_conn = format!("[ {} ]", t(lang, "按连接", "By Conns"));
+    let btn_traf = format!("[ {} ]", t(lang, "按流量", "By Traffic"));
+    let cw = theme::display_width(&btn_conn) as u16;
+    let tw = theme::display_width(&btn_traf) as u16;
+    let btns_w = cw + tw + 1;
+
+    if top_row.width > btns_w + 6 {
+        let bx = top_row.x + top_row.width - btns_w;
+        let r_conn = Rect::new(bx, top_row.y, cw, 1);
+        let r_traf = Rect::new(bx + cw + 1, top_row.y, tw, 1);
+        let st_conn = if !state.requests.hot_hosts_by_traffic {
+            theme::pill_accent_style()
+        } else {
+            theme::pill_subtle_style()
+        };
+        let st_traf = if state.requests.hot_hosts_by_traffic {
+            theme::pill_accent_style()
+        } else {
+            theme::pill_subtle_style()
+        };
+        frame.render_widget(Paragraph::new(Span::styled(btn_conn, st_conn)), r_conn);
+        frame.render_widget(Paragraph::new(Span::styled(btn_traf, st_traf)), r_traf);
+        hit_map.register(r_conn, MouseTarget::RequestsHotHostSort(false));
+        hit_map.register(r_traf, MouseTarget::RequestsHotHostSort(true));
+    }
+    frame.render_widget(
+        Paragraph::new(Span::styled(
+            t(lang, "热点主机", "Hot Hosts"),
+            theme::heading_style(),
+        ))
+        .style(theme::card_style()),
+        Rect::new(
+            top_row.x,
+            top_row.y,
+            top_row.width.saturating_sub(btns_w + 1),
+            1,
+        ),
+    );
+
+    let hosts = state
+        .connections
+        .snapshot
+        .hot_hosts(state.requests.hot_hosts_by_traffic);
+    let w = usize::from(inner.width);
+
+    // 列宽自适应分配（严格按 display_width 对齐）
+    let col_bytes = 10usize;
+    let col_conns = 6usize;
+    let col_exit = 14usize.min(w / 4);
+    let col_host = w
+        .saturating_sub(col_exit + col_conns + col_bytes + 3)
+        .max(8);
+
+    // 表头行
+    let header_line = format!(
+        "{} {} {} {}",
+        theme::pad_left_display(t(lang, "主机", "HOST"), col_host),
+        theme::pad_left_display(t(lang, "出口", "EXIT"), col_exit),
+        theme::pad_right_display(t(lang, "连接", "CONNS"), col_conns),
+        theme::pad_right_display(t(lang, "流量", "TRAFFIC"), col_bytes),
+    );
+    frame.render_widget(
+        Paragraph::new(Span::styled(
+            theme::truncate_display(&header_line, w),
+            theme::muted_style(),
+        ))
+        .style(theme::card_style()),
+        Rect::new(inner.x, inner.y + 1, inner.width, 1),
+    );
+
+    if inner.height < 3 {
+        return;
+    }
+    let body_y = inner.y + 2;
+    let avail = usize::from(inner.height - 2);
+    if hosts.is_empty() {
+        frame.render_widget(
+            Paragraph::new(Span::styled(
+                t(lang, "当前无活跃主机统计", "No hot hosts in snapshot"),
+                theme::muted_style(),
+            ))
+            .style(theme::card_style()),
+            Rect::new(inner.x, body_y, inner.width, 1),
+        );
+        return;
+    }
+
+    for (idx, item) in hosts.iter().take(avail).enumerate() {
+        let row_rect = Rect::new(inner.x, body_y + idx as u16, inner.width, 1);
+        let bytes_str = theme::format_bytes_compact(item.total_bytes);
+        let row_text = format!(
+            "{} {} {} {}",
+            theme::pad_left_display(&item.host, col_host),
+            theme::pad_left_display(&item.exit, col_exit),
+            theme::pad_right_display(&item.connection_count.to_string(), col_conns),
+            theme::pad_right_display(&bytes_str, col_bytes),
+        );
+        let fg: Color = if idx == 0 {
+            theme::ACCENT
+        } else {
+            theme::TEXT_PRIMARY
+        };
+        frame.render_widget(
+            Paragraph::new(Span::styled(
+                theme::truncate_display(&row_text, w),
+                Style::default().fg(fg),
+            ))
+            .style(theme::card_style()),
+            row_rect,
+        );
+    }
+}

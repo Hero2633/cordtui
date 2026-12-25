@@ -7,7 +7,7 @@ use crossterm::event::{
     KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 
-use crate::action::{Action, ModalState, SettingsSection, Tab};
+use crate::action::{Action, ImportField, ModalState, ResourcesTab, Tab, ToolsSubpage};
 use crate::hit_map::{DoubleClickTracker, HitMap, MouseTarget};
 use crate::state::AppState;
 
@@ -16,7 +16,6 @@ pub const MOUSE_SCROLL_STEP: isize = 3;
 
 /// 将终端按键事件映射为 TEA `Action`。
 pub fn map_key_event(state: &AppState, key: KeyEvent) -> Action {
-    // 忽略松开事件，避免部分终端重复触发按键动作。
     if key.kind == KeyEventKind::Release {
         return Action::Noop;
     }
@@ -66,7 +65,7 @@ pub fn map_key_event(state: &AppState, key: KeyEvent) -> Action {
         _ => {}
     }
 
-    // 页面专属快捷键（优先于通用导航，例如 Settings 的 `g` 用于更新 Geo）。
+    // 页面专属快捷键。
     let page_action = map_page_specific_key(state, key);
     if page_action != Action::Noop {
         return page_action;
@@ -111,7 +110,7 @@ fn map_modal_key(modal: &ModalState, key: KeyEvent) -> Action {
                 _ => Action::Noop,
             }
         }
-        ModalState::ImportProfile { .. } => {
+        ModalState::ImportProfile { .. } | ModalState::DnsQuery { .. } => {
             if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('u') {
                 return Action::InputClear;
             }
@@ -200,7 +199,7 @@ fn map_search_input_key(key: KeyEvent) -> Action {
 
 fn map_page_specific_key(state: &AppState, key: KeyEvent) -> Action {
     match state.active_tab {
-        Tab::Overview => match key.code {
+        Tab::Dashboard => match key.code {
             KeyCode::Char('T') | KeyCode::Char(' ') => Action::ToggleTun,
             KeyCode::Char('L') => Action::ToggleAllowLan,
             KeyCode::Char('p') => Action::RefreshProbes,
@@ -209,6 +208,7 @@ fn map_page_specific_key(state: &AppState, key: KeyEvent) -> Action {
         Tab::Proxies => match key.code {
             KeyCode::Char('[') => Action::PrevProxyGroup,
             KeyCode::Char(']') => Action::NextProxyGroup,
+            KeyCode::Char('L') => Action::LocateActiveProxy,
             KeyCode::Char('t') => Action::TestSelectedProxyDelay,
             KeyCode::Char('T') => Action::TestCurrentGroupDelays,
             KeyCode::Char('u') => Action::UnfixCurrentGroup,
@@ -216,36 +216,64 @@ fn map_page_specific_key(state: &AppState, key: KeyEvent) -> Action {
             _ => Action::Noop,
         },
         Tab::Profiles => match key.code {
-            KeyCode::Char('a') => Action::OpenImportProfileModal,
+            KeyCode::Char('a') => Action::OpenImportProfileModal {
+                prefer_local_file: false,
+            },
             KeyCode::Char('u') => Action::UpdateSelectedProfile,
             KeyCode::Char('U') => Action::UpdateAllProfiles,
             KeyCode::Char('v') => Action::ValidateSelectedProfile,
             KeyCode::Char('d') => Action::RequestDeleteSelectedProfile,
             _ => Action::Noop,
         },
-        Tab::Connections => match key.code {
+        Tab::Requests => match key.code {
             KeyCode::Char('x') => Action::CloseSelectedConnection,
             KeyCode::Char('X') => Action::RequestCloseAllConnections,
             KeyCode::Char('s') => Action::CycleConnectionSort,
             KeyCode::Char(' ') => Action::ToggleConnectionsPause,
+            KeyCode::Char('n') => Action::OpenDnsQueryModal,
             _ => Action::Noop,
         },
-        Tab::Logs => match key.code {
-            KeyCode::Char(' ') => Action::ToggleLogsPause,
-            KeyCode::Char('f') => Action::CycleLogMinLevel,
-            KeyCode::Char('c') => Action::ClearLogs,
+        Tab::Traffic => match key.code {
+            KeyCode::Char('v') => Action::CycleTrafficRange,
+            KeyCode::Char('[') => Action::TrafficPeriodPrev,
+            KeyCode::Char(']') => Action::TrafficPeriodNext,
             _ => Action::Noop,
         },
-        Tab::Settings => match key.code {
-            KeyCode::Char(' ') => Action::ToggleCurrentSettingOrRule,
-            KeyCode::Char('g') => Action::UpdateGeo,
-            KeyCode::Char('f') => Action::FlushAllCaches,
-            KeyCode::Char('u') if state.settings.section == SettingsSection::Providers => {
-                Action::UpdateSelectedProvider
-            }
-            KeyCode::Char('t') if state.settings.section == SettingsSection::Providers => {
-                Action::HealthcheckSelectedProvider
-            }
+        Tab::Tools => match state.tools.subpage {
+            ToolsSubpage::Logs => match key.code {
+                KeyCode::Char(' ') => Action::ToggleLogsPause,
+                KeyCode::Char('f') => Action::CycleLogMinLevel,
+                KeyCode::Char('c') => Action::ClearLogs,
+                _ => Action::Noop,
+            },
+            ToolsSubpage::Dns => match key.code {
+                KeyCode::Char('n') => Action::OpenDnsQueryModal,
+                KeyCode::Char('f') => Action::FlushAllCaches,
+                _ => Action::Noop,
+            },
+            ToolsSubpage::Resources => match key.code {
+                KeyCode::Char(' ') => Action::ToggleCurrentToolItem,
+                KeyCode::Char('g') => Action::UpdateGeo,
+                KeyCode::Char('u') if state.tools.resources_tab == ResourcesTab::Providers => {
+                    Action::UpdateSelectedProvider
+                }
+                KeyCode::Char('t') if state.tools.resources_tab == ResourcesTab::Providers => {
+                    Action::HealthcheckSelectedProvider
+                }
+                _ => Action::Noop,
+            },
+            ToolsSubpage::Network => match key.code {
+                KeyCode::Char(' ') => Action::ToggleCurrentToolItem,
+                KeyCode::Char('f') => Action::FlushAllCaches,
+                KeyCode::Char('g') => Action::UpdateGeo,
+                _ => Action::Noop,
+            },
+            ToolsSubpage::Menu => match key.code {
+                KeyCode::Char(' ') => Action::ToggleCurrentToolItem,
+                KeyCode::Char('f') => Action::FlushAllCaches,
+                KeyCode::Char('g') => Action::UpdateGeo,
+                _ => Action::Noop,
+            },
             _ => Action::Noop,
         },
     }
@@ -286,12 +314,9 @@ pub fn map_mouse_event(
                 MouseTarget::ModalConfirm => Action::ModalConfirm,
                 MouseTarget::ModalCancel => Action::ModalCancel,
                 MouseTarget::CommandPaletteRow(idx) => Action::ModalSelectCommand(*idx),
-                MouseTarget::ImportNameInput => {
-                    Action::SelectImportField(crate::action::ImportField::Name)
-                }
-                MouseTarget::ImportSourceInput => {
-                    Action::SelectImportField(crate::action::ImportField::Source)
-                }
+                MouseTarget::ImportNameInput => Action::SelectImportField(ImportField::Name),
+                MouseTarget::ImportSourceInput => Action::SelectImportField(ImportField::Source),
+                MouseTarget::DnsQueryInput(field) => Action::SelectDnsQueryField(*field),
 
                 // 全局侧边栏与顶/底栏
                 MouseTarget::Tab(tab) => Action::SwitchTab(*tab),
@@ -309,13 +334,16 @@ pub fn map_mouse_event(
                 MouseTarget::OverviewIpv6Toggle => Action::ToggleIpv6,
                 MouseTarget::OverviewUpdateActiveProfile => Action::UpdateActiveProfile,
                 MouseTarget::OverviewRefreshProbes => Action::RefreshServiceProbes,
-                MouseTarget::OverviewConnectionsCard => Action::JumpToConnections,
+                MouseTarget::DashboardActivityTab(tab) => Action::SetDashboardActivityTab(*tab),
+                MouseTarget::OverviewConnectionsCard => Action::JumpToRequests { dns_tab: false },
+                MouseTarget::OverviewDnsCard => Action::JumpToRequests { dns_tab: true },
                 MouseTarget::OverviewProxyGroupCard(group) => {
                     Action::JumpToProxyGroup(group.clone())
                 }
 
-                // Proxies：单击节点卡片即选中并立即切换（FlClash 桌面手感）
+                // Proxies：单击节点卡片即选中并立即切换
                 MouseTarget::ProxiesTestAllButton => Action::TestCurrentGroupDelays,
+                MouseTarget::ProxiesLocateButton => Action::LocateActiveProxy,
                 MouseTarget::ProxiesSortButton => Action::CycleProxySort,
                 MouseTarget::ProxiesSearchButton => Action::EnterSearch,
                 MouseTarget::ProxiesUnfixButton => Action::UnfixCurrentGroup,
@@ -326,7 +354,12 @@ pub fn map_mouse_event(
                 },
 
                 // Profiles
-                MouseTarget::ProfilesImportButton => Action::OpenImportProfileModal,
+                MouseTarget::ProfilesImportButton => Action::OpenImportProfileModal {
+                    prefer_local_file: false,
+                },
+                MouseTarget::ProfilesImportFileButton => Action::OpenImportProfileModal {
+                    prefer_local_file: true,
+                },
                 MouseTarget::ProfilesUpdateAllButton => Action::UpdateAllProfiles,
                 MouseTarget::ProfilesValidateButton => Action::ValidateSelectedProfile,
                 MouseTarget::ProfileRow(index) => Action::SelectProfile {
@@ -339,38 +372,54 @@ pub fn map_mouse_event(
                     Action::RequestDeleteProfileByIndex(*index)
                 }
 
-                // Connections
+                // Requests
+                MouseTarget::RequestsLeftTab(tab) => Action::SetRequestsLeftTab(*tab),
+                MouseTarget::RequestsNewDnsQueryButton => Action::OpenDnsQueryModal,
+                MouseTarget::RequestsHotHostSort(by_traffic) => {
+                    Action::SetHotHostsSortByTraffic(*by_traffic)
+                }
                 MouseTarget::ConnectionsSortButton => Action::CycleConnectionSort,
                 MouseTarget::ConnectionsPauseButton => Action::ToggleConnectionsPause,
                 MouseTarget::ConnectionsSearchButton => Action::EnterSearch,
                 MouseTarget::ConnectionsCloseAllButton => Action::RequestCloseAllConnections,
                 MouseTarget::ConnectionRow(index) => Action::SelectConnection { index: *index },
+                MouseTarget::DnsRecordRow(index) => Action::SelectDnsRecord { index: *index },
 
-                // Logs
+                // Traffic
+                MouseTarget::TrafficRangeOption(range) => Action::SetTrafficRange(*range),
+                MouseTarget::TrafficPeriodPrev => Action::TrafficPeriodPrev,
+                MouseTarget::TrafficPeriodNext => Action::TrafficPeriodNext,
+
+                // Tools
+                MouseTarget::ToolsBackButton => Action::ToolsBackToMenu,
+                MouseTarget::ToolsMenuRow(index) => Action::SelectToolsMenuRow {
+                    index: *index,
+                    activate: true,
+                },
+                MouseTarget::ToolsLanguageOption(lang) => Action::SetLanguage(*lang),
+                MouseTarget::ToolsResourcesTab(tab) => Action::SetResourcesTab(*tab),
+                MouseTarget::ToolsModeOption(mode) => Action::SetMode(*mode),
+                MouseTarget::ToolsNetworkRow(index) => Action::SelectNetworkRow {
+                    index: *index,
+                    activate: true,
+                },
+                MouseTarget::ToolsRuleRow(index) => Action::SelectRuleRow {
+                    index: *index,
+                    activate: true,
+                },
+                MouseTarget::ToolsProviderRow(index) => Action::SelectProviderRow { index: *index },
+                MouseTarget::ToolsFlushCacheButton => Action::FlushAllCaches,
+                MouseTarget::ToolsFlushDnsButton => Action::FlushDnsCache,
+                MouseTarget::ToolsFlushFakeipButton => Action::FlushFakeipCache,
+                MouseTarget::ToolsUpdateGeoButton => Action::UpdateGeo,
+                MouseTarget::ToolsReloadActiveProfileButton => Action::ReloadActiveProfile,
+                MouseTarget::ToolsUpdateAllProfilesButton => Action::UpdateAllProfiles,
+
+                // Tools -> Logs
                 MouseTarget::LogLevelFilter(level) => Action::SetLogMinLevel(*level),
                 MouseTarget::LogsPauseButton => Action::ToggleLogsPause,
                 MouseTarget::LogsSearchButton => Action::EnterSearch,
                 MouseTarget::LogsClearButton => Action::ClearLogs,
-
-                // Tools / Settings
-                MouseTarget::SettingsSectionTab(section) => Action::SelectSettingsSection(*section),
-                MouseTarget::SettingsLanguageOption(lang) => Action::SetLanguage(*lang),
-                MouseTarget::SettingsModeOption(mode) => Action::SetMode(*mode),
-                MouseTarget::SettingsGeneralRow(index) => Action::SelectSettingsGeneral {
-                    index: *index,
-                    activate: true,
-                },
-                MouseTarget::SettingsRuleRow(index) => Action::SelectSettingsRule {
-                    index: *index,
-                    activate: true,
-                },
-                MouseTarget::SettingsProviderRow(index) => {
-                    Action::SelectSettingsProvider { index: *index }
-                }
-                MouseTarget::SettingsFlushCacheButton => Action::FlushAllCaches,
-                MouseTarget::SettingsFlushDnsButton => Action::FlushDnsCache,
-                MouseTarget::SettingsFlushFakeipButton => Action::FlushFakeipCache,
-                MouseTarget::SettingsUpdateGeoButton => Action::UpdateGeo,
                 MouseTarget::ScrollArea(_) => Action::Noop,
             }
         }

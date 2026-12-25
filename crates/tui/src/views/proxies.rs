@@ -1,18 +1,18 @@
-//! 页面 2：代理策略组与节点管理（Proxies — FlClash 桌面风格）。
-//! 横向策略组胶囊 Tabs + 副信息条 + 3/2/1 列自适应节点卡片网格，支持鼠标单击即刻切换节点！
+//! 页面 2：代理策略组与节点管理（Proxies — FlClash 1:1 高密度 4/3/2/1 列无框节点卡片网格）。
+//! 支持鼠标左键单击即刻切换节点、嵌套策略组展示 `GroupType(now)` 以及 `[ 定位 ]` 一键滚动聚焦当前节点。
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::Paragraph;
+use ratatui::widgets::{Block, Paragraph};
 
 use crate::hit_map::{HitMap, MouseTarget, ScrollRegion};
 use crate::i18n::t;
 use crate::state::AppState;
-use crate::theme;
+use crate::theme::{self, icons};
 
-const CARD_HEIGHT: u16 = 4;
+const CARD_HEIGHT: u16 = 3;
 const CARD_GAP_X: u16 = 1;
 const CARD_GAP_Y: u16 = 1;
 
@@ -26,7 +26,7 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map: 
         .constraints([
             Constraint::Length(1), // 横向策略组胶囊 Tabs
             Constraint::Length(1), // 副信息条 & 搜索状态
-            Constraint::Min(1),    // 自适应多列节点卡片网格
+            Constraint::Min(1),    // 高密度自适应多列节点卡片网格
         ])
         .split(area);
 
@@ -35,7 +35,6 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map: 
     render_node_grid(frame, sections[2], state, hit_map);
 }
 
-/// 横向策略组胶囊 Tabs：自动滚动以确保当前选中策略组始终在可见区域内。
 fn render_group_tabs(
     frame: &mut Frame<'_>,
     area: Rect,
@@ -67,7 +66,6 @@ fn render_group_tabs(
         .map(|s| theme::display_width(s) as u16)
         .collect();
 
-    // 调整横向滚动起点，确保 selected 完整可见
     let mut scroll = state.proxies.group_scroll.min(groups.len() - 1);
     if selected < scroll {
         scroll = selected;
@@ -90,7 +88,10 @@ fn render_group_tabs(
 
     if scroll > 0 && x + 2 <= right_edge {
         frame.render_widget(
-            Paragraph::new(Span::styled("‹ ", theme::muted_style())),
+            Paragraph::new(Span::styled(
+                format!("{} ", icons::CHEVRON_LEFT),
+                theme::muted_style(),
+            )),
             Rect::new(x, area.y, 2, 1),
         );
         x += 2;
@@ -136,13 +137,13 @@ fn render_sub_info_bar(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
         ));
         let now = group.now.as_deref().unwrap_or("-");
         spans.push(Span::styled(
-            format!("· {} ", t(lang, "当前", "Current")),
+            format!("{} {} ", icons::PIPE, t(lang, "当前", "Current")),
             theme::muted_style(),
         ));
         spans.push(Span::styled(now.to_owned(), theme::primary_text_style()));
         if let Some(fixed) = &group.fixed {
             spans.push(Span::styled(
-                format!("  ★ {} {fixed}", t(lang, "已固定", "Fixed")),
+                format!("  {} {} {fixed}", icons::STAR, t(lang, "已固定", "Fixed")),
                 Style::default().fg(theme::WARNING),
             ));
         }
@@ -173,8 +174,9 @@ fn render_sub_info_bar(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
     } else {
         spans.push(Span::styled(
             format!(
-                "  ·  {}",
-                t(lang, "单击卡片即刻切换节点", "Click any card to switch")
+                "  {}  {}",
+                icons::PIPE,
+                t(lang, "单击节点卡片直接切换", "Click any card to switch")
             ),
             theme::muted_style(),
         ));
@@ -189,7 +191,7 @@ fn render_node_grid(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit
 
     let members = state.proxies.current_members();
     if members.is_empty() {
-        let block = theme::card_block(false);
+        let block = theme::card_block();
         let inner = block.inner(area);
         frame.render_widget(block, area);
         frame.render_widget(
@@ -203,10 +205,12 @@ fn render_node_grid(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit
         return;
     }
 
-    // 响应式列数：内容区 >= 96 显示 3 列，>= 62 显示 2 列，否则 1 列
-    let cols: usize = if area.width >= 96 {
+    // 高密度响应式列数：>=132 -> 4 列，>=96 -> 3 列，>=64 -> 2 列，否则 1 列
+    let cols: usize = if area.width >= 132 {
+        4
+    } else if area.width >= 96 {
         3
-    } else if area.width >= 62 {
+    } else if area.width >= 64 {
         2
     } else {
         1
@@ -217,12 +221,7 @@ fn render_node_grid(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit
     let selected_row = selected / cols;
     let total_rows = members.len().div_ceil(cols);
 
-    // 矮屏自适应卡片高度（常规 4 行，极矮屏降为 3 行）
-    let card_h = if area.height >= CARD_HEIGHT {
-        CARD_HEIGHT
-    } else {
-        area.height.max(1)
-    };
+    let card_h = CARD_HEIGHT.min(area.height).max(1);
     let row_stride = card_h.saturating_add(if area.height > card_h { CARD_GAP_Y } else { 0 });
     let visible_rows =
         usize::from(area.height.saturating_add(CARD_GAP_Y) / row_stride.max(1)).max(1);
@@ -271,59 +270,71 @@ fn render_node_grid(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit
 
             let card_bg = if is_active {
                 theme::BG_ACTIVE_TINT
+            } else if is_cursor {
+                theme::BG_CARD_INNER
             } else {
                 theme::BG_CARD
             };
             let card_style = Style::default().fg(theme::TEXT_PRIMARY).bg(card_bg);
-            let block = theme::inner_card_block(is_active, is_cursor).style(card_style);
-            let inner = block.inner(card_rect);
-            frame.render_widget(block, card_rect);
+            frame.render_widget(Block::default().style(card_style), card_rect);
             hit_map.register(card_rect, MouseTarget::ProxyNodeRow(abs_idx));
 
+            // 左侧 1 列暖琥珀橙竖条色块（生效节点醒目橙，键盘焦点柔和橙）
+            if is_active || is_cursor {
+                let bar_color = if is_active {
+                    theme::ACCENT
+                } else {
+                    theme::ACCENT_SOFT
+                };
+                frame.render_widget(
+                    Block::default().style(Style::default().bg(bar_color)),
+                    Rect::new(card_rect.x, card_rect.y, 1, card_rect.height),
+                );
+            }
+
+            let inner = Rect::new(
+                card_rect.x + 2,
+                card_rect.y,
+                card_rect.width.saturating_sub(3),
+                card_rect.height,
+            );
             if inner.width == 0 || inner.height == 0 {
                 continue;
             }
+            let w = usize::from(inner.width);
 
-            // 行 1：左侧 ▌（生效指示） + 节点名 + 右上 ✓ / ★
+            // 行 1：节点名 + 右上 ✓ / *
             let right_icon = match (is_active, member.fixed) {
-                (true, true) => "★ ✓",
-                (true, false) => "✓",
-                (false, true) => "★",
-                (false, false) => "",
+                (true, true) => format!("{} {}", icons::STAR, icons::CHECK),
+                (true, false) => icons::CHECK.to_owned(),
+                (false, true) => icons::STAR.to_owned(),
+                (false, false) => String::new(),
             };
-            let prefix = if is_active { "▌ " } else { "" };
-            let prefix_w = theme::display_width(prefix);
-            let right_w = theme::display_width(right_icon);
-            let name_budget = usize::from(inner.width).saturating_sub(prefix_w + right_w + 1);
+            let right_w = theme::display_width(&right_icon);
+            let name_budget = w.saturating_sub(right_w + 1);
             let short_name = theme::truncate_display(&member.name, name_budget);
-            let gap = usize::from(inner.width)
-                .saturating_sub(prefix_w + theme::display_width(&short_name) + right_w);
+            let gap = w.saturating_sub(theme::display_width(&short_name) + right_w);
 
-            let mut top_spans = Vec::new();
-            if is_active {
-                top_spans.push(Span::styled(
-                    prefix,
-                    Style::default().fg(theme::ACCENT).bg(card_bg),
-                ));
-            }
-            top_spans.push(Span::styled(
-                short_name,
-                Style::default()
-                    .fg(if is_active {
-                        theme::ACCENT
-                    } else {
-                        theme::TEXT_PRIMARY
-                    })
-                    .bg(card_bg)
-                    .add_modifier(if is_active || is_cursor {
-                        Modifier::BOLD
-                    } else {
-                        Modifier::empty()
-                    }),
-            ));
-            top_spans.push(Span::styled(" ".repeat(gap), card_style));
+            let mut line1 = vec![
+                Span::styled(
+                    short_name,
+                    Style::default()
+                        .fg(if is_active {
+                            theme::ACCENT
+                        } else {
+                            theme::TEXT_PRIMARY
+                        })
+                        .bg(card_bg)
+                        .add_modifier(if is_active || is_cursor {
+                            Modifier::BOLD
+                        } else {
+                            Modifier::empty()
+                        }),
+                ),
+                Span::styled(" ".repeat(gap), card_style),
+            ];
             if !right_icon.is_empty() {
-                top_spans.push(Span::styled(
+                line1.push(Span::styled(
                     right_icon,
                     Style::default()
                         .fg(if member.fixed {
@@ -335,14 +346,37 @@ fn render_node_grid(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit
                         .add_modifier(Modifier::BOLD),
                 ));
             }
-
             frame.render_widget(
-                Paragraph::new(Line::from(top_spans)).style(card_style),
+                Paragraph::new(Line::from(line1)).style(card_style),
                 Rect::new(inner.x, inner.y, inner.width, 1),
             );
 
-            // 行 2：左下协议 & UDP 标签 + 右下延迟毫秒数
+            // 行 2：协议类型；若是嵌套策略组则显示 `URLTest(当前节点)` / `Selector(当前节点)`
             if inner.height >= 2 {
+                let type_label = if member.is_group {
+                    if let Some(child) = state.proxies.catalog.group(&member.name) {
+                        match &child.now {
+                            Some(now) if !now.is_empty() => format!("{}({now})", child.group_type),
+                            _ => child.group_type.as_str().to_owned(),
+                        }
+                    } else {
+                        member.node_type.clone()
+                    }
+                } else {
+                    member.node_type.clone()
+                };
+                frame.render_widget(
+                    Paragraph::new(Span::styled(
+                        theme::truncate_display(&type_label, w),
+                        Style::default().fg(theme::TEXT_MUTED).bg(card_bg),
+                    ))
+                    .style(card_style),
+                    Rect::new(inner.x, inner.y + 1, inner.width, 1),
+                );
+            }
+
+            // 行 3：延迟毫秒数（绿/黄/红）+ 右侧 UDP 标签
+            if inner.height >= 3 {
                 let delay_str = if testing {
                     "...".to_owned()
                 } else {
@@ -353,28 +387,22 @@ fn render_node_grid(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit
                 } else {
                     theme::delay_style(member.delay_ms, member.alive).bg(card_bg)
                 };
-                let meta_left = if member.udp {
-                    format!("{} · UDP", member.node_type)
-                } else {
-                    member.node_type.clone()
-                };
-                let delay_w = theme::display_width(&delay_str);
-                let meta_budget = usize::from(inner.width).saturating_sub(delay_w + 1);
-                let short_meta = theme::truncate_display(&meta_left, meta_budget);
-                let gap2 = usize::from(inner.width)
-                    .saturating_sub(theme::display_width(&short_meta) + delay_w);
+                let right_tag = if member.udp { "UDP" } else { "" };
+                let right_w = theme::display_width(right_tag);
+                let left_w = theme::display_width(&delay_str);
+                let gap3 = w.saturating_sub(left_w + right_w);
 
-                let bottom_line = Line::from(vec![
+                let line3 = Line::from(vec![
+                    Span::styled(delay_str, delay_style),
+                    Span::styled(" ".repeat(gap3), card_style),
                     Span::styled(
-                        short_meta,
+                        right_tag,
                         Style::default().fg(theme::TEXT_MUTED).bg(card_bg),
                     ),
-                    Span::styled(" ".repeat(gap2), card_style),
-                    Span::styled(delay_str, delay_style),
                 ]);
                 frame.render_widget(
-                    Paragraph::new(bottom_line).style(card_style),
-                    Rect::new(inner.x, inner.y + 1, inner.width, 1),
+                    Paragraph::new(line3).style(card_style),
+                    Rect::new(inner.x, inner.y + 2, inner.width, 1),
                 );
             }
         }

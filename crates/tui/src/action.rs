@@ -3,55 +3,55 @@
 use std::collections::HashMap;
 
 use cordtui_domain::{
-    BackendError, ConfigReloadSource, ConnectionSnapshot, CoreVersion, ExitIpInfo, GeneralConfig,
-    GeneralPatch, LogEntry, LogLevel, MemorySample, ProfileEntry, ProfileValidationReport,
-    ProviderCatalog, ProxyCatalog, RuleItem, ServiceProbeResult, StreamEvent, TrafficSample,
-    TunnelMode, UiLanguage, ValidationWarning,
+    BackendError, ConfigReloadSource, ConnectionSnapshot, CoreVersion, DnsQueryResult, ExitIpInfo,
+    GeneralConfig, GeneralPatch, LogEntry, LogLevel, MemorySample, ProfileEntry,
+    ProfileValidationReport, ProviderCatalog, ProxyCatalog, RuleItem, ServiceProbeResult,
+    StreamEvent, TrafficRange, TrafficSample, TunnelMode, UiLanguage, ValidationWarning,
 };
 
 use crate::hit_map::ScrollRegion;
 
-/// 6 个主页面标签。
+/// FlClash 1:1 对应的 6 大主页面导航（快捷键 `1`~`6`）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum Tab {
     #[default]
-    Overview,
+    Dashboard,
     Proxies,
     Profiles,
-    Connections,
-    Logs,
-    Settings,
+    Requests,
+    Traffic,
+    Tools,
 }
 
 impl Tab {
     pub const ALL: [Tab; 6] = [
-        Tab::Overview,
+        Tab::Dashboard,
         Tab::Proxies,
         Tab::Profiles,
-        Tab::Connections,
-        Tab::Logs,
-        Tab::Settings,
+        Tab::Requests,
+        Tab::Traffic,
+        Tab::Tools,
     ];
 
     pub fn index(self) -> usize {
         match self {
-            Self::Overview => 0,
+            Self::Dashboard => 0,
             Self::Proxies => 1,
             Self::Profiles => 2,
-            Self::Connections => 3,
-            Self::Logs => 4,
-            Self::Settings => 5,
+            Self::Requests => 3,
+            Self::Traffic => 4,
+            Self::Tools => 5,
         }
     }
 
     pub fn from_number(num: u8) -> Option<Self> {
         match num {
-            1 => Some(Self::Overview),
+            1 => Some(Self::Dashboard),
             2 => Some(Self::Proxies),
             3 => Some(Self::Profiles),
-            4 => Some(Self::Connections),
-            5 => Some(Self::Logs),
-            6 => Some(Self::Settings),
+            4 => Some(Self::Requests),
+            5 => Some(Self::Traffic),
+            6 => Some(Self::Tools),
             _ => None,
         }
     }
@@ -66,48 +66,70 @@ impl Tab {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Overview => "1 Dashboard",
-            Self::Proxies => "2 Proxies",
-            Self::Profiles => "3 Profiles",
-            Self::Connections => "4 Connections",
-            Self::Logs => "5 Logs",
-            Self::Settings => "6 Tools",
+            Self::Dashboard => "1  Dashboard",
+            Self::Proxies => "2  Proxies",
+            Self::Profiles => "3  Profiles",
+            Self::Requests => "4  Requests",
+            Self::Traffic => "5  Traffic",
+            Self::Tools => "6  Tools",
         }
     }
 }
 
-/// Tools / Settings 页面内部的三个子区（常规设置 / 规则列表 / 资源管理）。
+/// Dashboard 左下卡片 3 胶囊切换（实时连接 / 最近请求 / DNS 查询）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
-pub enum SettingsSection {
+pub enum DashboardActivityTab {
     #[default]
-    General,
+    LiveConnections,
+    RecentRequests,
+    DnsQueries,
+}
+
+/// Requests 左栏双段切换（连接 / DNS）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum RequestsLeftTab {
+    #[default]
+    Connections,
+    Dns,
+}
+
+impl RequestsLeftTab {
+    pub fn toggle(self) -> Self {
+        match self {
+            Self::Connections => Self::Dns,
+            Self::Dns => Self::Connections,
+        }
+    }
+}
+
+/// Tools 页面分组主菜单与二级子页枚举。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum ToolsSubpage {
+    #[default]
+    Menu,
+    Resources,
+    Network,
+    Dns,
+    Logs,
+    Tailscale,
+    Mitm,
+    Theme,
+    Keybindings,
+    Backup,
+}
+
+/// Tools -> 资源二级页内的子切换（规则列表 / 代理集 & 规则集）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum ResourcesTab {
+    #[default]
     Rules,
     Providers,
 }
 
-impl SettingsSection {
-    pub const ALL: [SettingsSection; 3] = [Self::General, Self::Rules, Self::Providers];
-
-    pub fn label(self) -> &'static str {
+impl ResourcesTab {
+    pub fn toggle(self) -> Self {
         match self {
-            Self::General => "General",
-            Self::Rules => "Rules",
-            Self::Providers => "Providers",
-        }
-    }
-
-    pub fn next(self) -> Self {
-        match self {
-            Self::General => Self::Rules,
             Self::Rules => Self::Providers,
-            Self::Providers => Self::General,
-        }
-    }
-
-    pub fn prev(self) -> Self {
-        match self {
-            Self::General => Self::Providers,
-            Self::Rules => Self::General,
             Self::Providers => Self::Rules,
         }
     }
@@ -125,6 +147,13 @@ pub enum ConfirmAction {
 pub enum ImportField {
     Name,
     Source,
+}
+
+/// DNS 查询弹窗焦点字段。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DnsQueryField {
+    Domain,
+    RecordType,
 }
 
 /// 弹窗覆盖层状态（任一时刻最多激活一个弹窗）。
@@ -147,10 +176,17 @@ pub enum ModalState {
         name: String,
         source: String,
         focus: ImportField,
+        prefer_local_file: bool,
         error: Option<String>,
     },
     EditPort {
         value: String,
+        error: Option<String>,
+    },
+    DnsQuery {
+        domain: String,
+        record_type: String,
+        focus: DnsQueryField,
         error: Option<String>,
     },
     ValidationWarnings {
@@ -165,6 +201,11 @@ pub enum ModalState {
 /// 命令面板中的内置命令标识。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommandId {
+    GoRequests,
+    GoTraffic,
+    GoLogs,
+    GoDns,
+    DnsQueryModal,
     ModeRule,
     ModeGlobal,
     ModeDirect,
@@ -195,6 +236,36 @@ pub struct CommandSpec {
 }
 
 pub const COMMAND_SPECS: &[CommandSpec] = &[
+    CommandSpec {
+        id: CommandId::GoRequests,
+        name: "requests",
+        description: "Open Requests workbench (connections, DNS, hot hosts)",
+        keywords: "requests connections dns qingqiu lianjie 请求 连接",
+    },
+    CommandSpec {
+        id: CommandId::GoTraffic,
+        name: "traffic",
+        description: "Open Traffic statistics (day/week/month & rankings)",
+        keywords: "traffic stats liuliang tongji 流量 统计",
+    },
+    CommandSpec {
+        id: CommandId::GoLogs,
+        name: "logs",
+        description: "Open Tools -> Core -> Logs stream",
+        keywords: "logs rizhi 日志",
+    },
+    CommandSpec {
+        id: CommandId::GoDns,
+        name: "dns",
+        description: "Open Tools -> Core -> DNS panel",
+        keywords: "dns cache query 解析 缓存",
+    },
+    CommandSpec {
+        id: CommandId::DnsQueryModal,
+        name: "dns query",
+        description: "Run an interactive DNS lookup via core",
+        keywords: "dns query lookup resolve chaxun 查询",
+    },
     CommandSpec {
         id: CommandId::ModeRule,
         name: "mode rule",
@@ -332,9 +403,11 @@ pub enum Action {
     ForceQuit,
 
     // Dashboard 快捷跳转与操作
+    SetDashboardActivityTab(DashboardActivityTab),
     JumpToProxyGroup(String),
-    JumpToConnections,
+    JumpToRequests { dns_tab: bool },
     UpdateActiveProfile,
+    ReloadActiveProfile,
 
     // 列表与网格导航
     MoveUp,
@@ -357,50 +430,56 @@ pub enum Action {
     ModalCancel,
     ModalSelectCommand(usize),
     SelectImportField(ImportField),
+    SelectDnsQueryField(DnsQueryField),
 
-    // 鼠标直接选中/滚轮
+    // Proxies 专属
     SelectProxyGroup { index: usize },
     PrevProxyGroup,
     NextProxyGroup,
     SelectProxyNode { index: usize, activate: bool },
-    SelectProfile { index: usize, activate: bool },
-    UpdateProfileByIndex(usize),
-    ValidateProfileByIndex(usize),
-    RequestDeleteProfileByIndex(usize),
-    SelectConnection { index: usize },
-    SelectSettingsSection(SettingsSection),
-    SelectSettingsGeneral { index: usize, activate: bool },
-    SelectSettingsRule { index: usize, activate: bool },
-    SelectSettingsProvider { index: usize },
-    Scroll { region: ScrollRegion, delta: isize },
-
-    // Proxies 专属
+    LocateActiveProxy,
     TestSelectedProxyDelay,
     TestCurrentGroupDelays,
     UnfixCurrentGroup,
     CycleProxySort,
 
     // Profiles 专属
-    OpenImportProfileModal,
+    OpenImportProfileModal { prefer_local_file: bool },
+    SelectProfile { index: usize, activate: bool },
     UpdateSelectedProfile,
+    UpdateProfileByIndex(usize),
     UpdateAllProfiles,
     ValidateSelectedProfile,
+    ValidateProfileByIndex(usize),
     RequestDeleteSelectedProfile,
+    RequestDeleteProfileByIndex(usize),
 
-    // Connections 专属
+    // Requests 专属
+    SetRequestsLeftTab(RequestsLeftTab),
+    SelectConnection { index: usize },
+    SelectDnsRecord { index: usize },
+    SetHotHostsSortByTraffic(bool),
+    OpenDnsQueryModal,
     CloseSelectedConnection,
     RequestCloseAllConnections,
     CycleConnectionSort,
     ToggleConnectionsPause,
 
-    // Logs 专属
-    ToggleLogsPause,
-    CycleLogMinLevel,
-    SetLogMinLevel(LogLevel),
-    ClearLogs,
+    // Traffic 专属
+    SetTrafficRange(TrafficRange),
+    CycleTrafficRange,
+    TrafficPeriodPrev,
+    TrafficPeriodNext,
 
-    // Settings / Resources / Rules 专属
-    ToggleCurrentSettingOrRule,
+    // Tools 分组菜单与二级子页
+    OpenToolsSubpage(ToolsSubpage),
+    ToolsBackToMenu,
+    SelectToolsMenuRow { index: usize, activate: bool },
+    SetResourcesTab(ResourcesTab),
+    SelectNetworkRow { index: usize, activate: bool },
+    SelectRuleRow { index: usize, activate: bool },
+    SelectProviderRow { index: usize },
+    ToggleCurrentToolItem,
     UpdateSelectedProvider,
     HealthcheckSelectedProvider,
     FlushAllCaches,
@@ -408,7 +487,14 @@ pub enum Action {
     FlushFakeipCache,
     UpdateGeo,
 
-    // 终端事件
+    // Tools -> Logs 专属
+    ToggleLogsPause,
+    CycleLogMinLevel,
+    SetLogMinLevel(LogLevel),
+    ClearLogs,
+
+    // 通用滚动与终端事件
+    Scroll { region: ScrollRegion, delta: isize },
     Resize(u16, u16),
     Noop,
 }
@@ -475,6 +561,12 @@ pub enum BackendEvent {
         result: Result<(), BackendError>,
     },
     AllConnectionsClosed(Result<(), BackendError>),
+    DnsQueryCompleted {
+        domain: String,
+        record_type: String,
+        delay_ms: u32,
+        result: Result<DnsQueryResult, BackendError>,
+    },
     RulesLoaded(Result<Vec<RuleItem>, BackendError>),
     RulesDisabledUpdated {
         toggles: HashMap<usize, bool>,
@@ -505,28 +597,72 @@ pub enum BackendEvent {
 pub enum Effect {
     LoadInitialData,
     RefreshTab(Tab),
-    SyncStreams { tab: Tab, log_level: LogLevel },
+    SyncStreams {
+        tab: Tab,
+        tools_subpage: ToolsSubpage,
+        log_level: LogLevel,
+    },
     LoadDashboardProbes,
     ProbeExitIp,
     ProbeServiceDelays,
     PatchGeneral(GeneralPatch),
-    SelectProxy { group: String, proxy: String },
-    UnfixProxy { group: String },
-    TestProxyDelay { proxy: String },
-    TestGroupDelays { group: String, members: Vec<String> },
-    ImportProfileUrl { name: String, url: String },
-    ImportProfileFile { name: String, path: String },
-    UpdateProfile { id: String },
-    UpdateAllRemoteProfiles { ids: Vec<String> },
-    DeleteProfile { id: String },
-    ValidateProfile { id: String, name: String },
-    ActivateProfile { id: String, name: String },
-    CloseConnection { id: String },
+    SelectProxy {
+        group: String,
+        proxy: String,
+    },
+    UnfixProxy {
+        group: String,
+    },
+    TestProxyDelay {
+        proxy: String,
+    },
+    TestGroupDelays {
+        group: String,
+        members: Vec<String>,
+    },
+    ImportProfileUrl {
+        name: String,
+        url: String,
+    },
+    ImportProfileFile {
+        name: String,
+        path: String,
+    },
+    UpdateProfile {
+        id: String,
+    },
+    UpdateAllRemoteProfiles {
+        ids: Vec<String>,
+    },
+    DeleteProfile {
+        id: String,
+    },
+    ValidateProfile {
+        id: String,
+        name: String,
+    },
+    ActivateProfile {
+        id: String,
+        name: String,
+    },
+    CloseConnection {
+        id: String,
+    },
     CloseAllConnections,
+    DnsQuery {
+        domain: String,
+        record_type: String,
+    },
     SetRulesDisabled(HashMap<usize, bool>),
-    UpdateProxyProvider { name: String },
-    HealthcheckProxyProvider { name: String },
-    UpdateRuleProvider { name: String },
+    UpdateProxyProvider {
+        name: String,
+    },
+    HealthcheckProxyProvider {
+        name: String,
+    },
+    UpdateRuleProvider {
+        name: String,
+    },
     FlushDnsCache,
     FlushFakeipCache,
     FlushAllCaches,

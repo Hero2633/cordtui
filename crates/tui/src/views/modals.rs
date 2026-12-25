@@ -1,21 +1,20 @@
-//! 悬浮弹窗覆盖层渲染（命令面板、帮助浮层、二次确认、导入订阅、端口编辑、校验告警明细）。
-//! 统一暖碳黑浮卡（`BG_MODAL`）+ 柔和圆角细边框 + `ModalBackdrop` 反向优先拦截底层点击与滚轮。
+//! 悬浮弹窗覆盖层渲染（命令面板、帮助浮层、二次确认、导入订阅、端口编辑、DNS 查询、校验告警）。
+//! 全面遵循无硬边框纯色块浮起美学（`BG_MODAL`）与零违禁模糊宽字符铁律。
 
 use cordtui_domain::UiLanguage;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
-use ratatui::style::{Modifier, Style};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap};
+use ratatui::widgets::{Block, Clear, Paragraph, Wrap};
 
-use crate::action::{ImportField, ModalState};
+use crate::action::{DnsQueryField, ImportField, ModalState};
 use crate::hit_map::{HitMap, MouseTarget};
 use crate::i18n::{self, t};
 use crate::state::AppState;
-use crate::theme;
+use crate::theme::{self, icons};
 
 pub fn render(frame: &mut Frame<'_>, full_area: Rect, state: &AppState, hit_map: &mut HitMap) {
-    // 顶层遮罩先注册，弹窗正文与按钮后注册覆盖在遮罩之上。
     hit_map.register(full_area, MouseTarget::ModalBackdrop);
 
     let Some(modal) = &state.modal else {
@@ -50,6 +49,7 @@ pub fn render(frame: &mut Frame<'_>, full_area: Rect, state: &AppState, hit_map:
             name,
             source,
             focus,
+            prefer_local_file,
             error,
         } => {
             render_import_modal(
@@ -58,6 +58,7 @@ pub fn render(frame: &mut Frame<'_>, full_area: Rect, state: &AppState, hit_map:
                 name,
                 source,
                 *focus,
+                *prefer_local_file,
                 error.as_deref(),
                 lang,
                 hit_map,
@@ -65,6 +66,23 @@ pub fn render(frame: &mut Frame<'_>, full_area: Rect, state: &AppState, hit_map:
         }
         ModalState::EditPort { value, error } => {
             render_edit_port_modal(frame, full_area, value, error.as_deref(), lang, hit_map);
+        }
+        ModalState::DnsQuery {
+            domain,
+            record_type,
+            focus,
+            error,
+        } => {
+            render_dns_query_modal(
+                frame,
+                full_area,
+                domain,
+                record_type,
+                *focus,
+                error.as_deref(),
+                lang,
+                hit_map,
+            );
         }
         ModalState::ValidationWarnings {
             profile_name,
@@ -98,6 +116,47 @@ fn centered_rect(area: Rect, percent_x: u16, height: u16) -> Rect {
     Rect::new(x, y, w, h)
 }
 
+/// 绘制无边框浮起弹窗底座 + 顶部标题色条，返回正文区矩形。
+fn render_modal_shell(
+    frame: &mut Frame<'_>,
+    popup: Rect,
+    title: &str,
+    accent: Color,
+    hit_map: &mut HitMap,
+) -> Rect {
+    frame.render_widget(Clear, popup);
+    frame.render_widget(Block::default().style(theme::modal_style()), popup);
+    hit_map.register(popup, MouseTarget::ModalBody);
+
+    // 左侧 1 列暖色强调竖条 + 顶部标题条
+    frame.render_widget(
+        Block::default().style(Style::default().bg(accent)),
+        Rect::new(popup.x, popup.y, 1, popup.height),
+    );
+    let title_bar = Rect::new(popup.x + 1, popup.y, popup.width.saturating_sub(1), 1);
+    frame.render_widget(
+        Paragraph::new(Span::styled(
+            format!(
+                " {}",
+                theme::truncate_display(title, usize::from(title_bar.width.saturating_sub(2)))
+            ),
+            Style::default()
+                .fg(accent)
+                .bg(theme::BG_CARD_INNER)
+                .add_modifier(Modifier::BOLD),
+        ))
+        .style(Style::default().bg(theme::BG_CARD_INNER)),
+        title_bar,
+    );
+
+    Rect::new(
+        popup.x + 2,
+        popup.y + 1,
+        popup.width.saturating_sub(3),
+        popup.height.saturating_sub(2),
+    )
+}
+
 fn render_command_palette(
     frame: &mut Frame<'_>,
     full_area: Rect,
@@ -107,32 +166,34 @@ fn render_command_palette(
     hit_map: &mut HitMap,
 ) {
     let popup = centered_rect(full_area, 72, 19);
-    frame.render_widget(Clear, popup);
-    hit_map.register(popup, MouseTarget::ModalBody);
-
-    let block = theme::modal_block(
+    let inner = render_modal_shell(
+        frame,
+        popup,
         t(
             lang,
-            "命令面板（Esc 关闭）",
+            "命令面板 (Esc 关闭)",
             "Command Palette (Esc to close)",
         ),
-        theme::BORDER_FOCUS,
+        theme::ACCENT,
+        hit_map,
     );
-    let inner = block.inner(popup);
-    frame.render_widget(block, popup);
+    if inner.height < 3 || inner.width < 10 {
+        return;
+    }
 
     let chunks = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Length(2), Constraint::Min(1)])
+        .spacing(1)
+        .constraints([Constraint::Length(1), Constraint::Min(1)])
         .split(inner);
 
     let prompt = Line::from(vec![
-        Span::styled(" › ", theme::title_style()),
+        Span::styled(format!(" {} ", icons::CHEVRON_RIGHT), theme::title_style()),
         Span::styled(query, theme::primary_text_style()),
-        Span::styled("▎", Style::default().fg(theme::ACCENT)),
+        Span::styled("_", Style::default().fg(theme::ACCENT)),
     ]);
     frame.render_widget(
-        Paragraph::new(prompt).style(theme::modal_style()),
+        Paragraph::new(prompt).style(theme::inner_card_style()),
         chunks[0],
     );
 
@@ -180,29 +241,33 @@ fn render_command_palette(
         } else {
             theme::BG_MODAL
         };
-        let line = Line::from(vec![
-            Span::styled(
-                if is_sel { "▌ " } else { "  " },
+        let mut spans = Vec::new();
+        if is_sel {
+            spans.push(theme::accent_bar_span());
+            spans.push(Span::styled(
+                format!(" {} ", icons::ARROW_RIGHT),
                 Style::default().fg(theme::ACCENT).bg(bg),
-            ),
-            Span::styled(
-                format!("{:<22} ", spec.name),
-                Style::default()
-                    .fg(if is_sel {
-                        theme::ACCENT
-                    } else {
-                        theme::TEXT_PRIMARY
-                    })
-                    .bg(bg)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                theme::truncate_display(desc, usize::from(list_area.width.saturating_sub(26))),
-                Style::default().fg(theme::TEXT_SECONDARY).bg(bg),
-            ),
-        ]);
+            ));
+        } else {
+            spans.push(Span::styled("   ", Style::default().bg(bg)));
+        }
+        spans.push(Span::styled(
+            format!("{:<22} ", spec.name),
+            Style::default()
+                .fg(if is_sel {
+                    theme::ACCENT
+                } else {
+                    theme::TEXT_PRIMARY
+                })
+                .bg(bg)
+                .add_modifier(Modifier::BOLD),
+        ));
+        spans.push(Span::styled(
+            theme::truncate_display(desc, usize::from(list_area.width.saturating_sub(27))),
+            Style::default().fg(theme::TEXT_SECONDARY).bg(bg),
+        ));
         frame.render_widget(
-            Paragraph::new(line).style(Style::default().bg(bg)),
+            Paragraph::new(Line::from(spans)).style(Style::default().bg(bg)),
             row_rect,
         );
         hit_map.register(row_rect, MouseTarget::CommandPaletteRow(abs_idx));
@@ -217,15 +282,16 @@ fn render_help_modal(
     hit_map: &mut HitMap,
 ) {
     let popup = centered_rect(full_area, 76, 23);
-    frame.render_widget(Clear, popup);
-    hit_map.register(popup, MouseTarget::ModalBody);
-
-    let block = theme::modal_block(
+    let inner = render_modal_shell(
+        frame,
+        popup,
         t(lang, "快捷键与鼠标交互说明", "Keybindings & Mouse Help"),
-        theme::BORDER_FOCUS,
+        theme::ACCENT,
+        hit_map,
     );
-    let inner = block.inner(popup);
-    frame.render_widget(block, popup);
+    if inner.height < 3 || inner.width < 10 {
+        return;
+    }
 
     let chunks = Layout::default()
         .direction(Direction::Vertical)
@@ -236,59 +302,64 @@ fn render_help_modal(
     let help_lines: Vec<Line<'static>> = match lang {
         UiLanguage::ZhCn => vec![
             Line::from(Span::styled("全局快捷键", theme::title_style())),
-            Line::from("  1~6 / Tab / Shift+Tab   切换主页面"),
-            Line::from("  Ctrl+P / :              打开悬浮命令面板（含 lang zh / lang en）"),
+            Line::from(
+                "  1~6 / Tab / Shift+Tab   切换 6 大主页面（仪表盘/代理/配置/请求/流量/工具）",
+            ),
+            Line::from(
+                "  Ctrl+P / :              打开命令面板（requests / traffic / logs / dns / lang）",
+            ),
             Line::from("  ?                       开关本帮助浮层"),
-            Line::from("  m                       循环切换出站模式（规则 / 全局 / 直连）"),
-            Line::from("  r                       刷新当前页面与探针"),
-            Line::from("  Esc                     关闭弹窗 / 退出搜索 / 清除过滤"),
+            Line::from("  m / r                   循环出站模式 / 刷新当前页面"),
+            Line::from("  Esc                     返回工具主菜单 / 关闭弹窗 / 清除过滤"),
             Line::from("  q / Ctrl+C              安全退出 cordtui（后台内核持续运行）"),
             Line::from(""),
             Line::from(Span::styled("页面专属快捷键", theme::title_style())),
-            Line::from("  仪表盘:   T / Space 切 TUN · L 切局域网代理 · p 刷新探针"),
+            Line::from("  仪表盘:   T / Space 切 TUN | L 切局域网代理 | p 刷新探针"),
             Line::from(
-                "  代理页:   [/] 切策略组 · ↑↓←→ 网格移动 · Enter 切换 · t/T 测速 · s 排序 · u 取消固定",
+                "  代理页:   [/] 切组 | 方向键/hjkl 移动 | L 定位 | Enter 切换 | t/T 测速 | s 排序 | u 取消固定",
             ),
-            Line::from("  配置页:   Enter 激活 · a 导入 · u 更新 · U 全部更新 · v 校验 · d 删除"),
-            Line::from("  连接页:   x 断开单条 · X 断开全部 · s 排序 · Space 暂停 · / 过滤"),
-            Line::from("  日志页:   Space 暂停 · f 切级别 · c 清空 · / 搜索"),
-            Line::from("  工具页:   h/l 切子页 · Enter/Space 开关 · f 清缓存 · g 更新 Geo"),
+            Line::from("  配置页:   Enter 激活 | a 导入 | u 更新 | U 全部更新 | v 校验 | d 删除"),
+            Line::from(
+                "  请求页:   h/l 连接与DNS | n DNS查询 | x/X 断开 | s 排序 | Space 暂停 | / 过滤",
+            ),
+            Line::from("  流量统计: v 切日/周/月 | [/] 翻页周期 | r 刷新快照"),
+            Line::from("  工具页:   j/k 移动 | Enter 进入子页 | Esc 返回 | 日志内 Space/f/c"),
             Line::from(""),
-            Line::from(Span::styled(
-                "鼠标交互（FlClash 桌面手感）",
-                theme::title_style(),
-            )),
-            Line::from("  点击侧边栏导航、Dashboard 胶囊开关与策略组卡片直达对应页"),
+            Line::from(Span::styled("鼠标交互", theme::title_style())),
+            Line::from("  点击侧边栏、Dashboard 胶囊开关、策略组卡片与工具分组菜单直达对应功能"),
             Line::from("  代理页单击任意节点卡片立即选中并切换；滚轮滚动所在面板"),
         ],
         UiLanguage::EnUs => vec![
             Line::from(Span::styled("Global", theme::title_style())),
-            Line::from("  1~6 / Tab / Shift+Tab   Switch main pages"),
-            Line::from("  Ctrl+P / :              Open command palette (incl. lang zh / lang en)"),
+            Line::from("  1~6 / Tab / Shift+Tab   Switch 6 main pages"),
+            Line::from(
+                "  Ctrl+P / :              Command palette (requests / traffic / logs / dns / lang)",
+            ),
             Line::from("  ?                       Toggle this help overlay"),
-            Line::from("  m                       Cycle outbound mode (Rule / Global / Direct)"),
-            Line::from("  r                       Refresh current view & probes"),
-            Line::from("  Esc                     Close modal / exit search / clear notice"),
+            Line::from("  m / r                   Cycle outbound mode / refresh view"),
+            Line::from("  Esc                     Back to Tools menu / close modal / clear filter"),
             Line::from("  q / Ctrl+C              Quit cordtui (core stays running)"),
             Line::from(""),
             Line::from(Span::styled("Page Shortcuts", theme::title_style())),
-            Line::from("  Dashboard:   T / Space TUN · L Allow LAN · p Refresh probes"),
+            Line::from("  Dashboard: T / Space TUN | L Allow LAN | p Refresh probes"),
             Line::from(
-                "  Proxies:     [/] Group · Arrows Move · Enter Select · t/T Delay · s Sort · u Unfix",
+                "  Proxies:   [/] Group | Arrows/hjkl Move | L Locate | Enter Select | t/T Delay | s Sort | u Unfix",
             ),
             Line::from(
-                "  Profiles:    Enter Activate · a Import · u Update · U All · v Validate · d Delete",
+                "  Profiles:  Enter Activate | a Import | u Update | U All | v Validate | d Delete",
             ),
-            Line::from("  Connections: x Close · X Close All · s Sort · Space Pause · / Filter"),
-            Line::from("  Logs:        Space Pause · f Min Level · c Clear · / Filter"),
             Line::from(
-                "  Tools:       h/l Section · Enter/Space Toggle · f Flush Cache · g Update Geo",
+                "  Requests:  h/l Conn/DNS | n DNS Query | x/X Close | s Sort | Space Pause | / Filter",
             ),
+            Line::from("  Traffic:   v Day/Week/Month | [/] Prev/Next Period | r Refresh"),
+            Line::from("  Tools:     j/k Move | Enter Open | Esc Back | Logs: Space/f/c"),
             Line::from(""),
             Line::from(Span::styled("Mouse", theme::title_style())),
-            Line::from("  Click sidebar items, Dashboard pills/toggles, and proxy group shortcuts"),
             Line::from(
-                "  Single-click any proxy node card to switch immediately; wheel scrolls hovered view",
+                "  Click sidebar items, Dashboard pills/toggles, group cards, and Tools menu rows",
+            ),
+            Line::from(
+                "  Single-click any proxy card to switch immediately; wheel scrolls hovered pane",
             ),
         ],
     };
@@ -305,7 +376,7 @@ fn render_help_modal(
         chunks[0],
     );
 
-    let close_label = format!(" {} (Esc) ", t(lang, "关闭", "Close"));
+    let close_label = format!("[ {} (Esc) ]", t(lang, "关闭", "Close"));
     let btn_w = (theme::display_width(&close_label) as u16).min(chunks[1].width);
     let btn_rect = Rect::new(
         chunks[1].x + chunks[1].width.saturating_sub(btn_w),
@@ -330,20 +401,18 @@ fn render_confirm_modal(
     hit_map: &mut HitMap,
 ) {
     let popup = centered_rect(full_area, 56, 8);
-    frame.render_widget(Clear, popup);
-    hit_map.register(popup, MouseTarget::ModalBody);
-
-    let block = theme::modal_block(title, theme::WARNING);
-    let inner = block.inner(popup);
-    frame.render_widget(block, popup);
+    let inner = render_modal_shell(frame, popup, title, theme::WARNING, hit_map);
+    if inner.height < 2 || inner.width < 10 {
+        return;
+    }
 
     let chunks = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Min(2), Constraint::Length(1)])
+        .constraints([Constraint::Min(1), Constraint::Length(1)])
         .split(inner);
 
     frame.render_widget(
-        Paragraph::new(format!(" {message}"))
+        Paragraph::new(format!("\n {message}"))
             .style(theme::modal_style())
             .wrap(Wrap { trim: false }),
         chunks[0],
@@ -352,8 +421,8 @@ fn render_confirm_modal(
     render_cancel_confirm_buttons(
         frame,
         chunks[1],
-        &format!(" {} (n) ", t(lang, "取消", "Cancel")),
-        &format!(" {} (y) ", t(lang, "确认", "Confirm")),
+        &format!("[ {} (n) ]", t(lang, "取消", "Cancel")),
+        &format!("[ {} (y) ]", t(lang, "确认", "Confirm")),
         focus_confirm,
         hit_map,
     );
@@ -366,92 +435,196 @@ fn render_import_modal(
     name: &str,
     source: &str,
     focus: ImportField,
+    prefer_local_file: bool,
     error: Option<&str>,
     lang: UiLanguage,
     hit_map: &mut HitMap,
 ) {
     let popup = centered_rect(full_area, 68, 12);
-    frame.render_widget(Clear, popup);
-    hit_map.register(popup, MouseTarget::ModalBody);
-
-    let block = theme::modal_block(
+    let title = if prefer_local_file {
         t(
             lang,
-            "导入订阅（远程 URL 或本地 YAML 路径）",
+            "导入本地配置文件 (YAML 路径)",
+            "Import Local YAML File",
+        )
+    } else {
+        t(
+            lang,
+            "导入订阅 (远程 URL 或本地 YAML 路径)",
             "Import Profile (URL or Local YAML Path)",
-        ),
-        theme::BORDER_FOCUS,
-    );
-    let inner = block.inner(popup);
-    frame.render_widget(block, popup);
+        )
+    };
+    let inner = render_modal_shell(frame, popup, title, theme::ACCENT, hit_map);
+    if inner.height < 6 || inner.width < 14 {
+        return;
+    }
 
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(3),
-            Constraint::Length(3),
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Length(1),
             Constraint::Min(1),
             Constraint::Length(1),
         ])
         .split(inner);
 
-    let name_block = Block::default()
-        .title(t(
-            lang,
-            " 名称（Tab 切换字段） ",
-            " Name (Tab to switch field) ",
+    frame.render_widget(
+        Paragraph::new(Span::styled(
+            t(
+                lang,
+                "配置名称 (Tab 切换字段)",
+                "Profile Name (Tab to switch)",
+            ),
+            theme::secondary_text_style(),
         ))
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(if focus == ImportField::Name {
-            theme::focused_border_style()
-        } else {
-            theme::unfocused_border_style()
-        })
-        .style(theme::inner_card_style());
-    let name_text = if focus == ImportField::Name {
-        format!("{name}▎")
-    } else {
-        name.to_owned()
-    };
-    frame.render_widget(Paragraph::new(name_text).block(name_block), chunks[0]);
-    hit_map.register(chunks[0], MouseTarget::ImportNameInput);
+        .style(theme::modal_style()),
+        chunks[0],
+    );
+    render_input_box(
+        frame,
+        chunks[1],
+        name,
+        focus == ImportField::Name,
+        MouseTarget::ImportNameInput,
+        hit_map,
+    );
 
-    let source_block = Block::default()
-        .title(t(
-            lang,
-            " 订阅链接 (https://...) 或本地文件路径 ",
-            " Subscription URL (https://...) or Local File Path ",
-        ))
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(if focus == ImportField::Source {
-            theme::focused_border_style()
-        } else {
-            theme::unfocused_border_style()
-        })
-        .style(theme::inner_card_style());
-    let source_text = if focus == ImportField::Source {
-        format!("{source}▎")
+    let source_label = if prefer_local_file {
+        t(lang, "本地 YAML 文件路径", "Local YAML File Path")
     } else {
-        source.to_owned()
+        t(
+            lang,
+            "订阅链接 (https://...) 或本地文件路径",
+            "Subscription URL (https://...) or Local File Path",
+        )
     };
-    frame.render_widget(Paragraph::new(source_text).block(source_block), chunks[1]);
-    hit_map.register(chunks[1], MouseTarget::ImportSourceInput);
+    frame.render_widget(
+        Paragraph::new(Span::styled(source_label, theme::secondary_text_style()))
+            .style(theme::modal_style()),
+        chunks[3],
+    );
+    render_input_box(
+        frame,
+        chunks[4],
+        source,
+        focus == ImportField::Source,
+        MouseTarget::ImportSourceInput,
+        hit_map,
+    );
 
     if let Some(err) = error {
         frame.render_widget(
             Paragraph::new(Span::styled(format!(" {err}"), theme::status_error_style()))
                 .style(theme::modal_style()),
-            chunks[2],
+            chunks[5],
         );
     }
 
     render_cancel_confirm_buttons(
         frame,
+        chunks[6],
+        &format!("[ {} (Esc) ]", t(lang, "取消", "Cancel")),
+        &format!("[ {} (Enter) ]", t(lang, "导入", "Import")),
+        true,
+        hit_map,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_dns_query_modal(
+    frame: &mut Frame<'_>,
+    full_area: Rect,
+    domain: &str,
+    record_type: &str,
+    focus: DnsQueryField,
+    error: Option<&str>,
+    lang: UiLanguage,
+    hit_map: &mut HitMap,
+) {
+    let popup = centered_rect(full_area, 60, 12);
+    let inner = render_modal_shell(
+        frame,
+        popup,
+        t(lang, "发起实时 DNS 查询", "Interactive DNS Query"),
+        theme::ACCENT,
+        hit_map,
+    );
+    if inner.height < 6 || inner.width < 14 {
+        return;
+    }
+
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Min(1),
+            Constraint::Length(1),
+        ])
+        .split(inner);
+
+    frame.render_widget(
+        Paragraph::new(Span::styled(
+            t(
+                lang,
+                "目标域名 (例如 example.com，Tab 切换字段)",
+                "Domain (e.g. example.com, Tab to switch)",
+            ),
+            theme::secondary_text_style(),
+        ))
+        .style(theme::modal_style()),
+        chunks[0],
+    );
+    render_input_box(
+        frame,
+        chunks[1],
+        domain,
+        focus == DnsQueryField::Domain,
+        MouseTarget::DnsQueryInput(DnsQueryField::Domain),
+        hit_map,
+    );
+
+    frame.render_widget(
+        Paragraph::new(Span::styled(
+            t(
+                lang,
+                "记录类型 (A / AAAA / CNAME / TXT)",
+                "Record Type (A / AAAA / CNAME / TXT)",
+            ),
+            theme::secondary_text_style(),
+        ))
+        .style(theme::modal_style()),
         chunks[3],
-        &format!(" {} (Esc) ", t(lang, "取消", "Cancel")),
-        &format!(" {} (Enter) ", t(lang, "导入", "Import")),
+    );
+    render_input_box(
+        frame,
+        chunks[4],
+        record_type,
+        focus == DnsQueryField::RecordType,
+        MouseTarget::DnsQueryInput(DnsQueryField::RecordType),
+        hit_map,
+    );
+
+    if let Some(err) = error {
+        frame.render_widget(
+            Paragraph::new(Span::styled(format!(" {err}"), theme::status_error_style()))
+                .style(theme::modal_style()),
+            chunks[5],
+        );
+    }
+
+    render_cancel_confirm_buttons(
+        frame,
+        chunks[6],
+        &format!("[ {} (Esc) ]", t(lang, "取消", "Cancel")),
+        &format!("[ {} (Enter) ]", t(lang, "查询", "Query")),
         true,
         hit_map,
     );
@@ -466,52 +639,82 @@ fn render_edit_port_modal(
     hit_map: &mut HitMap,
 ) {
     let popup = centered_rect(full_area, 50, 9);
-    frame.render_widget(Clear, popup);
-    hit_map.register(popup, MouseTarget::ModalBody);
-
-    let block = theme::modal_block(
+    let inner = render_modal_shell(
+        frame,
+        popup,
         t(lang, "编辑混合端口 (mixed-port)", "Edit mixed-port"),
-        theme::BORDER_FOCUS,
+        theme::ACCENT,
+        hit_map,
     );
-    let inner = block.inner(popup);
-    frame.render_widget(block, popup);
+    if inner.height < 4 || inner.width < 12 {
+        return;
+    }
 
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(3),
+            Constraint::Length(1),
+            Constraint::Length(1),
             Constraint::Min(1),
             Constraint::Length(1),
         ])
         .split(inner);
 
-    let input_block = Block::default()
-        .title(t(lang, " 端口号 (0..65535) ", " Port (0..65535) "))
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(theme::focused_border_style())
-        .style(theme::inner_card_style());
     frame.render_widget(
-        Paragraph::new(format!("{value}▎")).block(input_block),
+        Paragraph::new(Span::styled(
+            t(lang, "端口号 (0..65535)", "Port (0..65535)"),
+            theme::secondary_text_style(),
+        ))
+        .style(theme::modal_style()),
         chunks[0],
+    );
+    frame.render_widget(
+        Paragraph::new(Span::styled(
+            format!(" {value}_"),
+            theme::active_tint_style(),
+        ))
+        .style(theme::active_tint_style()),
+        chunks[1],
     );
 
     if let Some(err) = error {
         frame.render_widget(
             Paragraph::new(Span::styled(format!(" {err}"), theme::status_error_style()))
                 .style(theme::modal_style()),
-            chunks[1],
+            chunks[2],
         );
     }
 
     render_cancel_confirm_buttons(
         frame,
-        chunks[2],
-        &format!(" {} (Esc) ", t(lang, "取消", "Cancel")),
-        &format!(" {} (Enter) ", t(lang, "保存", "Save")),
+        chunks[3],
+        &format!("[ {} (Esc) ]", t(lang, "取消", "Cancel")),
+        &format!("[ {} (Enter) ]", t(lang, "保存", "Save")),
         true,
         hit_map,
     );
+}
+
+fn render_input_box(
+    frame: &mut Frame<'_>,
+    rect: Rect,
+    value: &str,
+    focused: bool,
+    target: MouseTarget,
+    hit_map: &mut HitMap,
+) {
+    let style = if focused {
+        theme::active_tint_style()
+    } else {
+        theme::inner_card_style()
+    };
+    let text = if focused {
+        format!(" {value}_")
+    } else {
+        format!(" {value}")
+    };
+    frame.render_widget(Paragraph::new(text).style(style), rect);
+    hit_map.register(rect, target);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -527,15 +730,12 @@ fn render_warnings_modal(
     hit_map: &mut HitMap,
 ) {
     let popup = centered_rect(full_area, 76, 18);
-    frame.render_widget(Clear, popup);
-    hit_map.register(popup, MouseTarget::ModalBody);
-
     let title = match (reloaded, lang) {
         (true, UiLanguage::ZhCn) => {
-            format!("已激活 '{}'（{} 条告警）", profile_name, warnings.len())
+            format!("已激活 '{}' ({} 条告警)", profile_name, warnings.len())
         }
         (false, UiLanguage::ZhCn) => {
-            format!("配置 '{}' 校验告警（{}）", profile_name, warnings.len())
+            format!("配置 '{}' 校验告警 ({})", profile_name, warnings.len())
         }
         (true, UiLanguage::EnUs) => {
             format!(
@@ -552,13 +752,14 @@ fn render_warnings_modal(
             )
         }
     };
-    let block = theme::modal_block(title, theme::WARNING);
-    let inner = block.inner(popup);
-    frame.render_widget(block, popup);
+    let inner = render_modal_shell(frame, popup, &title, theme::WARNING, hit_map);
+    if inner.height < 3 || inner.width < 12 {
+        return;
+    }
 
     let chunks = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Min(3), Constraint::Length(1)])
+        .constraints([Constraint::Min(2), Constraint::Length(1)])
         .split(inner);
     hit_map.register(chunks[0], MouseTarget::ModalScrollable);
 
@@ -598,7 +799,7 @@ fn render_warnings_modal(
         chunks[0],
     );
 
-    let close_label = format!(" {} (Esc/Enter) ", t(lang, "关闭", "Close"));
+    let close_label = format!("[ {} (Esc/Enter) ]", t(lang, "关闭", "Close"));
     let btn_w = (theme::display_width(&close_label) as u16).min(chunks[1].width);
     let btn_rect = Rect::new(
         chunks[1].x + chunks[1].width.saturating_sub(btn_w),

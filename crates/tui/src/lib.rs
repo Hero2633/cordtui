@@ -33,8 +33,9 @@ use tokio::sync::mpsc;
 use tokio::time::Sleep;
 
 pub use action::{
-    Action, BackendEvent, CommandId, CommandSpec, ConfirmAction, Effect, ImportField, ModalState,
-    SettingsSection, Tab,
+    Action, BackendEvent, CommandId, CommandSpec, ConfirmAction, DashboardActivityTab,
+    DnsQueryField, Effect, ImportField, ModalState, RequestsLeftTab, ResourcesTab, Tab,
+    ToolsSubpage,
 };
 pub use effects::EffectExecutor;
 pub use hit_map::{DoubleClickTracker, HitMap, MouseTarget, ScrollRegion};
@@ -130,8 +131,6 @@ pub struct TerminalGuard {
 
 impl TerminalGuard {
     pub fn enter(mouse_enabled: bool) -> Result<Self, TuiError> {
-        // 必须在调用 crossterm 之前校验标准输入/输出为真实终端，
-        // 避免在非 TTY 管道环境下 crossterm 回退打开 /dev/tty 导致主循环永久阻塞或向管道写入控制序列。
         ensure_interactive_tty(io::stdin().is_terminal(), io::stdout().is_terminal())?;
 
         install_panic_hook();
@@ -269,7 +268,6 @@ where
                         return Err(TuiError::Io(err));
                     }
                     None => {
-                        // 输入流关闭（例如测试输入结束或 SSH 断开），安全退出。
                         state.should_quit = true;
                     }
                 }
@@ -278,7 +276,6 @@ where
                 let effects = state.apply_backend_event(backend_event);
                 executor.dispatch_all(effects);
                 dirty = true;
-                // 批量排空当前已就绪的后端事件，合并进同一次节流重绘。
                 while let Ok(next_ev) = event_rx.try_recv() {
                     let follow_ups = state.apply_backend_event(next_ev);
                     executor.dispatch_all(follow_ups);

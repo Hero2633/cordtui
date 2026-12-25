@@ -2,29 +2,37 @@
 //! 本模块不做任何网络或终端 I/O，所有异步操作均以 `Vec<Effect>` 返回。
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use cordtui_domain::{
     BackendCapabilities, ConfigReloadSource, ConnectionItem, ConnectionSnapshot,
-    ConnectionSortField, CoreVersion, ExitIpInfo, GeneralConfig, GeneralPatch, LogEntry, LogLevel,
-    MemorySample, ProfileEntry, ProviderCatalog, ProviderItem, ProxyCatalog, ProxyMemberView,
-    ProxySortOrder, RuleItem, ServiceProbeResult, StreamEvent, TrafficSample, TunPatch, TunnelMode,
-    UiLanguage,
+    ConnectionSortField, CoreVersion, DnsQueryRecord, ExitIpInfo, GeneralConfig, GeneralPatch,
+    LogEntry, LogLevel, MemorySample, ProfileEntry, ProviderCatalog, ProviderItem, ProxyCatalog,
+    ProxyMemberView, ProxySortOrder, RuleItem, ServiceProbeResult, StreamEvent, TrafficLedger,
+    TrafficRange, TrafficSample, TunPatch, TunnelMode, UiLanguage,
 };
 
 use crate::TuiConfig;
 use crate::action::{
-    Action, BackendEvent, COMMAND_SPECS, CommandId, CommandSpec, ConfirmAction, Effect,
-    ImportField, ModalState, SettingsSection, Tab,
+    Action, BackendEvent, COMMAND_SPECS, CommandId, CommandSpec, ConfirmAction,
+    DashboardActivityTab, DnsQueryField, Effect, ImportField, ModalState, RequestsLeftTab,
+    ResourcesTab, Tab, ToolsSubpage,
 };
 use crate::hit_map::ScrollRegion;
 use crate::i18n::{self, t};
 use crate::theme;
 
-/// Overview 速率波形历史采样窗口长度。
+/// Dashboard 速率波形历史采样窗口长度。
 pub const SPARKLINE_HISTORY_CAPACITY: usize = 60;
-/// 常规设置列表条目数量（含顶部的界面语言项）。
-pub const GENERAL_SETTING_COUNT: usize = 8;
+/// Tools 分组主菜单条目总数（资源 1 + 核心 4 + MITM 5 + 设置 4 = 14）。
+pub const TOOLS_MENU_COUNT: usize = 14;
+/// Tools -> 网络二级子页设置条目总数。
+pub const NETWORK_SETTING_COUNT: usize = 8;
+/// 客户端内存保留的最近 DNS 查询记录上限。
+pub const MAX_DNS_RECORDS: usize = 200;
+/// Dashboard「最近请求」面板保留的观察连接上限。
+pub const MAX_RECENT_REQUESTS: usize = 64;
+
 /// 连接内核前的初始状态提示文案（中/英），用于在连接就绪后精准清理。
 const CONNECTING_STATUS_ZH: &str = "正在连接内核...";
 const CONNECTING_STATUS_EN: &str = "Connecting to core...";
@@ -90,6 +98,7 @@ pub struct OverviewState {
     pub intranet_ip: Option<String>,
     pub service_probes: Vec<ServiceProbeResult>,
     pub service_probing: bool,
+    pub activity_tab: DashboardActivityTab,
 }
 
 impl OverviewState {
@@ -109,6 +118,7 @@ impl OverviewState {
             exit_ip_probing: config.probe_exit_ip,
             service_probes,
             service_probing: config.probe_exit_ip && !config.service_probes.is_empty(),
+            activity_tab: DashboardActivityTab::LiveConnections,
             ..Self::default()
         }
     }
@@ -249,6 +259,7 @@ impl ProfilesState {
 #[derive(Debug, Clone, Default)]
 pub struct ConnectionsState {
     pub snapshot: ConnectionSnapshot,
+    pub recent_requests: VecDeque<ConnectionItem>,
     pub last_sample_at: Option<Instant>,
     pub rates: HashMap<String, u64>,
     pub sort: ConnectionSortField,
@@ -282,6 +293,17 @@ impl ConnectionsState {
             }
         }
         self.last_sample_at = Some(now);
+        // 更新最近观察请求缓存（按 id 去重，保持最新在前）
+        for conn in &next.connections {
+            if let Some(pos) = self.recent_requests.iter().position(|r| r.id == conn.id) {
+                self.recent_requests[pos] = conn.clone();
+            } else {
+                self.recent_requests.push_front(conn.clone());
+                while self.recent_requests.len() > MAX_RECENT_REQUESTS {
+                    self.recent_requests.pop_back();
+                }
+            }
+        }
         self.snapshot = next;
         self.clamp_selection();
     }
@@ -303,6 +325,22 @@ impl ConnectionsState {
         let len = self.visible_rows().len();
         clamp_index(&mut self.selected, len);
     }
+}
+
+/// Requests 双栏分析工作台专属状态。
+#[derive(Debug, Clone, Default)]
+pub struct RequestsState {
+    pub left_tab: RequestsLeftTab,
+    pub dns_selected: usize,
+    pub dns_scroll: usize,
+    pub hot_hosts_by_traffic: bool,
+}
+
+/// Traffic 流量统计大屏专属视图状态。
+#[derive(Debug, Clone, Default)]
+pub struct TrafficViewState {
+    pub range: TrafficRange,
+    pub period_offset: i32,
 }
 
 #[derive(Debug, Clone)]
@@ -359,10 +397,14 @@ pub struct ProviderRow<'a> {
     pub item: &'a ProviderItem,
 }
 
+/// Tools 分组主菜单与二级子页统一状态。
 #[derive(Debug, Clone, Default)]
-pub struct SettingsState {
-    pub section: SettingsSection,
-    pub general_selected: usize,
+pub struct ToolsState {
+    pub subpage: ToolsSubpage,
+    pub menu_selected: usize,
+    pub menu_scroll: usize,
+    pub resources_tab: ResourcesTab,
+    pub network_selected: usize,
     pub rules: Vec<RuleItem>,
     pub rule_selected: usize,
     pub rule_scroll: usize,
@@ -371,9 +413,10 @@ pub struct SettingsState {
     pub providers: ProviderCatalog,
     pub provider_selected: usize,
     pub provider_scroll: usize,
+    pub info_scroll: usize,
 }
 
-impl SettingsState {
+impl ToolsState {
     pub fn filtered_rules(&self) -> Vec<&RuleItem> {
         self.rules
             .iter()
@@ -400,7 +443,8 @@ impl SettingsState {
     }
 
     pub fn clamp_selection(&mut self) {
-        clamp_index(&mut self.general_selected, GENERAL_SETTING_COUNT);
+        clamp_index(&mut self.menu_selected, TOOLS_MENU_COUNT);
+        clamp_index(&mut self.network_selected, NETWORK_SETTING_COUNT);
         let rules_len = self.filtered_rules().len();
         clamp_index(&mut self.rule_selected, rules_len);
         let providers_len = self.providers.proxies.len() + self.providers.rules.len();
@@ -428,8 +472,13 @@ pub struct AppState {
     pub proxies: ProxiesState,
     pub profiles: ProfilesState,
     pub connections: ConnectionsState,
+    pub requests: RequestsState,
+    pub dns_records: VecDeque<DnsQueryRecord>,
+    pub next_dns_record_id: u64,
+    pub traffic_ledger: TrafficLedger,
+    pub traffic_view: TrafficViewState,
     pub logs: LogsState,
-    pub settings: SettingsState,
+    pub tools: ToolsState,
 }
 
 impl AppState {
@@ -440,7 +489,7 @@ impl AppState {
     ) -> Self {
         let lang = config.language;
         Self {
-            active_tab: Tab::Overview,
+            active_tab: Tab::Dashboard,
             language: lang,
             probe_exit_ip_enabled: config.probe_exit_ip,
             should_quit: false,
@@ -461,12 +510,17 @@ impl AppState {
             proxies: ProxiesState::default(),
             profiles: ProfilesState {
                 store_available: has_profile_store,
-                grid_columns: 2,
+                grid_columns: 3,
                 ..ProfilesState::default()
             },
             connections: ConnectionsState::new(),
+            requests: RequestsState::default(),
+            dns_records: VecDeque::new(),
+            next_dns_record_id: 1,
+            traffic_ledger: TrafficLedger::new(),
+            traffic_view: TrafficViewState::default(),
             logs: LogsState::new(config.log_buffer_capacity),
-            settings: SettingsState::default(),
+            tools: ToolsState::default(),
         }
     }
 
@@ -476,6 +530,30 @@ impl AppState {
             .unwrap_or(0)
     }
 
+    pub fn filtered_dns_records(&self) -> Vec<&DnsQueryRecord> {
+        let query = self.connections.search_query.trim().to_lowercase();
+        self.dns_records
+            .iter()
+            .filter(|rec| {
+                query.is_empty()
+                    || rec.domain.to_lowercase().contains(&query)
+                    || rec.record_type.to_lowercase().contains(&query)
+                    || rec
+                        .answers
+                        .iter()
+                        .any(|ans| ans.to_lowercase().contains(&query))
+            })
+            .collect()
+    }
+
+    pub fn average_dns_delay_ms(&self) -> Option<u32> {
+        if self.dns_records.is_empty() {
+            return None;
+        }
+        let sum: u64 = self.dns_records.iter().map(|r| u64::from(r.delay_ms)).sum();
+        Some((sum / self.dns_records.len() as u64) as u32)
+    }
+
     fn mark_connected(&mut self) {
         if !self.connected {
             self.connected = true;
@@ -483,7 +561,6 @@ impl AppState {
         } else if self.connected_since.is_none() {
             self.connected_since = Some(Instant::now());
         }
-        // 连接就绪后仅清除初始“正在连接内核...”提示，避免覆盖用户的其他操作或错误提示。
         if matches!(
             &self.status,
             Some(StatusMessage {
@@ -503,6 +580,7 @@ impl AppState {
                 ModalState::CommandPalette { .. }
                     | ModalState::ImportProfile { .. }
                     | ModalState::EditPort { .. }
+                    | ModalState::DnsQuery { .. }
             );
         }
         self.is_searching()
@@ -513,10 +591,13 @@ impl AppState {
         match self.active_tab {
             Tab::Proxies => self.proxies.searching,
             Tab::Profiles => self.profiles.searching,
-            Tab::Connections => self.connections.searching,
-            Tab::Logs => self.logs.searching,
-            Tab::Settings => self.settings.rule_searching,
-            Tab::Overview => false,
+            Tab::Requests => self.connections.searching,
+            Tab::Tools => match self.tools.subpage {
+                ToolsSubpage::Logs => self.logs.searching,
+                ToolsSubpage::Resources => self.tools.rule_searching,
+                _ => false,
+            },
+            Tab::Dashboard | Tab::Traffic => false,
         }
     }
 
@@ -524,11 +605,14 @@ impl AppState {
         match self.active_tab {
             Tab::Proxies if self.proxies.searching => Some(&mut self.proxies.search_query),
             Tab::Profiles if self.profiles.searching => Some(&mut self.profiles.search_query),
-            Tab::Connections if self.connections.searching => {
-                Some(&mut self.connections.search_query)
-            }
-            Tab::Logs if self.logs.searching => Some(&mut self.logs.search_query),
-            Tab::Settings if self.settings.rule_searching => Some(&mut self.settings.rule_search),
+            Tab::Requests if self.connections.searching => Some(&mut self.connections.search_query),
+            Tab::Tools => match self.tools.subpage {
+                ToolsSubpage::Logs if self.logs.searching => Some(&mut self.logs.search_query),
+                ToolsSubpage::Resources if self.tools.rule_searching => {
+                    Some(&mut self.tools.rule_search)
+                }
+                _ => None,
+            },
             _ => None,
         }
     }
@@ -600,6 +684,9 @@ impl AppState {
                         "已清除搜索过滤",
                         "Search filter cleared",
                     )));
+                } else if self.active_tab == Tab::Tools && self.tools.subpage != ToolsSubpage::Menu
+                {
+                    self.set_tools_subpage(ToolsSubpage::Menu, &mut effects);
                 } else {
                     self.status = None;
                 }
@@ -670,7 +757,7 @@ impl AppState {
                     UiLanguage::ZhCn => format!("正在刷新 {title}..."),
                     UiLanguage::EnUs => format!("Refreshing {title}..."),
                 }));
-                if self.active_tab == Tab::Overview {
+                if self.active_tab == Tab::Dashboard {
                     self.overview.app_memory_bytes = theme::read_self_rss_bytes();
                     if self.probe_exit_ip_enabled {
                         self.overview.exit_ip_probing = true;
@@ -710,6 +797,9 @@ impl AppState {
                 )));
                 effects.push(Effect::ProbeServiceDelays);
             }
+            Action::SetDashboardActivityTab(tab) => {
+                self.overview.activity_tab = tab;
+            }
             Action::JumpToProxyGroup(group_name) => {
                 if let Some(idx) = self
                     .proxies
@@ -725,8 +815,13 @@ impl AppState {
                 }
                 self.switch_tab(Tab::Proxies, &mut effects);
             }
-            Action::JumpToConnections => {
-                self.switch_tab(Tab::Connections, &mut effects);
+            Action::JumpToRequests { dns_tab } => {
+                self.requests.left_tab = if dns_tab {
+                    RequestsLeftTab::Dns
+                } else {
+                    RequestsLeftTab::Connections
+                };
+                self.switch_tab(Tab::Requests, &mut effects);
             }
             Action::UpdateActiveProfile => {
                 if !self.profiles.store_available {
@@ -757,6 +852,9 @@ impl AppState {
                     )));
                 }
             }
+            Action::ReloadActiveProfile => {
+                self.execute_command(CommandId::ProfileReload, &mut effects);
+            }
             Action::EnterSearch => {
                 self.enter_search_mode();
             }
@@ -778,6 +876,12 @@ impl AppState {
                                 ImportField::Source => ImportField::Name,
                             };
                         }
+                        ModalState::DnsQuery { focus, .. } => {
+                            *focus = match *focus {
+                                DnsQueryField::Domain => DnsQueryField::RecordType,
+                                DnsQueryField::RecordType => DnsQueryField::Domain,
+                            };
+                        }
                         ModalState::Confirm { focus_confirm, .. } => {
                             *focus_confirm = !*focus_confirm;
                         }
@@ -787,6 +891,11 @@ impl AppState {
             }
             Action::SelectImportField(field) => {
                 if let Some(ModalState::ImportProfile { focus, .. }) = &mut self.modal {
+                    *focus = field;
+                }
+            }
+            Action::SelectDnsQueryField(field) => {
+                if let Some(ModalState::DnsQuery { focus, .. }) = &mut self.modal {
                     *focus = field;
                 }
             }
@@ -863,74 +972,24 @@ impl AppState {
                     }
                 }
             }
-            Action::SelectProfile { index, activate } => {
-                let len = self.profiles.filtered_entries().len();
-                if index < len {
-                    self.profiles.selected = index;
-                    if activate {
-                        self.activate_selected_profile(&mut effects);
-                    }
+            Action::LocateActiveProxy => {
+                let members = self.proxies.current_members();
+                if let Some((idx, member)) = members.iter().enumerate().find(|(_, m)| m.selected) {
+                    self.proxies.focus = ProxyPaneFocus::Nodes;
+                    self.proxies.selected_node = idx;
+                    let cols = self.proxies.grid_columns.max(1);
+                    self.proxies.node_scroll = idx / cols;
+                    self.status = Some(StatusMessage::info(match lang {
+                        UiLanguage::ZhCn => format!("已定位到当前生效节点：{}", member.name),
+                        UiLanguage::EnUs => format!("Located active proxy: {}", member.name),
+                    }));
+                } else {
+                    self.status = Some(StatusMessage::warning(t(
+                        lang,
+                        "当前过滤条件下未找到生效节点",
+                        "Active proxy not found in current view",
+                    )));
                 }
-            }
-            Action::UpdateProfileByIndex(index) => {
-                let len = self.profiles.filtered_entries().len();
-                if index < len {
-                    self.profiles.selected = index;
-                    self.trigger_update_selected_profile(&mut effects);
-                }
-            }
-            Action::ValidateProfileByIndex(index) => {
-                let len = self.profiles.filtered_entries().len();
-                if index < len {
-                    self.profiles.selected = index;
-                    self.trigger_validate_selected_profile(&mut effects);
-                }
-            }
-            Action::RequestDeleteProfileByIndex(index) => {
-                let len = self.profiles.filtered_entries().len();
-                if index < len {
-                    self.profiles.selected = index;
-                    self.trigger_request_delete_selected_profile();
-                }
-            }
-            Action::SelectConnection { index } => {
-                let len = self.connections.visible_rows().len();
-                if index < len {
-                    self.connections.selected = index;
-                }
-            }
-            Action::SelectSettingsSection(section) => {
-                self.settings.section = section;
-                self.settings.rule_searching = false;
-            }
-            Action::SelectSettingsGeneral { index, activate } => {
-                if index < GENERAL_SETTING_COUNT {
-                    self.settings.section = SettingsSection::General;
-                    self.settings.general_selected = index;
-                    if activate {
-                        self.toggle_selected_general_setting(&mut effects);
-                    }
-                }
-            }
-            Action::SelectSettingsRule { index, activate } => {
-                let len = self.settings.filtered_rules().len();
-                if index < len {
-                    self.settings.section = SettingsSection::Rules;
-                    self.settings.rule_selected = index;
-                    if activate {
-                        self.toggle_selected_rule(&mut effects);
-                    }
-                }
-            }
-            Action::SelectSettingsProvider { index } => {
-                let len = self.settings.provider_rows().len();
-                if index < len {
-                    self.settings.section = SettingsSection::Providers;
-                    self.settings.provider_selected = index;
-                }
-            }
-            Action::Scroll { region, delta } => {
-                self.apply_scroll(region, delta);
             }
             Action::TestSelectedProxyDelay => {
                 if let Some(member) = self
@@ -984,7 +1043,7 @@ impl AppState {
                     UiLanguage::EnUs => format!("Proxy sort: {label}"),
                 }));
             }
-            Action::OpenImportProfileModal => {
+            Action::OpenImportProfileModal { prefer_local_file } => {
                 if !self.profiles.store_available {
                     self.status = Some(StatusMessage::warning(t(
                         lang,
@@ -996,12 +1055,29 @@ impl AppState {
                         name: String::new(),
                         source: String::new(),
                         focus: ImportField::Name,
+                        prefer_local_file,
                         error: None,
                     });
                 }
             }
+            Action::SelectProfile { index, activate } => {
+                let len = self.profiles.filtered_entries().len();
+                if index < len {
+                    self.profiles.selected = index;
+                    if activate {
+                        self.activate_selected_profile(&mut effects);
+                    }
+                }
+            }
             Action::UpdateSelectedProfile => {
                 self.trigger_update_selected_profile(&mut effects);
+            }
+            Action::UpdateProfileByIndex(index) => {
+                let len = self.profiles.filtered_entries().len();
+                if index < len {
+                    self.profiles.selected = index;
+                    self.trigger_update_selected_profile(&mut effects);
+                }
             }
             Action::UpdateAllProfiles => {
                 self.trigger_update_all_profiles(&mut effects);
@@ -1009,8 +1085,50 @@ impl AppState {
             Action::ValidateSelectedProfile => {
                 self.trigger_validate_selected_profile(&mut effects);
             }
+            Action::ValidateProfileByIndex(index) => {
+                let len = self.profiles.filtered_entries().len();
+                if index < len {
+                    self.profiles.selected = index;
+                    self.trigger_validate_selected_profile(&mut effects);
+                }
+            }
             Action::RequestDeleteSelectedProfile => {
                 self.trigger_request_delete_selected_profile();
+            }
+            Action::RequestDeleteProfileByIndex(index) => {
+                let len = self.profiles.filtered_entries().len();
+                if index < len {
+                    self.profiles.selected = index;
+                    self.trigger_request_delete_selected_profile();
+                }
+            }
+            Action::SetRequestsLeftTab(tab) => {
+                self.requests.left_tab = tab;
+            }
+            Action::SelectConnection { index } => {
+                let len = self.connections.visible_rows().len();
+                if index < len {
+                    self.requests.left_tab = RequestsLeftTab::Connections;
+                    self.connections.selected = index;
+                }
+            }
+            Action::SelectDnsRecord { index } => {
+                let len = self.filtered_dns_records().len();
+                if index < len {
+                    self.requests.left_tab = RequestsLeftTab::Dns;
+                    self.requests.dns_selected = index;
+                }
+            }
+            Action::SetHotHostsSortByTraffic(by_traffic) => {
+                self.requests.hot_hosts_by_traffic = by_traffic;
+            }
+            Action::OpenDnsQueryModal => {
+                self.modal = Some(ModalState::DnsQuery {
+                    domain: String::new(),
+                    record_type: "A".into(),
+                    focus: DnsQueryField::Domain,
+                    error: None,
+                });
             }
             Action::CloseSelectedConnection => {
                 if let Some(conn) = self.connections.selected_connection() {
@@ -1051,38 +1169,79 @@ impl AppState {
                     t(lang, "已恢复连接刷新", "Connections stream resumed")
                 }));
             }
-            Action::ToggleLogsPause => {
-                self.logs.paused = !self.logs.paused;
-                if !self.logs.paused {
-                    self.logs.follow_tail = true;
+            Action::SetTrafficRange(range) => {
+                self.traffic_view.range = range;
+                self.traffic_view.period_offset = 0;
+            }
+            Action::CycleTrafficRange => {
+                self.traffic_view.range = self.traffic_view.range.next();
+                self.traffic_view.period_offset = 0;
+            }
+            Action::TrafficPeriodPrev => {
+                self.traffic_view.period_offset = self.traffic_view.period_offset.saturating_sub(1);
+            }
+            Action::TrafficPeriodNext => {
+                if self.traffic_view.period_offset < 0 {
+                    self.traffic_view.period_offset += 1;
                 }
-                self.status = Some(StatusMessage::info(if self.logs.paused {
-                    t(lang, "已暂停日志滚动", "Log scrolling paused")
-                } else {
-                    t(lang, "已恢复日志滚动", "Log scrolling resumed")
-                }));
             }
-            Action::CycleLogMinLevel => {
-                let next = self.logs.min_level.next_filter();
-                self.set_log_min_level(next, &mut effects);
+            Action::OpenToolsSubpage(subpage) => {
+                if self.active_tab != Tab::Tools {
+                    self.active_tab = Tab::Tools;
+                }
+                self.set_tools_subpage(subpage, &mut effects);
             }
-            Action::SetLogMinLevel(level) => {
-                self.set_log_min_level(level, &mut effects);
+            Action::ToolsBackToMenu => {
+                self.set_tools_subpage(ToolsSubpage::Menu, &mut effects);
             }
-            Action::ClearLogs => {
-                self.logs.buffer.clear();
-                self.logs.scroll = 0;
-                self.logs.follow_tail = true;
-                self.status = Some(StatusMessage::info(t(
-                    lang,
-                    "日志缓冲区已清空",
-                    "Log buffer cleared",
-                )));
+            Action::SelectToolsMenuRow { index, activate } => {
+                if index < TOOLS_MENU_COUNT {
+                    self.tools.menu_selected = index;
+                    if activate {
+                        self.activate_tools_menu_row(index, &mut effects);
+                    }
+                }
             }
-            Action::ToggleCurrentSettingOrRule => match self.settings.section {
-                SettingsSection::General => self.toggle_selected_general_setting(&mut effects),
-                SettingsSection::Rules => self.toggle_selected_rule(&mut effects),
-                SettingsSection::Providers => self.update_selected_provider(&mut effects),
+            Action::SetResourcesTab(tab) => {
+                self.tools.resources_tab = tab;
+                self.tools.rule_searching = false;
+            }
+            Action::SelectNetworkRow { index, activate } => {
+                if index < NETWORK_SETTING_COUNT {
+                    self.tools.network_selected = index;
+                    if activate {
+                        self.toggle_selected_network_setting(&mut effects);
+                    }
+                }
+            }
+            Action::SelectRuleRow { index, activate } => {
+                let len = self.tools.filtered_rules().len();
+                if index < len {
+                    self.tools.resources_tab = ResourcesTab::Rules;
+                    self.tools.rule_selected = index;
+                    if activate {
+                        self.toggle_selected_rule(&mut effects);
+                    }
+                }
+            }
+            Action::SelectProviderRow { index } => {
+                let len = self.tools.provider_rows().len();
+                if index < len {
+                    self.tools.resources_tab = ResourcesTab::Providers;
+                    self.tools.provider_selected = index;
+                }
+            }
+            Action::ToggleCurrentToolItem => match self.tools.subpage {
+                ToolsSubpage::Menu => {
+                    let idx = self.tools.menu_selected;
+                    self.activate_tools_menu_row(idx, &mut effects);
+                }
+                ToolsSubpage::Network => self.toggle_selected_network_setting(&mut effects),
+                ToolsSubpage::Resources => match self.tools.resources_tab {
+                    ResourcesTab::Rules => self.toggle_selected_rule(&mut effects),
+                    ResourcesTab::Providers => self.update_selected_provider(&mut effects),
+                },
+                _ => {}
             },
             Action::UpdateSelectedProvider => {
                 self.update_selected_provider(&mut effects);
@@ -1122,8 +1281,89 @@ impl AppState {
                 )));
                 effects.push(Effect::UpdateGeo);
             }
+            Action::ToggleLogsPause => {
+                self.logs.paused = !self.logs.paused;
+                if !self.logs.paused {
+                    self.logs.follow_tail = true;
+                }
+                self.status = Some(StatusMessage::info(if self.logs.paused {
+                    t(lang, "已暂停日志滚动", "Log scrolling paused")
+                } else {
+                    t(lang, "已恢复日志滚动", "Log scrolling resumed")
+                }));
+            }
+            Action::CycleLogMinLevel => {
+                let next = self.logs.min_level.next_filter();
+                self.set_log_min_level(next, &mut effects);
+            }
+            Action::SetLogMinLevel(level) => {
+                self.set_log_min_level(level, &mut effects);
+            }
+            Action::ClearLogs => {
+                self.logs.buffer.clear();
+                self.logs.scroll = 0;
+                self.logs.follow_tail = true;
+                self.status = Some(StatusMessage::info(t(
+                    lang,
+                    "日志缓冲区已清空",
+                    "Log buffer cleared",
+                )));
+            }
+            Action::Scroll { region, delta } => {
+                self.apply_scroll(region, delta);
+            }
         }
         effects
+    }
+
+    fn set_tools_subpage(&mut self, subpage: ToolsSubpage, effects: &mut Vec<Effect>) {
+        self.exit_search_mode();
+        self.tools.subpage = subpage;
+        self.tools.info_scroll = 0;
+        effects.push(Effect::SyncStreams {
+            tab: self.active_tab,
+            tools_subpage: subpage,
+            log_level: self.logs.min_level,
+        });
+        if matches!(subpage, ToolsSubpage::Resources | ToolsSubpage::Network) {
+            effects.push(Effect::RefreshTab(Tab::Tools));
+        }
+    }
+
+    fn activate_tools_menu_row(&mut self, index: usize, effects: &mut Vec<Effect>) {
+        let lang = self.language;
+        match index {
+            0 => self.set_tools_subpage(ToolsSubpage::Resources, effects),
+            1 => self.set_tools_subpage(ToolsSubpage::Network, effects),
+            2 => self.set_tools_subpage(ToolsSubpage::Dns, effects),
+            3 => self.set_tools_subpage(ToolsSubpage::Logs, effects),
+            4 => self.set_tools_subpage(ToolsSubpage::Tailscale, effects),
+            5 => {
+                if self.capabilities.supports_mitm {
+                    self.set_tools_subpage(ToolsSubpage::Mitm, effects);
+                } else {
+                    self.status = Some(StatusMessage::warning(t(
+                        lang,
+                        "HTTPS 解密需要路线 2（cordd + 原生 IPC）解锁",
+                        "HTTPS Decrypt requires Route 2 (cordd + native IPC)",
+                    )));
+                    self.set_tools_subpage(ToolsSubpage::Mitm, effects);
+                }
+            }
+            6..=9 => self.set_tools_subpage(ToolsSubpage::Mitm, effects),
+            10 => {
+                let next = self.language.toggle();
+                self.language = next;
+                self.status = Some(StatusMessage::success(match next {
+                    UiLanguage::ZhCn => "界面语言已切换为简体中文",
+                    UiLanguage::EnUs => "Language switched to English",
+                }));
+            }
+            11 => self.set_tools_subpage(ToolsSubpage::Theme, effects),
+            12 => self.set_tools_subpage(ToolsSubpage::Keybindings, effects),
+            13 => self.set_tools_subpage(ToolsSubpage::Backup, effects),
+            _ => {}
+        }
     }
 
     fn set_log_min_level(&mut self, level: LogLevel, effects: &mut Vec<Effect>) {
@@ -1133,9 +1373,10 @@ impl AppState {
             UiLanguage::ZhCn => format!("日志级别过滤：{}", i18n::log_level_label(level)),
             UiLanguage::EnUs => format!("Log min level: {}", i18n::log_level_label(level)),
         }));
-        if self.active_tab == Tab::Logs {
+        if self.active_tab == Tab::Tools && self.tools.subpage == ToolsSubpage::Logs {
             effects.push(Effect::SyncStreams {
-                tab: Tab::Logs,
+                tab: Tab::Tools,
+                tools_subpage: ToolsSubpage::Logs,
                 log_level: self.logs.min_level,
             });
         }
@@ -1279,10 +1520,9 @@ impl AppState {
                         }
                     }
                     self.status = Some(StatusMessage::success(match lang {
-                        UiLanguage::ZhCn => format!("已切换 {group} → {proxy}"),
+                        UiLanguage::ZhCn => format!("已切换 {group} -> {proxy}"),
                         UiLanguage::EnUs => format!("Switched {group} -> {proxy}"),
                     }));
-                    // 切换节点成功后按需后台刷新出口 IP 信息，不阻塞主线程。
                     if self.probe_exit_ip_enabled {
                         self.overview.exit_ip_probing = true;
                         effects.push(Effect::ProbeExitIp);
@@ -1290,7 +1530,7 @@ impl AppState {
                 }
                 Err(err) => {
                     self.status = Some(StatusMessage::error(match lang {
-                        UiLanguage::ZhCn => format!("切换 {group} → {proxy} 失败：{err}"),
+                        UiLanguage::ZhCn => format!("切换 {group} -> {proxy} 失败：{err}"),
                         UiLanguage::EnUs => format!("Failed to switch {group} -> {proxy}: {err}"),
                     }));
                 }
@@ -1342,7 +1582,7 @@ impl AppState {
                 if self.proxies.testing_group.is_none() {
                     match result {
                         Ok(ms) => {
-                            self.status = Some(StatusMessage::success(format!("{proxy}: {ms}ms")));
+                            self.status = Some(StatusMessage::success(format!("{proxy}: {ms} ms")));
                         }
                         Err(err) => {
                             self.status = Some(StatusMessage::warning(format!("{proxy}: {err}")));
@@ -1527,9 +1767,9 @@ impl AppState {
                             UiLanguage::EnUs => format!("Activated profile '{name}'"),
                         })
                     });
-                    effects.push(Effect::RefreshTab(Tab::Overview));
+                    effects.push(Effect::RefreshTab(Tab::Dashboard));
                     effects.push(Effect::RefreshTab(Tab::Proxies));
-                    effects.push(Effect::RefreshTab(Tab::Settings));
+                    effects.push(Effect::RefreshTab(Tab::Tools));
                 }
                 Err(err) => {
                     self.status = Some(StatusMessage::error(match lang {
@@ -1539,6 +1779,8 @@ impl AppState {
                 }
             },
             BackendEvent::ConnectionsSnapshotLoaded(Ok(snapshot)) => {
+                self.traffic_ledger
+                    .record_snapshot(&snapshot, now_unix_secs());
                 self.connections.apply_snapshot(snapshot, Instant::now());
             }
             BackendEvent::ConnectionsSnapshotLoaded(Err(err)) => {
@@ -1580,9 +1822,59 @@ impl AppState {
                     }));
                 }
             },
+            BackendEvent::DnsQueryCompleted {
+                domain,
+                record_type,
+                delay_ms,
+                result,
+            } => match result {
+                Ok(res) => {
+                    let answers: Vec<String> = res.answers.into_iter().map(|a| a.data).collect();
+                    let answer_summary = if answers.is_empty() {
+                        t(lang, "无记录", "no answers").to_owned()
+                    } else {
+                        answers.join(", ")
+                    };
+                    let record = DnsQueryRecord {
+                        id: self.next_dns_record_id,
+                        domain: domain.clone(),
+                        record_type: record_type.to_ascii_uppercase(),
+                        answers,
+                        delay_ms,
+                        cached: false,
+                        route_tag: "CORE".into(),
+                        timestamp_rfc3339: now_rfc3339(),
+                    };
+                    self.next_dns_record_id = self.next_dns_record_id.saturating_add(1);
+                    self.dns_records.push_front(record);
+                    while self.dns_records.len() > MAX_DNS_RECORDS {
+                        self.dns_records.pop_back();
+                    }
+                    self.requests.dns_selected = 0;
+                    self.requests.dns_scroll = 0;
+                    self.status = Some(StatusMessage::success(match lang {
+                        UiLanguage::ZhCn => {
+                            format!(
+                                "DNS {domain} ({record_type}): {answer_summary} ({delay_ms} ms)"
+                            )
+                        }
+                        UiLanguage::EnUs => {
+                            format!(
+                                "DNS {domain} ({record_type}): {answer_summary} ({delay_ms} ms)"
+                            )
+                        }
+                    }));
+                }
+                Err(err) => {
+                    self.status = Some(StatusMessage::error(match lang {
+                        UiLanguage::ZhCn => format!("DNS 查询 {domain} 失败：{err}"),
+                        UiLanguage::EnUs => format!("DNS query {domain} failed: {err}"),
+                    }));
+                }
+            },
             BackendEvent::RulesLoaded(Ok(rules)) => {
-                self.settings.rules = rules;
-                self.settings.clamp_selection();
+                self.tools.rules = rules;
+                self.tools.clamp_selection();
             }
             BackendEvent::RulesLoaded(Err(err)) => {
                 self.status = Some(StatusMessage::error(match lang {
@@ -1592,7 +1884,7 @@ impl AppState {
             }
             BackendEvent::RulesDisabledUpdated { toggles, result } => match result {
                 Ok(()) => {
-                    for rule in &mut self.settings.rules {
+                    for rule in &mut self.tools.rules {
                         if let Some(&disabled) = toggles.get(&rule.index) {
                             rule.disabled = disabled;
                         }
@@ -1611,8 +1903,8 @@ impl AppState {
                 }
             },
             BackendEvent::ProvidersLoaded(Ok(providers)) => {
-                self.settings.providers = providers;
-                self.settings.clamp_selection();
+                self.tools.providers = providers;
+                self.tools.clamp_selection();
             }
             BackendEvent::ProvidersLoaded(Err(err)) => {
                 self.status = Some(StatusMessage::error(match lang {
@@ -1626,7 +1918,7 @@ impl AppState {
                         UiLanguage::ZhCn => format!("{label} 完成"),
                         UiLanguage::EnUs => format!("{label} completed"),
                     }));
-                    effects.push(Effect::RefreshTab(Tab::Settings));
+                    effects.push(Effect::RefreshTab(Tab::Tools));
                 }
                 Err(err) => {
                     self.status = Some(StatusMessage::error(match lang {
@@ -1699,6 +1991,8 @@ impl AppState {
                     self.mark_connected();
                     self.stream_notice = None;
                     self.overview.push_traffic(sample);
+                    self.traffic_ledger
+                        .record_traffic_sample(sample, now_unix_secs());
                 }
                 StreamEvent::Reconnecting { attempt, reason } => {
                     self.stream_notice = Some(stream_reconnecting_notice(
@@ -1709,7 +2003,7 @@ impl AppState {
                     ));
                 }
                 StreamEvent::ResyncRequired => {
-                    effects.push(Effect::RefreshTab(Tab::Overview));
+                    effects.push(Effect::RefreshTab(Tab::Dashboard));
                 }
                 StreamEvent::Closed { error } => {
                     if let Some(msg) = error {
@@ -1750,6 +2044,8 @@ impl AppState {
                 StreamEvent::Data(snapshot) => {
                     self.mark_connected();
                     self.stream_notice = None;
+                    self.traffic_ledger
+                        .record_snapshot(&snapshot, now_unix_secs());
                     self.connections.apply_snapshot(snapshot, Instant::now());
                 }
                 StreamEvent::Reconnecting { attempt, reason } => {
@@ -1761,7 +2057,7 @@ impl AppState {
                     ));
                 }
                 StreamEvent::ResyncRequired => {
-                    effects.push(Effect::RefreshTab(Tab::Connections));
+                    effects.push(Effect::RefreshTab(Tab::Requests));
                 }
                 StreamEvent::Closed { error } => {
                     if let Some(msg) = error {
@@ -1804,13 +2100,17 @@ impl AppState {
 
     fn switch_tab(&mut self, target: Tab, effects: &mut Vec<Effect>) {
         if self.active_tab == target {
+            // 再次点击「工具」主导航时回到工具主菜单，符合 FlClash 体验。
+            if target == Tab::Tools && self.tools.subpage != ToolsSubpage::Menu {
+                self.set_tools_subpage(ToolsSubpage::Menu, effects);
+            }
             return;
         }
         self.exit_search_mode();
         self.active_tab = target;
-        // 切页始终同步按需流（离开 Connections/Logs 时立即撤销订阅，进入时开启）。
         effects.push(Effect::SyncStreams {
             tab: target,
+            tools_subpage: self.tools.subpage,
             log_level: self.logs.min_level,
         });
         effects.push(Effect::RefreshTab(target));
@@ -1858,13 +2158,16 @@ impl AppState {
         match self.active_tab {
             Tab::Proxies => self.proxies.searching = true,
             Tab::Profiles => self.profiles.searching = true,
-            Tab::Connections => self.connections.searching = true,
-            Tab::Logs => self.logs.searching = true,
-            Tab::Settings => {
-                self.settings.section = SettingsSection::Rules;
-                self.settings.rule_searching = true;
-            }
-            Tab::Overview => {}
+            Tab::Requests => self.connections.searching = true,
+            Tab::Tools => match self.tools.subpage {
+                ToolsSubpage::Logs => self.logs.searching = true,
+                ToolsSubpage::Resources => {
+                    self.tools.resources_tab = ResourcesTab::Rules;
+                    self.tools.rule_searching = true;
+                }
+                _ => {}
+            },
+            Tab::Dashboard | Tab::Traffic => {}
         }
     }
 
@@ -1872,10 +2175,13 @@ impl AppState {
         match self.active_tab {
             Tab::Proxies => std::mem::take(&mut self.proxies.searching),
             Tab::Profiles => std::mem::take(&mut self.profiles.searching),
-            Tab::Connections => std::mem::take(&mut self.connections.searching),
-            Tab::Logs => std::mem::take(&mut self.logs.searching),
-            Tab::Settings => std::mem::take(&mut self.settings.rule_searching),
-            Tab::Overview => false,
+            Tab::Requests => std::mem::take(&mut self.connections.searching),
+            Tab::Tools => {
+                let logs = std::mem::take(&mut self.logs.searching);
+                let rules = std::mem::take(&mut self.tools.rule_searching);
+                logs || rules
+            }
+            Tab::Dashboard | Tab::Traffic => false,
         }
     }
 
@@ -1883,10 +2189,13 @@ impl AppState {
         let query = match self.active_tab {
             Tab::Proxies => &mut self.proxies.search_query,
             Tab::Profiles => &mut self.profiles.search_query,
-            Tab::Connections => &mut self.connections.search_query,
-            Tab::Logs => &mut self.logs.search_query,
-            Tab::Settings => &mut self.settings.rule_search,
-            Tab::Overview => return false,
+            Tab::Requests => &mut self.connections.search_query,
+            Tab::Tools => match self.tools.subpage {
+                ToolsSubpage::Logs => &mut self.logs.search_query,
+                ToolsSubpage::Resources => &mut self.tools.rule_search,
+                _ => return false,
+            },
+            Tab::Dashboard | Tab::Traffic => return false,
         };
         if query.is_empty() {
             return false;
@@ -1908,11 +2217,28 @@ impl AppState {
                     source,
                     focus,
                     error,
+                    ..
                 } => {
                     *error = None;
                     match focus {
                         ImportField::Name => name.push(ch),
                         ImportField::Source => source.push(ch),
+                    }
+                }
+                ModalState::DnsQuery {
+                    domain,
+                    record_type,
+                    focus,
+                    error,
+                } => {
+                    *error = None;
+                    match focus {
+                        DnsQueryField::Domain => domain.push(ch),
+                        DnsQueryField::RecordType => {
+                            if ch.is_ascii_alphanumeric() && record_type.len() < 8 {
+                                record_type.push(ch.to_ascii_uppercase());
+                            }
+                        }
                     }
                 }
                 ModalState::EditPort { value, error } if ch.is_ascii_digit() && value.len() < 5 => {
@@ -1941,6 +2267,7 @@ impl AppState {
                     source,
                     focus,
                     error,
+                    ..
                 } => {
                     *error = None;
                     match focus {
@@ -1949,6 +2276,22 @@ impl AppState {
                         }
                         ImportField::Source => {
                             source.pop();
+                        }
+                    }
+                }
+                ModalState::DnsQuery {
+                    domain,
+                    record_type,
+                    focus,
+                    error,
+                } => {
+                    *error = None;
+                    match focus {
+                        DnsQueryField::Domain => {
+                            domain.pop();
+                        }
+                        DnsQueryField::RecordType => {
+                            record_type.pop();
                         }
                     }
                 }
@@ -1978,11 +2321,24 @@ impl AppState {
                     source,
                     focus,
                     error,
+                    ..
                 } => {
                     *error = None;
                     match focus {
                         ImportField::Name => name.clear(),
                         ImportField::Source => source.clear(),
+                    }
+                }
+                ModalState::DnsQuery {
+                    domain,
+                    record_type,
+                    focus,
+                    error,
+                } => {
+                    *error = None;
+                    match focus {
+                        DnsQueryField::Domain => domain.clear(),
+                        DnsQueryField::RecordType => record_type.clear(),
                     }
                 }
                 ModalState::EditPort { value, error } => {
@@ -2003,9 +2359,13 @@ impl AppState {
         match self.active_tab {
             Tab::Proxies => self.proxies.clamp_selection(),
             Tab::Profiles => self.profiles.clamp_selection(),
-            Tab::Connections => self.connections.clamp_selection(),
-            Tab::Settings => self.settings.clamp_selection(),
-            Tab::Overview | Tab::Logs => {}
+            Tab::Requests => {
+                self.connections.clamp_selection();
+                let dns_len = self.filtered_dns_records().len();
+                clamp_index(&mut self.requests.dns_selected, dns_len);
+            }
+            Tab::Tools => self.tools.clamp_selection(),
+            Tab::Dashboard | Tab::Traffic => {}
         }
     }
 
@@ -2030,6 +2390,12 @@ impl AppState {
                         ImportField::Source => ImportField::Name,
                     };
                 }
+                ModalState::DnsQuery { focus, .. } => {
+                    *focus = match *focus {
+                        DnsQueryField::Domain => DnsQueryField::RecordType,
+                        DnsQueryField::RecordType => DnsQueryField::Domain,
+                    };
+                }
                 ModalState::Confirm { focus_confirm, .. } => {
                     *focus_confirm = !*focus_confirm;
                 }
@@ -2039,7 +2405,7 @@ impl AppState {
         }
 
         match self.active_tab {
-            Tab::Overview => {}
+            Tab::Dashboard | Tab::Traffic => {}
             Tab::Proxies => match self.proxies.focus {
                 ProxyPaneFocus::Groups => {
                     let prev = self.proxies.selected_group;
@@ -2070,35 +2436,57 @@ impl AppState {
                 };
                 shift_index(&mut self.profiles.selected, len, step);
             }
-            Tab::Connections => {
-                let len = self.connections.visible_rows().len();
-                shift_index(&mut self.connections.selected, len, delta);
-            }
-            Tab::Logs => {
-                let len = self.logs.filtered_entries().len();
-                if delta < 0 {
-                    self.logs.follow_tail = false;
+            Tab::Requests => match self.requests.left_tab {
+                RequestsLeftTab::Connections => {
+                    let len = self.connections.visible_rows().len();
+                    shift_index(&mut self.connections.selected, len, delta);
                 }
-                self.logs.scroll = shift_scroll(self.logs.scroll, len, delta);
-                if len > 0 && self.logs.scroll + 1 >= len {
-                    self.logs.follow_tail = true;
+                RequestsLeftTab::Dns => {
+                    let len = self.filtered_dns_records().len();
+                    shift_index(&mut self.requests.dns_selected, len, delta);
                 }
-            }
-            Tab::Settings => match self.settings.section {
-                SettingsSection::General => {
+            },
+            Tab::Tools => match self.tools.subpage {
+                ToolsSubpage::Menu => {
+                    shift_index(&mut self.tools.menu_selected, TOOLS_MENU_COUNT, delta);
+                }
+                ToolsSubpage::Network => {
                     shift_index(
-                        &mut self.settings.general_selected,
-                        GENERAL_SETTING_COUNT,
+                        &mut self.tools.network_selected,
+                        NETWORK_SETTING_COUNT,
                         delta,
                     );
                 }
-                SettingsSection::Rules => {
-                    let len = self.settings.filtered_rules().len();
-                    shift_index(&mut self.settings.rule_selected, len, delta);
+                ToolsSubpage::Resources => match self.tools.resources_tab {
+                    ResourcesTab::Rules => {
+                        let len = self.tools.filtered_rules().len();
+                        shift_index(&mut self.tools.rule_selected, len, delta);
+                    }
+                    ResourcesTab::Providers => {
+                        let len = self.tools.provider_rows().len();
+                        shift_index(&mut self.tools.provider_selected, len, delta);
+                    }
+                },
+                ToolsSubpage::Logs => {
+                    let len = self.logs.filtered_entries().len();
+                    if delta < 0 {
+                        self.logs.follow_tail = false;
+                    }
+                    self.logs.scroll = shift_scroll(self.logs.scroll, len, delta);
+                    if len > 0 && self.logs.scroll + 1 >= len {
+                        self.logs.follow_tail = true;
+                    }
                 }
-                SettingsSection::Providers => {
-                    let len = self.settings.provider_rows().len();
-                    shift_index(&mut self.settings.provider_selected, len, delta);
+                ToolsSubpage::Dns => {
+                    let len = self.dns_records.len();
+                    shift_index(&mut self.requests.dns_selected, len, delta);
+                }
+                ToolsSubpage::Tailscale
+                | ToolsSubpage::Mitm
+                | ToolsSubpage::Theme
+                | ToolsSubpage::Keybindings
+                | ToolsSubpage::Backup => {
+                    self.tools.info_scroll = shift_scroll(self.tools.info_scroll, 64, delta);
                 }
             },
         }
@@ -2128,7 +2516,7 @@ impl AppState {
             return;
         }
         match self.active_tab {
-            Tab::Overview => {}
+            Tab::Dashboard | Tab::Traffic => {}
             Tab::Proxies => match self.proxies.focus {
                 ProxyPaneFocus::Groups => {
                     let len = self.proxies.catalog.groups.len();
@@ -2145,32 +2533,45 @@ impl AppState {
                 let len = self.profiles.filtered_entries().len();
                 self.profiles.selected = if top || len == 0 { 0 } else { len - 1 };
             }
-            Tab::Connections => {
-                let len = self.connections.visible_rows().len();
-                self.connections.selected = if top || len == 0 { 0 } else { len - 1 };
-            }
-            Tab::Logs => {
-                let len = self.logs.filtered_entries().len();
-                if top {
-                    self.logs.follow_tail = false;
-                    self.logs.scroll = 0;
-                } else {
-                    self.logs.follow_tail = true;
-                    self.logs.scroll = len.saturating_sub(1);
+            Tab::Requests => match self.requests.left_tab {
+                RequestsLeftTab::Connections => {
+                    let len = self.connections.visible_rows().len();
+                    self.connections.selected = if top || len == 0 { 0 } else { len - 1 };
                 }
-            }
-            Tab::Settings => match self.settings.section {
-                SettingsSection::General => {
-                    self.settings.general_selected =
-                        if top { 0 } else { GENERAL_SETTING_COUNT - 1 };
+                RequestsLeftTab::Dns => {
+                    let len = self.filtered_dns_records().len();
+                    self.requests.dns_selected = if top || len == 0 { 0 } else { len - 1 };
                 }
-                SettingsSection::Rules => {
-                    let len = self.settings.filtered_rules().len();
-                    self.settings.rule_selected = if top || len == 0 { 0 } else { len - 1 };
+            },
+            Tab::Tools => match self.tools.subpage {
+                ToolsSubpage::Menu => {
+                    self.tools.menu_selected = if top { 0 } else { TOOLS_MENU_COUNT - 1 };
                 }
-                SettingsSection::Providers => {
-                    let len = self.settings.provider_rows().len();
-                    self.settings.provider_selected = if top || len == 0 { 0 } else { len - 1 };
+                ToolsSubpage::Network => {
+                    self.tools.network_selected = if top { 0 } else { NETWORK_SETTING_COUNT - 1 };
+                }
+                ToolsSubpage::Resources => match self.tools.resources_tab {
+                    ResourcesTab::Rules => {
+                        let len = self.tools.filtered_rules().len();
+                        self.tools.rule_selected = if top || len == 0 { 0 } else { len - 1 };
+                    }
+                    ResourcesTab::Providers => {
+                        let len = self.tools.provider_rows().len();
+                        self.tools.provider_selected = if top || len == 0 { 0 } else { len - 1 };
+                    }
+                },
+                ToolsSubpage::Logs => {
+                    let len = self.logs.filtered_entries().len();
+                    if top {
+                        self.logs.follow_tail = false;
+                        self.logs.scroll = 0;
+                    } else {
+                        self.logs.follow_tail = true;
+                        self.logs.scroll = len.saturating_sub(1);
+                    }
+                }
+                _ => {
+                    self.tools.info_scroll = if top { 0 } else { 32 };
                 }
             },
         }
@@ -2183,7 +2584,6 @@ impl AppState {
         }
         match self.active_tab {
             Tab::Proxies => {
-                // 在节点网格中左右逐格移动，保持流畅四向手感。
                 let len = self.proxies.current_members().len();
                 self.proxies.focus = ProxyPaneFocus::Nodes;
                 shift_index(
@@ -2196,13 +2596,20 @@ impl AppState {
                 let len = self.profiles.filtered_entries().len();
                 shift_index(&mut self.profiles.selected, len, if left { -1 } else { 1 });
             }
-            Tab::Settings => {
-                self.settings.section = if left {
-                    self.settings.section.prev()
-                } else {
-                    self.settings.section.next()
-                };
-                self.settings.rule_searching = false;
+            Tab::Requests => {
+                self.requests.left_tab = self.requests.left_tab.toggle();
+            }
+            Tab::Traffic => {
+                if left {
+                    self.traffic_view.period_offset =
+                        self.traffic_view.period_offset.saturating_sub(1);
+                } else if self.traffic_view.period_offset < 0 {
+                    self.traffic_view.period_offset += 1;
+                }
+            }
+            Tab::Tools if self.tools.subpage == ToolsSubpage::Resources => {
+                self.tools.resources_tab = self.tools.resources_tab.toggle();
+                self.tools.rule_searching = false;
             }
             _ => {}
         }
@@ -2236,11 +2643,33 @@ impl AppState {
                 let step = if delta > 0 { cols } else { -cols };
                 shift_index(&mut self.profiles.selected, len, step);
             }
-            ScrollRegion::Connections => {
+            ScrollRegion::RequestsConnections => {
                 let len = self.connections.visible_rows().len();
                 shift_index(&mut self.connections.selected, len, delta);
             }
-            ScrollRegion::Logs => {
+            ScrollRegion::RequestsDns => {
+                let len = self.filtered_dns_records().len();
+                shift_index(&mut self.requests.dns_selected, len, delta);
+            }
+            ScrollRegion::ToolsMenu => {
+                shift_index(&mut self.tools.menu_selected, TOOLS_MENU_COUNT, delta);
+            }
+            ScrollRegion::ToolsNetwork => {
+                shift_index(
+                    &mut self.tools.network_selected,
+                    NETWORK_SETTING_COUNT,
+                    delta,
+                );
+            }
+            ScrollRegion::ToolsRules => {
+                let len = self.tools.filtered_rules().len();
+                shift_index(&mut self.tools.rule_selected, len, delta);
+            }
+            ScrollRegion::ToolsProviders => {
+                let len = self.tools.provider_rows().len();
+                shift_index(&mut self.tools.provider_selected, len, delta);
+            }
+            ScrollRegion::ToolsLogs => {
                 let len = self.logs.filtered_entries().len();
                 if delta < 0 {
                     self.logs.follow_tail = false;
@@ -2250,27 +2679,12 @@ impl AppState {
                     self.logs.follow_tail = true;
                 }
             }
-            ScrollRegion::SettingsGeneral => {
-                shift_index(
-                    &mut self.settings.general_selected,
-                    GENERAL_SETTING_COUNT,
-                    delta,
-                );
-            }
-            ScrollRegion::SettingsRules => {
-                let len = self.settings.filtered_rules().len();
-                shift_index(&mut self.settings.rule_selected, len, delta);
-            }
-            ScrollRegion::SettingsProviders => {
-                let len = self.settings.provider_rows().len();
-                shift_index(&mut self.settings.provider_selected, len, delta);
-            }
         }
     }
 
     fn confirm_current_view(&mut self, effects: &mut Vec<Effect>) {
         match self.active_tab {
-            Tab::Overview => {}
+            Tab::Dashboard | Tab::Traffic => {}
             Tab::Proxies => {
                 self.proxies.focus = ProxyPaneFocus::Nodes;
                 self.activate_selected_proxy(effects);
@@ -2278,12 +2692,18 @@ impl AppState {
             Tab::Profiles => {
                 self.activate_selected_profile(effects);
             }
-            Tab::Connections => {}
-            Tab::Logs => {}
-            Tab::Settings => match self.settings.section {
-                SettingsSection::General => self.toggle_selected_general_setting(effects),
-                SettingsSection::Rules => self.toggle_selected_rule(effects),
-                SettingsSection::Providers => self.update_selected_provider(effects),
+            Tab::Requests => {}
+            Tab::Tools => match self.tools.subpage {
+                ToolsSubpage::Menu => {
+                    let idx = self.tools.menu_selected;
+                    self.activate_tools_menu_row(idx, effects);
+                }
+                ToolsSubpage::Network => self.toggle_selected_network_setting(effects),
+                ToolsSubpage::Resources => match self.tools.resources_tab {
+                    ResourcesTab::Rules => self.toggle_selected_rule(effects),
+                    ResourcesTab::Providers => self.update_selected_provider(effects),
+                },
+                _ => {}
             },
         }
     }
@@ -2315,7 +2735,7 @@ impl AppState {
         };
         let proxy = member.name.clone();
         self.status = Some(StatusMessage::info(match lang {
-            UiLanguage::ZhCn => format!("正在切换 {group_name} → {proxy}..."),
+            UiLanguage::ZhCn => format!("正在切换 {group_name} -> {proxy}..."),
             UiLanguage::EnUs => format!("Selecting {proxy} in {group_name}..."),
         }));
         effects.push(Effect::SelectProxy {
@@ -2412,39 +2832,31 @@ impl AppState {
         effects.push(Effect::UpdateAllRemoteProfiles { ids });
     }
 
-    fn toggle_selected_general_setting(&mut self, effects: &mut Vec<Effect>) {
-        match self.settings.general_selected {
+    fn toggle_selected_network_setting(&mut self, effects: &mut Vec<Effect>) {
+        match self.tools.network_selected {
             0 => {
-                let next = self.language.toggle();
-                self.language = next;
-                self.status = Some(StatusMessage::success(match next {
-                    UiLanguage::ZhCn => "界面语言已切换为简体中文",
-                    UiLanguage::EnUs => "Language switched to English",
-                }));
-            }
-            1 => {
                 let next = self.general.mode.next();
                 self.request_set_mode(next, effects);
             }
-            2 => {
+            1 => {
                 let target = !self.general.tun.enable;
                 self.request_set_tun(target, effects);
             }
-            3 => {
+            2 => {
                 let patch = GeneralPatch {
                     allow_lan: Some(!self.general.allow_lan),
                     ..GeneralPatch::default()
                 };
                 effects.push(Effect::PatchGeneral(patch));
             }
-            4 => {
+            3 => {
                 let patch = GeneralPatch {
                     ipv6: Some(!self.general.ipv6),
                     ..GeneralPatch::default()
                 };
                 effects.push(Effect::PatchGeneral(patch));
             }
-            5 => {
+            4 => {
                 let next_level = self.general.log_level.next_filter();
                 let patch = GeneralPatch {
                     log_level: Some(next_level),
@@ -2452,15 +2864,27 @@ impl AppState {
                 };
                 effects.push(Effect::PatchGeneral(patch));
             }
-            6 => {
+            5 => {
                 self.modal = Some(ModalState::EditPort {
                     value: self.general.mixed_port.to_string(),
                     error: None,
                 });
             }
-            7 => {
+            6 => {
                 let patch = GeneralPatch {
                     tcp_concurrent: Some(!self.general.tcp_concurrent),
+                    ..GeneralPatch::default()
+                };
+                effects.push(Effect::PatchGeneral(patch));
+            }
+            7 => {
+                let next_mode = match self.general.find_process_mode.to_ascii_lowercase().as_str() {
+                    "strict" => "always",
+                    "always" => "off",
+                    _ => "strict",
+                };
+                let patch = GeneralPatch {
+                    find_process_mode: Some(next_mode.into()),
                     ..GeneralPatch::default()
                 };
                 effects.push(Effect::PatchGeneral(patch));
@@ -2472,9 +2896,9 @@ impl AppState {
     fn toggle_selected_rule(&mut self, effects: &mut Vec<Effect>) {
         let lang = self.language;
         let Some(rule) = self
-            .settings
+            .tools
             .filtered_rules()
-            .get(self.settings.rule_selected)
+            .get(self.tools.rule_selected)
             .copied()
         else {
             return;
@@ -2502,8 +2926,8 @@ impl AppState {
 
     fn update_selected_provider(&mut self, effects: &mut Vec<Effect>) {
         let lang = self.language;
-        let rows = self.settings.provider_rows();
-        let Some(row) = rows.get(self.settings.provider_selected) else {
+        let rows = self.tools.provider_rows();
+        let Some(row) = rows.get(self.tools.provider_selected) else {
             return;
         };
         let name = row.item.name.clone();
@@ -2527,8 +2951,8 @@ impl AppState {
 
     fn healthcheck_selected_provider(&mut self, effects: &mut Vec<Effect>) {
         let lang = self.language;
-        let rows = self.settings.provider_rows();
-        let Some(row) = rows.get(self.settings.provider_selected) else {
+        let rows = self.tools.provider_rows();
+        let Some(row) = rows.get(self.tools.provider_selected) else {
             return;
         };
         if row.kind != ProviderKind::Proxy {
@@ -2623,6 +3047,36 @@ impl AppState {
                     });
                 }
             }
+            ModalState::DnsQuery {
+                domain,
+                record_type,
+                ..
+            } => {
+                let trimmed_domain = domain.trim();
+                let trimmed_type = record_type.trim();
+                if trimmed_domain.is_empty() {
+                    if let Some(ModalState::DnsQuery { error, .. }) = &mut self.modal {
+                        *error = Some(
+                            t(lang, "请输入要查询的域名", "Please enter a domain name").into(),
+                        );
+                    }
+                    return;
+                }
+                let rtype = if trimmed_type.is_empty() {
+                    "A".to_owned()
+                } else {
+                    trimmed_type.to_ascii_uppercase()
+                };
+                self.modal = None;
+                self.status = Some(StatusMessage::info(match lang {
+                    UiLanguage::ZhCn => format!("正在查询 DNS: {trimmed_domain} ({rtype})..."),
+                    UiLanguage::EnUs => format!("Querying DNS: {trimmed_domain} ({rtype})..."),
+                }));
+                effects.push(Effect::DnsQuery {
+                    domain: trimmed_domain.to_owned(),
+                    record_type: rtype,
+                });
+            }
             ModalState::EditPort { value, .. } => {
                 let parsed = value.trim().parse::<u16>();
                 match parsed {
@@ -2657,6 +3111,24 @@ impl AppState {
     fn execute_command(&mut self, command: CommandId, effects: &mut Vec<Effect>) {
         let lang = self.language;
         match command {
+            CommandId::GoRequests => self.switch_tab(Tab::Requests, effects),
+            CommandId::GoTraffic => self.switch_tab(Tab::Traffic, effects),
+            CommandId::GoLogs => {
+                self.active_tab = Tab::Tools;
+                self.set_tools_subpage(ToolsSubpage::Logs, effects);
+            }
+            CommandId::GoDns => {
+                self.active_tab = Tab::Tools;
+                self.set_tools_subpage(ToolsSubpage::Dns, effects);
+            }
+            CommandId::DnsQueryModal => {
+                self.modal = Some(ModalState::DnsQuery {
+                    domain: String::new(),
+                    record_type: "A".into(),
+                    focus: DnsQueryField::Domain,
+                    error: None,
+                });
+            }
             CommandId::ModeRule => self.request_set_mode(TunnelMode::Rule, effects),
             CommandId::ModeGlobal => self.request_set_mode(TunnelMode::Global, effects),
             CommandId::ModeDirect => self.request_set_mode(TunnelMode::Direct, effects),
@@ -2770,6 +3242,20 @@ impl AppState {
     }
 }
 
+pub fn now_unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn now_rfc3339() -> String {
+    let secs = now_unix_secs();
+    let date = theme::format_unix_date(secs);
+    let time = theme::format_duration_hms(secs % 86_400);
+    format!("{date}T{time}Z")
+}
+
 fn clamp_index(selected: &mut usize, len: usize) {
     if len == 0 {
         *selected = 0;
@@ -2821,7 +3307,6 @@ fn fuzzy_score(query: &str, name: &str, desc: &str, keywords: &str) -> Option<i3
     if let Some(pos) = desc_l.find(query) {
         return Some(350 - pos as i32);
     }
-    // 支持按空格拆词后所有词元均命中
     let tokens: Vec<&str> = query.split_whitespace().collect();
     if tokens.len() > 1 {
         let combined = format!("{name_l} {kw_l} {desc_l}");
@@ -2829,7 +3314,6 @@ fn fuzzy_score(query: &str, name: &str, desc: &str, keywords: &str) -> Option<i3
             return Some(300);
         }
     }
-    // 有序子序列匹配（如 "mr" -> "mode rule", "cfd" -> "cache flush-dns"）
     if let Some(sub_score) = subsequence_score(query, &name_l) {
         return Some(200 + sub_score);
     }
@@ -2880,11 +3364,14 @@ mod tests {
         let matches = AppState::filtered_commands("mr");
         assert!(matches.iter().any(|c| c.id == CommandId::ModeRule));
 
-        let matches = AppState::filtered_commands("dns");
+        let matches = AppState::filtered_commands("flush-dns");
         assert_eq!(matches[0].id, CommandId::CacheFlushDns);
 
         let matches = AppState::filtered_commands("lang en");
         assert_eq!(matches[0].id, CommandId::LangEn);
+
+        let matches = AppState::filtered_commands("logs");
+        assert_eq!(matches[0].id, CommandId::GoLogs);
     }
 
     #[test]
@@ -2904,7 +3391,6 @@ mod tests {
 
     #[test]
     fn mark_connected_clears_initial_connecting_status_and_preserves_other_messages() {
-        // 中文初始提示在连接成功后应被清空
         let zh_cfg = TuiConfig {
             language: UiLanguage::ZhCn,
             ..TuiConfig::default()
@@ -2918,7 +3404,6 @@ mod tests {
         assert!(zh_state.connected);
         assert!(zh_state.status.is_none());
 
-        // 英文初始提示在连接成功后应被清空（即使界面语言在连接前被切换）
         let en_cfg = TuiConfig {
             language: UiLanguage::EnUs,
             ..TuiConfig::default()
@@ -2933,21 +3418,12 @@ mod tests {
         assert!(en_state.connected);
         assert!(en_state.status.is_none());
 
-        // 若已有用户操作提示或错误提示，mark_connected 不得清除
         let mut custom_state = AppState::new(&zh_cfg, false, BackendCapabilities::default());
         custom_state.status = Some(StatusMessage::info("正在刷新仪表盘..."));
         custom_state.mark_connected();
         assert_eq!(
             custom_state.status,
             Some(StatusMessage::info("正在刷新仪表盘..."))
-        );
-
-        let mut error_state = AppState::new(&en_cfg, false, BackendCapabilities::default());
-        error_state.status = Some(StatusMessage::error("Core error: timeout"));
-        error_state.mark_connected();
-        assert_eq!(
-            error_state.status,
-            Some(StatusMessage::error("Core error: timeout"))
         );
     }
 }

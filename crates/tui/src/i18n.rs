@@ -1,59 +1,88 @@
 //! 中英双语系统（`UiLanguage::ZhCn` / `UiLanguage::EnUs`）。
-//! 所有导航项、卡片标题、按钮、状态标签、弹窗、命令面板与底栏提示均经本模块统一提供。
+//! 严格零违禁模糊宽字符，侧栏与页面标签遵循 2 空格呼吸感规范。
 
-use cordtui_domain::{ConnectionSortField, LogLevel, ProxySortOrder, TunnelMode, UiLanguage};
+use cordtui_domain::{
+    ConnectionSortField, LogLevel, ProxySortOrder, TrafficRange, TunnelMode, UiLanguage,
+};
 
-use crate::action::{CommandId, SettingsSection, Tab};
+use crate::action::{CommandId, Tab, ToolsSubpage};
 
-/// 侧边栏标准导航名称（含图标）。
+/// 侧边栏 6 项主导航标签（数字序号 + 固定 2 空格呼吸感，零模糊宽图标）。
 pub fn nav_label(tab: Tab, lang: UiLanguage, compact: bool) -> &'static str {
     match (tab, lang, compact) {
-        (Tab::Overview, UiLanguage::ZhCn, false) => "⊞ 仪表盘",
-        (Tab::Proxies, UiLanguage::ZhCn, false) => "◎ 代理",
-        (Tab::Profiles, UiLanguage::ZhCn, false) => "▤ 配置",
-        (Tab::Connections, UiLanguage::ZhCn, false) => "⇄ 连接",
-        (Tab::Logs, UiLanguage::ZhCn, false) => "☰ 日志",
-        (Tab::Settings, UiLanguage::ZhCn, false) => "⚙ 工具",
+        (Tab::Dashboard, UiLanguage::ZhCn, false) => "1  仪表盘",
+        (Tab::Proxies, UiLanguage::ZhCn, false) => "2  代理",
+        (Tab::Profiles, UiLanguage::ZhCn, false) => "3  配置",
+        (Tab::Requests, UiLanguage::ZhCn, false) => "4  请求",
+        (Tab::Traffic, UiLanguage::ZhCn, false) => "5  流量统计",
+        (Tab::Tools, UiLanguage::ZhCn, false) => "6  工具",
 
-        (Tab::Overview, UiLanguage::ZhCn, true) => "⊞ 仪表",
-        (Tab::Proxies, UiLanguage::ZhCn, true) => "◎ 代理",
-        (Tab::Profiles, UiLanguage::ZhCn, true) => "▤ 配置",
-        (Tab::Connections, UiLanguage::ZhCn, true) => "⇄ 连接",
-        (Tab::Logs, UiLanguage::ZhCn, true) => "☰ 日志",
-        (Tab::Settings, UiLanguage::ZhCn, true) => "⚙ 工具",
+        (Tab::Dashboard, UiLanguage::ZhCn, true) => "1  仪表",
+        (Tab::Proxies, UiLanguage::ZhCn, true) => "2  代理",
+        (Tab::Profiles, UiLanguage::ZhCn, true) => "3  配置",
+        (Tab::Requests, UiLanguage::ZhCn, true) => "4  请求",
+        (Tab::Traffic, UiLanguage::ZhCn, true) => "5  流量",
+        (Tab::Tools, UiLanguage::ZhCn, true) => "6  工具",
 
-        (Tab::Overview, UiLanguage::EnUs, false) => "⊞ Dashboard",
-        (Tab::Proxies, UiLanguage::EnUs, false) => "◎ Proxies",
-        (Tab::Profiles, UiLanguage::EnUs, false) => "▤ Profiles",
-        (Tab::Connections, UiLanguage::EnUs, false) => "⇄ Connections",
-        (Tab::Logs, UiLanguage::EnUs, false) => "☰ Logs",
-        (Tab::Settings, UiLanguage::EnUs, false) => "⚙ Tools",
+        (Tab::Dashboard, UiLanguage::EnUs, false) => "1  Dashboard",
+        (Tab::Proxies, UiLanguage::EnUs, false) => "2  Proxies",
+        (Tab::Profiles, UiLanguage::EnUs, false) => "3  Profiles",
+        (Tab::Requests, UiLanguage::EnUs, false) => "4  Requests",
+        (Tab::Traffic, UiLanguage::EnUs, false) => "5  Traffic",
+        (Tab::Tools, UiLanguage::EnUs, false) => "6  Tools",
 
-        (Tab::Overview, UiLanguage::EnUs, true) => "⊞ Dash",
-        (Tab::Proxies, UiLanguage::EnUs, true) => "◎ Proxy",
-        (Tab::Profiles, UiLanguage::EnUs, true) => "▤ Prof",
-        (Tab::Connections, UiLanguage::EnUs, true) => "⇄ Conn",
-        (Tab::Logs, UiLanguage::EnUs, true) => "☰ Logs",
-        (Tab::Settings, UiLanguage::EnUs, true) => "⚙ Tool",
+        (Tab::Dashboard, UiLanguage::EnUs, true) => "1  Dash",
+        (Tab::Proxies, UiLanguage::EnUs, true) => "2  Proxy",
+        (Tab::Profiles, UiLanguage::EnUs, true) => "3  Prof",
+        (Tab::Requests, UiLanguage::EnUs, true) => "4  Req",
+        (Tab::Traffic, UiLanguage::EnUs, true) => "5  Stats",
+        (Tab::Tools, UiLanguage::EnUs, true) => "6  Tools",
     }
 }
 
 /// 主画布顶部大标题。
 pub fn page_title(tab: Tab, lang: UiLanguage) -> &'static str {
     match (tab, lang) {
-        (Tab::Overview, UiLanguage::ZhCn) => "仪表盘",
-        (Tab::Proxies, UiLanguage::ZhCn) => "代理节点",
-        (Tab::Profiles, UiLanguage::ZhCn) => "配置订阅",
-        (Tab::Connections, UiLanguage::ZhCn) => "实时连接",
-        (Tab::Logs, UiLanguage::ZhCn) => "运行日志",
-        (Tab::Settings, UiLanguage::ZhCn) => "工具与设置",
+        (Tab::Dashboard, UiLanguage::ZhCn) => "仪表盘",
+        (Tab::Proxies, UiLanguage::ZhCn) => "代理",
+        (Tab::Profiles, UiLanguage::ZhCn) => "配置",
+        (Tab::Requests, UiLanguage::ZhCn) => "请求",
+        (Tab::Traffic, UiLanguage::ZhCn) => "流量统计",
+        (Tab::Tools, UiLanguage::ZhCn) => "工具",
 
-        (Tab::Overview, UiLanguage::EnUs) => "Dashboard",
+        (Tab::Dashboard, UiLanguage::EnUs) => "Dashboard",
         (Tab::Proxies, UiLanguage::EnUs) => "Proxies",
         (Tab::Profiles, UiLanguage::EnUs) => "Profiles",
-        (Tab::Connections, UiLanguage::EnUs) => "Connections",
-        (Tab::Logs, UiLanguage::EnUs) => "Logs",
-        (Tab::Settings, UiLanguage::EnUs) => "Tools & Settings",
+        (Tab::Requests, UiLanguage::EnUs) => "Requests",
+        (Tab::Traffic, UiLanguage::EnUs) => "Traffic",
+        (Tab::Tools, UiLanguage::EnUs) => "Tools",
+    }
+}
+
+/// Tools 二级子页标题。
+pub fn tools_subpage_title(subpage: ToolsSubpage, lang: UiLanguage) -> &'static str {
+    match (subpage, lang) {
+        (ToolsSubpage::Menu, UiLanguage::ZhCn) => "工具",
+        (ToolsSubpage::Resources, UiLanguage::ZhCn) => "资源管理",
+        (ToolsSubpage::Network, UiLanguage::ZhCn) => "网络设置",
+        (ToolsSubpage::Dns, UiLanguage::ZhCn) => "DNS 工具",
+        (ToolsSubpage::Logs, UiLanguage::ZhCn) => "运行日志",
+        (ToolsSubpage::Tailscale, UiLanguage::ZhCn) => "Tailscale 组网",
+        (ToolsSubpage::Mitm, UiLanguage::ZhCn) => "MITM 抓包",
+        (ToolsSubpage::Theme, UiLanguage::ZhCn) => "外观主题",
+        (ToolsSubpage::Keybindings, UiLanguage::ZhCn) => "快捷键管理",
+        (ToolsSubpage::Backup, UiLanguage::ZhCn) => "备份与恢复",
+
+        (ToolsSubpage::Menu, UiLanguage::EnUs) => "Tools",
+        (ToolsSubpage::Resources, UiLanguage::EnUs) => "Resources",
+        (ToolsSubpage::Network, UiLanguage::EnUs) => "Network",
+        (ToolsSubpage::Dns, UiLanguage::EnUs) => "DNS Tools",
+        (ToolsSubpage::Logs, UiLanguage::EnUs) => "Logs",
+        (ToolsSubpage::Tailscale, UiLanguage::EnUs) => "Tailscale",
+        (ToolsSubpage::Mitm, UiLanguage::EnUs) => "MITM Capture",
+        (ToolsSubpage::Theme, UiLanguage::EnUs) => "Theme",
+        (ToolsSubpage::Keybindings, UiLanguage::EnUs) => "Keybindings",
+        (ToolsSubpage::Backup, UiLanguage::EnUs) => "Backup & Restore",
     }
 }
 
@@ -94,14 +123,14 @@ pub fn conn_sort_label(sort: ConnectionSortField, lang: UiLanguage) -> &'static 
     }
 }
 
-pub fn settings_section_label(section: SettingsSection, lang: UiLanguage) -> &'static str {
-    match (section, lang) {
-        (SettingsSection::General, UiLanguage::ZhCn) => "常规设置",
-        (SettingsSection::Rules, UiLanguage::ZhCn) => "规则列表",
-        (SettingsSection::Providers, UiLanguage::ZhCn) => "资源管理",
-        (SettingsSection::General, UiLanguage::EnUs) => "General",
-        (SettingsSection::Rules, UiLanguage::EnUs) => "Rules",
-        (SettingsSection::Providers, UiLanguage::EnUs) => "Providers",
+pub fn traffic_range_label(range: TrafficRange, lang: UiLanguage) -> &'static str {
+    match (range, lang) {
+        (TrafficRange::Day, UiLanguage::ZhCn) => "日",
+        (TrafficRange::Week, UiLanguage::ZhCn) => "周",
+        (TrafficRange::Month, UiLanguage::ZhCn) => "月",
+        (TrafficRange::Day, UiLanguage::EnUs) => "Day",
+        (TrafficRange::Week, UiLanguage::EnUs) => "Week",
+        (TrafficRange::Month, UiLanguage::EnUs) => "Month",
     }
 }
 
@@ -117,6 +146,11 @@ pub fn log_level_label(level: LogLevel) -> &'static str {
 
 pub fn command_description(id: CommandId, lang: UiLanguage) -> &'static str {
     match (id, lang) {
+        (CommandId::GoRequests, UiLanguage::ZhCn) => "打开请求工作台（实时连接 / DNS / 热点主机）",
+        (CommandId::GoTraffic, UiLanguage::ZhCn) => "打开流量统计大屏（日/周/月与三榜排行）",
+        (CommandId::GoLogs, UiLanguage::ZhCn) => "打开工具 -> 核心 -> 运行日志（按需订阅）",
+        (CommandId::GoDns, UiLanguage::ZhCn) => "打开工具 -> 核心 -> DNS 面板",
+        (CommandId::DnsQueryModal, UiLanguage::ZhCn) => "发起实时 DNS 解析查询（A / AAAA）",
         (CommandId::ModeRule, UiLanguage::ZhCn) => "切换出站模式为规则（Rule）",
         (CommandId::ModeGlobal, UiLanguage::ZhCn) => "切换出站模式为全局（Global）",
         (CommandId::ModeDirect, UiLanguage::ZhCn) => "切换出站模式为直连（Direct）",
@@ -133,9 +167,16 @@ pub fn command_description(id: CommandId, lang: UiLanguage) -> &'static str {
         (CommandId::LangZh, UiLanguage::ZhCn) => "切换界面语言为简体中文",
         (CommandId::LangEn, UiLanguage::ZhCn) => "切换界面语言为 English",
         (CommandId::LangToggle, UiLanguage::ZhCn) => "在中英文界面之间即时切换",
-        (CommandId::ProbeRefresh, UiLanguage::ZhCn) => "立即刷新出口 IP 与 2×2 服务延迟探针",
+        (CommandId::ProbeRefresh, UiLanguage::ZhCn) => "立即刷新出口 IP 与 2x2 服务延迟探针",
         (CommandId::Quit, UiLanguage::ZhCn) => "退出 cordtui（后台内核保持运行）",
 
+        (CommandId::GoRequests, UiLanguage::EnUs) => {
+            "Open Requests workbench (Conns / DNS / Hosts)"
+        }
+        (CommandId::GoTraffic, UiLanguage::EnUs) => "Open Traffic statistics (Day/Week/Month)",
+        (CommandId::GoLogs, UiLanguage::EnUs) => "Open Tools -> Core -> Logs (on-demand)",
+        (CommandId::GoDns, UiLanguage::EnUs) => "Open Tools -> Core -> DNS panel",
+        (CommandId::DnsQueryModal, UiLanguage::EnUs) => "Run interactive DNS lookup (A / AAAA)",
         (CommandId::ModeRule, UiLanguage::EnUs) => "Switch outbound mode to Rule",
         (CommandId::ModeGlobal, UiLanguage::EnUs) => "Switch outbound mode to Global",
         (CommandId::ModeDirect, UiLanguage::EnUs) => "Switch outbound mode to Direct",
@@ -159,33 +200,55 @@ pub fn command_description(id: CommandId, lang: UiLanguage) -> &'static str {
     }
 }
 
-pub fn bottom_hint(tab: Tab, lang: UiLanguage) -> &'static str {
-    match (tab, lang) {
-        (Tab::Overview, UiLanguage::ZhCn) => "1-6 切页  m 出站模式  T/Space TUN  r 刷新",
-        (Tab::Proxies, UiLanguage::ZhCn) => {
-            "单击节点即切换  [/] 切组  ↑↓←→ 移动  t 单测  T 组测  s 排序  / 搜索  u 取消固定"
+pub fn bottom_hint(tab: Tab, tools_subpage: ToolsSubpage, lang: UiLanguage) -> &'static str {
+    match (tab, tools_subpage, lang) {
+        (Tab::Dashboard, _, UiLanguage::ZhCn) => {
+            "1-6 切页  m 出站模式  T/Space TUN  L 局域网  r 刷新"
         }
-        (Tab::Profiles, UiLanguage::ZhCn) => {
+        (Tab::Proxies, _, UiLanguage::ZhCn) => {
+            "单击切换  [/] 切组  L 定位  t 单测  T 组测  s 排序  / 搜索  u 取消固定"
+        }
+        (Tab::Profiles, _, UiLanguage::ZhCn) => {
             "Enter/双击 激活  a 导入  u 更新  U 全部更新  v 校验  d 删除"
         }
-        (Tab::Connections, UiLanguage::ZhCn) => "s 排序  / 过滤  Space 暂停  x 断开  X 全部断开",
-        (Tab::Logs, UiLanguage::ZhCn) => "Space 暂停  f 级别  / 搜索  c 清空",
-        (Tab::Settings, UiLanguage::ZhCn) => "h/l 切子页  Enter/Space 切换  f 清缓存  g 更新 Geo",
+        (Tab::Requests, _, UiLanguage::ZhCn) => {
+            "h/l 连接与DNS  n DNS查询  s 排序  / 过滤  Space 暂停  x 断开  X 全断"
+        }
+        (Tab::Traffic, _, UiLanguage::ZhCn) => "v 切换日/周/月  [/] 翻页周期  r 刷新快照",
+        (Tab::Tools, ToolsSubpage::Menu, UiLanguage::ZhCn) => {
+            "j/k 移动  Enter/单击 进入子页  1-6 切主页面"
+        }
+        (Tab::Tools, ToolsSubpage::Logs, UiLanguage::ZhCn) => {
+            "Esc 返回工具  Space 暂停  f 级别  / 搜索  c 清空"
+        }
+        (Tab::Tools, ToolsSubpage::Resources, UiLanguage::ZhCn) => {
+            "Esc 返回工具  h/l 规则与提供者  Enter/Space 切换  / 搜索  g 更新Geo"
+        }
+        (Tab::Tools, ToolsSubpage::Dns, UiLanguage::ZhCn) => "Esc 返回工具  n DNS查询  f 清缓存",
+        (Tab::Tools, _, UiLanguage::ZhCn) => "Esc 返回工具  Enter/Space 切换  f 清缓存  g 更新Geo",
 
-        (Tab::Overview, UiLanguage::EnUs) => "1-6 Tab  m Mode  T/Space TUN  r Refresh",
-        (Tab::Proxies, UiLanguage::EnUs) => {
-            "Click to Switch  [/] Group  Arrows Move  t Test  T Test All  s Sort  / Filter  u Unfix"
+        (Tab::Dashboard, _, UiLanguage::EnUs) => "1-6 Tab  m Mode  T/Space TUN  L LAN  r Refresh",
+        (Tab::Proxies, _, UiLanguage::EnUs) => {
+            "Click Switch  [/] Group  L Locate  t Test  T All  s Sort  / Filter  u Unfix"
         }
-        (Tab::Profiles, UiLanguage::EnUs) => {
-            "Enter Activate  a Import  u Update  U Update All  v Validate  d Delete"
+        (Tab::Profiles, _, UiLanguage::EnUs) => {
+            "Enter Activate  a Import  u Update  U All  v Validate  d Delete"
         }
-        (Tab::Connections, UiLanguage::EnUs) => {
-            "s Sort  / Filter  Space Pause  x Close  X Close All"
+        (Tab::Requests, _, UiLanguage::EnUs) => {
+            "h/l Conn/DNS  n DNS Query  s Sort  / Filter  Space Pause  x Close  X All"
         }
-        (Tab::Logs, UiLanguage::EnUs) => "Space Pause  f Level  / Filter  c Clear",
-        (Tab::Settings, UiLanguage::EnUs) => {
-            "h/l Section  Enter/Space Toggle  f Flush Cache  g Update Geo"
+        (Tab::Traffic, _, UiLanguage::EnUs) => "v Day/Week/Month  [/] Prev/Next Period  r Refresh",
+        (Tab::Tools, ToolsSubpage::Menu, UiLanguage::EnUs) => {
+            "j/k Move  Enter/Click Open Subpage  1-6 Switch Page"
         }
+        (Tab::Tools, ToolsSubpage::Logs, UiLanguage::EnUs) => {
+            "Esc Back  Space Pause  f Level  / Filter  c Clear"
+        }
+        (Tab::Tools, ToolsSubpage::Resources, UiLanguage::EnUs) => {
+            "Esc Back  h/l Rules/Providers  Enter/Space Toggle  / Filter  g Geo"
+        }
+        (Tab::Tools, ToolsSubpage::Dns, UiLanguage::EnUs) => "Esc Back  n DNS Query  f Flush Cache",
+        (Tab::Tools, _, UiLanguage::EnUs) => "Esc Back  Enter/Space Toggle  f Flush  g Geo",
     }
 }
 

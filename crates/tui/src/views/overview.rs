@@ -1,8 +1,8 @@
-//! 页面 1：FlClash 风格 4 行黄金卡片网格仪表盘（Dashboard）。
-//! - Row 1 (2:1:1): 状态与出口 IP 卡 + 上传 Braille 波形卡 + 下载 Braille 波形卡
+//! 页面 1：FlClash 1:1 仪表盘（Dashboard — 4 行无硬边框纯色块浮起卡片网格）。
+//! - Row 1 (2:1:1): 状态与出口 IP 卡 + UP 上传 Braille 波形卡 + DN 下载 Braille 波形卡
 //! - Row 2 (2:1:1): 出站三段胶囊卡 + 局域网代理卡 + 虚拟网卡 TUN 卡
-//! - Row 3 (4 等分): 内网 IP/IPv6 卡 + 配置进度卡 + 2×2 服务探针卡 + 内存双色卡
-//! - Row 4 (60:40): 实时连接速览卡 + 2 列策略组快捷卡
+//! - Row 3 (19:26:29:26): 内网 IP/IPv6 卡 + 配置进度卡 + 2x2 服务状态卡 + 内存双色卡
+//! - Row 4 (60:40): 3 胶囊连接/请求/DNS 切换卡 + 2 列策略组快捷卡
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -15,23 +15,24 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::canvas::{Canvas, Line as CanvasLine};
 use ratatui::widgets::{Block, Paragraph};
 
+use crate::action::DashboardActivityTab;
 use crate::hit_map::{HitMap, MouseTarget};
 use crate::i18n::{self, t};
 use crate::state::AppState;
-use crate::theme;
+use crate::theme::{self, icons};
 
 pub fn render(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map: &mut HitMap) {
     if area.height < 6 || area.width < 12 {
         return;
     }
 
-    // 高度充裕时展示完整 4 行黄金卡片网格；极端矮屏自适应压缩行高绝不 panic。
-    let (r1, r2, r3) = if area.height >= 26 {
-        (6, 4, 7)
+    // 无硬边框后每张卡减少 2 行边框占用，在 36~42 行终端上信息密度更均衡通透。
+    let (r1, r2, r3) = if area.height >= 28 {
+        (6, 3, 6)
     } else if area.height >= 20 {
-        (5, 4, 7)
+        (5, 3, 5)
     } else {
-        (4, 3, 4)
+        (4, 2, 4)
     };
 
     let rows = Layout::default()
@@ -53,9 +54,9 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map: 
     }
 }
 
-/// Row 1 (2:1:1)：状态卡（50%） + 上传波形卡（25%） + 下载波形卡（25%）
+/// Row 1 (2:1:1)：状态卡（50%） + UP 上传波形卡（25%） + DN 下载波形卡（25%）
 fn render_row1(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_map: &mut HitMap) {
-    if area.height < 3 || area.width < 12 {
+    if area.height < 2 || area.width < 12 {
         return;
     }
     let cols = Layout::default()
@@ -103,15 +104,15 @@ fn render_row1(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_map: &mu
 
 fn render_status_card(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_map: &mut HitMap) {
     let lang = state.language;
-    let block = theme::card_block(false);
+    let block = theme::card_block();
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if inner.height == 0 || inner.width == 0 {
         return;
     }
 
-    // 右侧预留几何运行徽章区
-    let (content_area, emblem_area) = if inner.width >= 30 {
+    // 右侧预留暖琥珀橙纯色块状态徽章
+    let (content_area, emblem_area) = if inner.width >= 32 {
         let split = Layout::default()
             .direction(Direction::Horizontal)
             .constraints([Constraint::Min(10), Constraint::Length(7)])
@@ -121,24 +122,24 @@ fn render_status_card(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_m
         (inner, None)
     };
 
-    // 第一行：状态 + 运行胶囊 + 右上刷新按钮
+    // 行 1：状态 + 运行绿胶囊 + 右上 [ 刷新 ]
     let top_row = Rect::new(content_area.x, content_area.y, content_area.width, 1);
     let (pill_label, pill_fg, pill_bg) = if state.connected {
         (
-            format!(" ● {} ", t(lang, "运行中", "Running")),
+            format!(" {} {} ", icons::DOT_SOLID, t(lang, "运行中", "Running")),
             theme::TEXT_ON_ACCENT,
             theme::SUCCESS,
         )
     } else {
         (
-            format!(" ○ {} ", t(lang, "离线", "Offline")),
+            format!(" {} {} ", icons::DOT_SOLID, t(lang, "离线", "Offline")),
             theme::TEXT_ON_ACCENT,
             theme::DANGER,
         )
     };
 
-    let refresh_label = " ↻ ";
-    let refresh_w = theme::display_width(refresh_label) as u16;
+    let refresh_label = format!("[ {} ]", t(lang, "刷新", "Refresh"));
+    let refresh_w = theme::display_width(&refresh_label) as u16;
     if top_row.width > refresh_w + 2 {
         let rx = top_row.x + top_row.width - refresh_w;
         let refresh_rect = Rect::new(rx, top_row.y, refresh_w, 1);
@@ -165,7 +166,7 @@ fn render_status_card(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_m
         ),
     );
 
-    // 主信息：出口 IP + 国旗 Emoji（或 [CC] 回退）
+    // 行 2：出口 IP + 国旗 Emoji（或 [CC] 回退）
     if content_area.height >= 2 {
         let ip_row = Rect::new(content_area.x, content_area.y + 1, content_area.width, 1);
         let ip_line = if let Some(info) = &state.overview.exit_ip {
@@ -176,7 +177,7 @@ fn render_status_card(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_m
                         .as_deref()
                         .map(|cc| format!("[{}]", cc.to_ascii_uppercase()))
                 })
-                .unwrap_or_else(|| "◎".into());
+                .unwrap_or_else(|| icons::DOT_SOLID.into());
             Line::from(vec![
                 Span::styled(format!("{prefix} "), Style::default().fg(theme::ACCENT)),
                 Span::styled(
@@ -201,7 +202,7 @@ fn render_status_card(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_m
         frame.render_widget(Paragraph::new(ip_line).style(theme::card_style()), ip_row);
     }
 
-    // 第三行：紧凑胶囊标签（[CC] / [模式] / [N 节点]）
+    // 行 3：紧凑胶囊标签（国家码 / 规则数 / 节点数）
     if content_area.height >= 3 {
         let tag_row = Rect::new(content_area.x, content_area.y + 2, content_area.width, 1);
         let mut tags = Vec::new();
@@ -217,8 +218,12 @@ fn render_status_card(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_m
             ));
             tags.push(Span::raw(" "));
         }
+        let rule_count = state.tools.rules.len();
         tags.push(Span::styled(
-            format!(" {} ", i18n::tunnel_mode_label(state.general.mode, lang)),
+            match lang {
+                crate::UiLanguage::ZhCn => format!(" {rule_count} 规则 "),
+                crate::UiLanguage::EnUs => format!(" {rule_count} rules "),
+            },
             theme::pill_subtle_style(),
         ));
         tags.push(Span::raw(" "));
@@ -236,7 +241,7 @@ fn render_status_card(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_m
         );
     }
 
-    // 底部行：会话时长 + 归属组织
+    // 底部行：时长 HH:MM:SS + 组织
     if content_area.height >= 4 {
         let foot_y = content_area.y + content_area.height - 1;
         let foot_row = Rect::new(content_area.x, foot_y, content_area.width, 1);
@@ -247,9 +252,9 @@ fn render_status_card(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_m
             .as_ref()
             .and_then(|info| info.org.as_deref().or(info.country.as_deref()))
             .unwrap_or("--");
-        let label_up = t(lang, "会话", "Session");
+        let label_up = t(lang, "时长", "Session");
         let label_org = t(lang, "组织", "Org");
-        let combined = format!("{label_up} {uptime}  ·  {label_org} {org}");
+        let combined = format!("{label_up} {uptime}  {}  {label_org} {org}", icons::PIPE);
         frame.render_widget(
             Paragraph::new(Span::styled(
                 theme::truncate_display(&combined, usize::from(content_area.width)),
@@ -260,36 +265,24 @@ fn render_status_card(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_m
         );
     }
 
-    // 右侧暖琥珀橙终端几何运行徽章
+    // 右侧纯色块暖琥珀橙运行状态方块徽章（零框线字符）
     if let Some(emblem) = emblem_area {
-        let color = if state.connected {
-            theme::ACCENT
+        let (fg, bg, label) = if state.connected {
+            (theme::TEXT_ON_ACCENT, theme::ACCENT, "  ON ")
         } else {
-            theme::TEXT_MUTED
+            (theme::TEXT_MUTED, theme::BG_CARD_INNER, " OFF ")
         };
-        let mut badge_lines = Vec::new();
-        if emblem.height >= 4 {
-            badge_lines.push(Line::from(Span::styled(
-                "  ╭─╮  ",
-                Style::default().fg(theme::BORDER_FOCUS),
-            )));
-            badge_lines.push(Line::from(Span::styled(
-                "  │◉│  ",
-                Style::default().fg(color).add_modifier(Modifier::BOLD),
-            )));
-            badge_lines.push(Line::from(Span::styled(
-                "  ╰─╯  ",
-                Style::default().fg(theme::BORDER_FOCUS),
-            )));
-        } else {
-            badge_lines.push(Line::from(Span::styled(
-                "  ◉  ",
-                Style::default().fg(color).add_modifier(Modifier::BOLD),
-            )));
-        }
+        let box_h = emblem.height.min(3);
+        let box_y = emblem.y + emblem.height.saturating_sub(box_h) / 2;
+        let badge_rect = Rect::new(emblem.x + 1, box_y, 5.min(emblem.width), box_h);
+        frame.render_widget(Block::default().style(Style::default().bg(bg)), badge_rect);
+        let mid_y = badge_rect.y + badge_rect.height / 2;
         frame.render_widget(
-            Paragraph::new(badge_lines).style(theme::card_style()),
-            emblem,
+            Paragraph::new(Span::styled(
+                label,
+                Style::default().fg(fg).bg(bg).add_modifier(Modifier::BOLD),
+            )),
+            Rect::new(badge_rect.x, mid_y, badge_rect.width, 1),
         );
     }
 }
@@ -307,7 +300,7 @@ fn render_traffic_wave_card(
     color: Color,
 ) {
     let lang = state.language;
-    let block = theme::card_block(false);
+    let block = theme::card_block();
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if inner.height == 0 || inner.width == 0 {
@@ -316,15 +309,15 @@ fn render_traffic_wave_card(
 
     let w = usize::from(inner.width);
     let title_str = if is_upload {
-        format!("↑ {}", t(lang, "上传", "Upload"))
+        format!("UP {}", t(lang, "上传", "Upload"))
     } else {
-        format!("↓ {}", t(lang, "下载", "Download"))
+        format!("DN {}", t(lang, "下载", "Download"))
     };
     let peak_label = t(lang, "峰值", "Peak");
     let peak_full = format!("{peak_label} {}", theme::format_rate(peak));
     let peak_compact = format!("{peak_label} {}", theme::format_rate_compact(peak));
 
-    // 行 1：标题 + 右上峰值（空间偏窄时自动退化为紧凑单位，避免峰值消失或截断）
+    // 行 1：标题 + 右上峰值（按宽度自动回退紧凑单位）
     let top_row = Rect::new(inner.x, inner.y, inner.width, 1);
     let title_w = theme::display_width(&title_str);
     let selected_peak = if title_w + 1 + theme::display_width(&peak_full) <= w {
@@ -352,7 +345,7 @@ fn render_traffic_wave_card(
         top_row,
     );
 
-    // 行 2：醒目主速率 + 右对齐累计流量（按实际列宽分级回退紧凑单位，确保完整显示数字+单位）
+    // 行 2：醒目当前速率 + 右对齐累计流量（零截断）
     if inner.height >= 2 {
         let rate_full = theme::format_rate(rate);
         let rate_compact = theme::format_rate_compact(rate);
@@ -406,14 +399,14 @@ fn render_traffic_wave_card(
         );
     }
 
-    // 底部：Braille 平滑折线波形图
+    // 底部：Braille 平滑折线波形
     if inner.height >= 3 {
         let wave_rect = Rect::new(inner.x, inner.y + 2, inner.width, inner.height - 2);
         render_braille_wave(frame, wave_rect, series, color);
     }
 }
 
-fn render_braille_wave(frame: &mut Frame<'_>, area: Rect, data: &[u64], color: Color) {
+pub(crate) fn render_braille_wave(frame: &mut Frame<'_>, area: Rect, data: &[u64], color: Color) {
     if area.width < 2 || area.height == 0 {
         return;
     }
@@ -454,9 +447,9 @@ fn render_braille_wave(frame: &mut Frame<'_>, area: Rect, data: &[u64], color: C
     frame.render_widget(canvas, area);
 }
 
-/// Row 2 (2:1:1)：出站模式三段胶囊卡 + 局域网代理卡 + 虚拟网卡 TUN 卡
+/// Row 2 (2:1:1)：出站三段居中胶囊卡 + 局域网代理卡 + 虚拟网卡 TUN 卡
 fn render_row2(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_map: &mut HitMap) {
-    if area.height < 3 || area.width < 12 {
+    if area.height < 2 || area.width < 12 {
         return;
     }
     let cols = Layout::default()
@@ -486,7 +479,7 @@ fn render_row2(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_map: &mu
     render_toggle_control_card(
         frame,
         cols[2],
-        t(state.language, "虚拟网卡 TUN", "TUN Mode"),
+        t(state.language, "虚拟网卡", "TUN Mode"),
         if state.general.tun.enable {
             t(state.language, "已开启", "Enabled")
         } else {
@@ -505,7 +498,7 @@ fn render_outbound_mode_card(
     hit_map: &mut HitMap,
 ) {
     let lang = state.language;
-    let block = theme::card_block(false);
+    let block = theme::card_block();
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if inner.height == 0 || inner.width == 0 {
@@ -524,7 +517,7 @@ fn render_outbound_mode_card(
     if let Some(ta) = title_area {
         frame.render_widget(
             Paragraph::new(Span::styled(
-                t(lang, "出站模式", "Outbound Mode"),
+                t(lang, "出站", "Outbound"),
                 theme::secondary_text_style(),
             ))
             .style(theme::card_style()),
@@ -545,22 +538,28 @@ fn render_outbound_mode_card(
     let options = [
         (
             TunnelMode::Rule,
-            "⊞",
-            i18n::tunnel_mode_label(TunnelMode::Rule, lang),
+            format!(
+                "[   {}   ]",
+                i18n::tunnel_mode_label(TunnelMode::Rule, lang)
+            ),
         ),
         (
             TunnelMode::Global,
-            "◎",
-            i18n::tunnel_mode_label(TunnelMode::Global, lang),
+            format!(
+                "[   {}   ]",
+                i18n::tunnel_mode_label(TunnelMode::Global, lang)
+            ),
         ),
         (
             TunnelMode::Direct,
-            "⊙",
-            i18n::tunnel_mode_label(TunnelMode::Direct, lang),
+            format!(
+                "[   {}   ]",
+                i18n::tunnel_mode_label(TunnelMode::Direct, lang)
+            ),
         ),
     ];
 
-    for (idx, (mode, icon, label)) in options.into_iter().enumerate() {
+    for (idx, (mode, label)) in options.into_iter().enumerate() {
         let rect = segs[idx];
         let active = state.general.mode == mode;
         let style = if active {
@@ -568,7 +567,7 @@ fn render_outbound_mode_card(
         } else {
             theme::pill_subtle_style()
         };
-        let text = theme::truncate_display(&format!("{icon} {label}"), usize::from(rect.width));
+        let text = theme::truncate_display(&label, usize::from(rect.width));
         frame.render_widget(
             Paragraph::new(Span::styled(text, style))
                 .centered()
@@ -588,7 +587,7 @@ fn render_toggle_control_card(
     target: MouseTarget,
     hit_map: &mut HitMap,
 ) {
-    let block = theme::card_block(enabled);
+    let block = theme::card_block();
     let inner = block.inner(area);
     frame.render_widget(block, area);
     hit_map.register(area, target);
@@ -624,7 +623,7 @@ fn render_toggle_control_card(
     }
 }
 
-/// Row 3（4 等分微卡片）：内网 IP / 配置 / 2×2 服务状态 / 内存信息
+/// Row 3（4 等分微卡片）：内网 IP / 配置 / 2x2 服务状态 / 内存信息
 fn render_row3(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_map: &mut HitMap) {
     if area.height < 3 || area.width < 16 {
         return;
@@ -648,7 +647,7 @@ fn render_row3(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_map: &mu
 
 fn render_intranet_card(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_map: &mut HitMap) {
     let lang = state.language;
-    let block = theme::card_block(false);
+    let block = theme::card_block();
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if inner.height == 0 || inner.width == 0 {
@@ -694,7 +693,7 @@ fn render_intranet_card(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit
 
 fn render_profile_card(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_map: &mut HitMap) {
     let lang = state.language;
-    let block = theme::card_block(false);
+    let block = theme::card_block();
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if inner.height == 0 || inner.width == 0 {
@@ -708,8 +707,8 @@ fn render_profile_card(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_
         .find(|p| p.active)
         .or_else(|| state.profiles.entries.first());
 
-    let refresh_label = " ↻ ";
-    let refresh_w = theme::display_width(refresh_label) as u16;
+    let refresh_label = format!("[ {} ]", t(lang, "更新", "Upd"));
+    let refresh_w = theme::display_width(&refresh_label) as u16;
     if inner.width > refresh_w + 4 {
         let rect = Rect::new(inner.x + inner.width - refresh_w, inner.y, refresh_w, 1);
         frame.render_widget(
@@ -749,7 +748,7 @@ fn render_profile_card(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_
                             .map(|ts| ts.chars().take(16).collect())
                     })
             })
-            .unwrap_or_else(|| t(lang, "本地/默认", "Local / Default").to_owned());
+            .unwrap_or_else(|| t(lang, "本地 / 默认", "Local / Default").to_owned());
         frame.render_widget(
             Paragraph::new(Span::styled(
                 theme::truncate_display(&sub, usize::from(inner.width)),
@@ -768,10 +767,10 @@ fn render_profile_card(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_
             let ratio = (used as f64 / info.total_bytes as f64).clamp(0.0, 1.0);
             let pct = (ratio * 100.0).round() as u32;
             let txt = format!(
-                "{pct}% {} {} / {}",
+                "{pct}% {}  {} / {}",
                 t(lang, "已用", "used"),
-                theme::format_bytes(used),
-                theme::format_bytes(info.total_bytes)
+                theme::format_bytes_compact(used),
+                theme::format_bytes_compact(info.total_bytes)
             );
             (ratio, txt)
         })
@@ -800,14 +799,13 @@ fn render_profile_card(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_
 
 fn render_services_card(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_map: &mut HitMap) {
     let lang = state.language;
-    let block = theme::card_block(false);
+    let block = theme::card_block();
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if inner.height == 0 || inner.width == 0 {
         return;
     }
 
-    // 顶部状态胶囊 + 立即重测按钮 [ ⚡ ]
     let probes = &state.overview.service_probes;
     let total_count = probes.len();
     let ok_count = probes.iter().filter(|p| p.ok).count();
@@ -822,8 +820,8 @@ fn render_services_card(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit
         (t(lang, "待探测", "Pending"), theme::TEXT_MUTED)
     };
 
-    let btn = " ⚡ ";
-    let btn_w = theme::display_width(btn) as u16;
+    let btn = format!("[ {} ]", t(lang, "测速", "Test"));
+    let btn_w = theme::display_width(&btn) as u16;
     if inner.width > btn_w + 4 {
         let rect = Rect::new(inner.x + inner.width - btn_w, inner.y, btn_w, 1);
         frame.render_widget(
@@ -835,7 +833,7 @@ fn render_services_card(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit
 
     let head = Line::from(vec![
         Span::styled(
-            format!("{} ", t(lang, "服务", "Services")),
+            format!("{} ", t(lang, "服务状态", "Services")),
             theme::secondary_text_style(),
         ),
         Span::styled(
@@ -850,13 +848,13 @@ fn render_services_card(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit
         Rect::new(inner.x, inner.y, inner.width.saturating_sub(btn_w + 1), 1),
     );
 
-    // 2×2 内嵌微卡展示 4 个服务延迟探针
     if inner.height < 3 || probes.is_empty() {
         return;
     }
     let grid_area = Rect::new(inner.x, inner.y + 1, inner.width, inner.height - 1);
     let grid_rows = Layout::default()
         .direction(Direction::Vertical)
+        .spacing(if grid_area.height >= 5 { 1 } else { 0 })
         .constraints([Constraint::Ratio(1, 2), Constraint::Ratio(1, 2)])
         .split(grid_area);
 
@@ -894,11 +892,10 @@ fn render_services_card(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit
 
             let w = usize::from(cell.width);
             if cell.height >= 2 {
-                // 标准 2 行内嵌微卡：上行显示「● 服务名」，下行显示延迟毫秒数，避免窄列截断服务名。
                 let name = theme::truncate_display(&item.name, w.saturating_sub(2));
                 let line1 = Line::from(vec![
                     Span::styled(
-                        "● ",
+                        format!("{} ", icons::DOT_SOLID),
                         Style::default().fg(dot_color).bg(theme::BG_CARD_INNER),
                     ),
                     Span::styled(
@@ -929,7 +926,7 @@ fn render_services_card(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit
                 let gap = w.saturating_sub(theme::display_width(&name) + val_w + 2);
                 let line = Line::from(vec![
                     Span::styled(
-                        "● ",
+                        format!("{} ", icons::DOT_SOLID),
                         Style::default().fg(dot_color).bg(theme::BG_CARD_INNER),
                     ),
                     Span::styled(
@@ -955,7 +952,7 @@ fn render_services_card(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit
 
 fn render_memory_card(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
     let lang = state.language;
-    let block = theme::card_block(false);
+    let block = theme::card_block();
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if inner.height == 0 || inner.width == 0 {
@@ -1020,13 +1017,18 @@ fn render_memory_card(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
         let app_part_w = theme::display_width(&app_part);
 
         let foot_y = inner.y + inner.height - 1;
-        // 按可用宽度自适应排布双色图例（ACCENT=内核, INFO=应用），避免末尾被截断。
         if 2 + core_part_w + 3 + 2 + app_part_w <= w {
             let legend = Line::from(vec![
-                Span::styled("● ", Style::default().fg(theme::ACCENT)),
+                Span::styled(
+                    format!("{} ", icons::DOT_SOLID),
+                    Style::default().fg(theme::ACCENT),
+                ),
                 Span::styled(core_part, theme::muted_style()),
-                Span::styled(" · ", theme::muted_style()),
-                Span::styled("● ", Style::default().fg(theme::INFO)),
+                Span::styled("   ", theme::muted_style()),
+                Span::styled(
+                    format!("{} ", icons::DOT_SOLID),
+                    Style::default().fg(theme::INFO),
+                ),
                 Span::styled(app_part, theme::muted_style()),
             ]);
             frame.render_widget(
@@ -1035,22 +1037,16 @@ fn render_memory_card(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
             );
         } else if 2 + core_part_w + 1 + 2 + app_part_w <= w {
             let legend = Line::from(vec![
-                Span::styled("● ", Style::default().fg(theme::ACCENT)),
+                Span::styled(
+                    format!("{} ", icons::DOT_SOLID),
+                    Style::default().fg(theme::ACCENT),
+                ),
                 Span::styled(core_part, theme::muted_style()),
                 Span::styled(" ", theme::muted_style()),
-                Span::styled("● ", Style::default().fg(theme::INFO)),
-                Span::styled(app_part, theme::muted_style()),
-            ]);
-            frame.render_widget(
-                Paragraph::new(legend).style(theme::card_style()),
-                Rect::new(inner.x, foot_y, inner.width, 1),
-            );
-        } else if 1 + core_part_w + 1 + 1 + app_part_w <= w {
-            let legend = Line::from(vec![
-                Span::styled("●", Style::default().fg(theme::ACCENT)),
-                Span::styled(core_part, theme::muted_style()),
-                Span::styled(" ", theme::muted_style()),
-                Span::styled("●", Style::default().fg(theme::INFO)),
+                Span::styled(
+                    format!("{} ", icons::DOT_SOLID),
+                    Style::default().fg(theme::INFO),
+                ),
                 Span::styled(app_part, theme::muted_style()),
             ]);
             frame.render_widget(
@@ -1058,16 +1054,21 @@ fn render_memory_card(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
                 Rect::new(inner.x, foot_y, inner.width, 1),
             );
         } else if inner.height >= 5 {
-            // 较窄终端但高度充裕时折行展示双色图例，保持数值与单位完整可见。
             let core_line = Line::from(vec![
-                Span::styled("● ", Style::default().fg(theme::ACCENT)),
+                Span::styled(
+                    format!("{} ", icons::DOT_SOLID),
+                    Style::default().fg(theme::ACCENT),
+                ),
                 Span::styled(
                     theme::truncate_display(&core_part, w.saturating_sub(2)),
                     theme::muted_style(),
                 ),
             ]);
             let app_line = Line::from(vec![
-                Span::styled("● ", Style::default().fg(theme::INFO)),
+                Span::styled(
+                    format!("{} ", icons::DOT_SOLID),
+                    Style::default().fg(theme::INFO),
+                ),
                 Span::styled(
                     theme::truncate_display(&app_part, w.saturating_sub(2)),
                     theme::muted_style(),
@@ -1082,32 +1083,20 @@ fn render_memory_card(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
                 Rect::new(inner.x, foot_y, inner.width, 1),
             );
         } else {
-            let bare_w =
-                1 + theme::display_width(&core_val) + 1 + 1 + theme::display_width(&app_val);
-            let line = if bare_w <= w {
-                Line::from(vec![
-                    Span::styled("●", Style::default().fg(theme::ACCENT)),
-                    Span::styled(core_val, theme::muted_style()),
-                    Span::styled(" ", theme::muted_style()),
-                    Span::styled("●", Style::default().fg(theme::INFO)),
-                    Span::styled(app_val, theme::muted_style()),
-                ])
-            } else {
-                let fallback = format!("{core_val}/{app_val}");
-                Line::from(Span::styled(
+            let fallback = format!("{core_val}/{app_val}");
+            frame.render_widget(
+                Paragraph::new(Span::styled(
                     theme::truncate_display(&fallback, w),
                     theme::muted_style(),
                 ))
-            };
-            frame.render_widget(
-                Paragraph::new(line).style(theme::card_style()),
+                .style(theme::card_style()),
                 Rect::new(inner.x, foot_y, inner.width, 1),
             );
         }
     }
 }
 
-/// Row 4 (60:40)：左实时连接速览卡 + 右 2 列策略组快捷卡
+/// Row 4 (60:40)：左 3 胶囊活动卡（实时连接 / 最近请求 / DNS查询）+ 右 2 列策略组快捷卡
 fn render_row4(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_map: &mut HitMap) {
     if area.height < 3 || area.width < 16 {
         return;
@@ -1118,22 +1107,20 @@ fn render_row4(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_map: &mu
         .constraints([Constraint::Percentage(60), Constraint::Percentage(40)])
         .split(area);
 
-    render_connections_preview_card(frame, cols[0], state, hit_map);
+    render_activity_preview_card(frame, cols[0], state, hit_map);
     render_groups_shortcut_card(frame, cols[1], state, hit_map);
 }
 
-fn render_connections_preview_card(
+fn render_activity_preview_card(
     frame: &mut Frame<'_>,
     area: Rect,
     state: &AppState,
     hit_map: &mut HitMap,
 ) {
     let lang = state.language;
-    let block = theme::card_block(false);
+    let block = theme::card_block();
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    hit_map.register(area, MouseTarget::OverviewConnectionsCard);
-
     if inner.height == 0 || inner.width == 0 {
         return;
     }
@@ -1148,74 +1135,215 @@ fn render_connections_preview_card(
         .filter(|c| c.network.eq_ignore_ascii_case("udp"))
         .count();
 
-    let badge = format!(" {} {} ", conns.len(), t(lang, "实时连接", "Live Conns"));
+    // 顶部 3 段可点击胶囊：[ N 实时连接 ] [ N 最近请求 ] [ N DNS查询 ] + 右上 TCP/UDP
+    let tabs = [
+        (
+            DashboardActivityTab::LiveConnections,
+            format!("[ {} {} ]", conns.len(), t(lang, "实时连接", "Live")),
+        ),
+        (
+            DashboardActivityTab::RecentRequests,
+            format!(
+                "[ {} {} ]",
+                state
+                    .traffic_ledger
+                    .total_seen_connections()
+                    .max(state.connections.recent_requests.len() as u64),
+                t(lang, "最近请求", "Recent")
+            ),
+        ),
+        (
+            DashboardActivityTab::DnsQueries,
+            format!(
+                "[ {} {} ]",
+                state.dns_records.len(),
+                t(lang, "DNS查询", "DNS")
+            ),
+        ),
+    ];
+
     let stats = format!("TCP {tcp_count}  UDP {udp_count}");
-    let gap = usize::from(inner.width)
-        .saturating_sub(theme::display_width(&badge) + theme::display_width(&stats));
-    let top_line = Line::from(vec![
-        Span::styled(badge, theme::pill_active_tint_style()),
-        Span::raw(" ".repeat(gap)),
-        Span::styled(stats, theme::secondary_text_style()),
-    ]);
-    frame.render_widget(
-        Paragraph::new(top_line).style(theme::card_style()),
-        Rect::new(inner.x, inner.y, inner.width, 1),
-    );
+    let stats_w = theme::display_width(&stats) as u16;
+    let right_limit = if inner.width > stats_w + 10 {
+        let sx = inner.x + inner.width - stats_w;
+        frame.render_widget(
+            Paragraph::new(Span::styled(stats, theme::secondary_text_style()))
+                .style(theme::card_style()),
+            Rect::new(sx, inner.y, stats_w, 1),
+        );
+        sx.saturating_sub(1)
+    } else {
+        inner.x.saturating_add(inner.width)
+    };
+
+    let mut tx = inner.x;
+    for (tab, label) in tabs {
+        let tw = theme::display_width(&label) as u16;
+        if tx.saturating_add(tw) > right_limit {
+            break;
+        }
+        let rect = Rect::new(tx, inner.y, tw, 1);
+        let style = if state.overview.activity_tab == tab {
+            theme::pill_accent_style()
+        } else {
+            theme::pill_subtle_style()
+        };
+        frame.render_widget(Paragraph::new(Span::styled(label, style)), rect);
+        hit_map.register(rect, MouseTarget::DashboardActivityTab(tab));
+        tx = tx.saturating_add(tw).saturating_add(1);
+    }
 
     if inner.height < 2 {
         return;
     }
 
-    let list_y = inner.y + 1;
-    let avail_rows = usize::from(inner.height - 1);
-    if conns.is_empty() {
-        frame.render_widget(
-            Paragraph::new(Span::styled(
-                t(
-                    lang,
-                    "当前无活跃连接快照（点击直达实时连接页）",
-                    "No active connections in snapshot (click to open Connections)",
-                ),
-                theme::muted_style(),
-            ))
-            .style(theme::card_style()),
-            Rect::new(inner.x, list_y, inner.width, 1),
-        );
-        return;
+    let body_rect = Rect::new(inner.x, inner.y + 1, inner.width, inner.height - 1);
+    let body_target = if state.overview.activity_tab == DashboardActivityTab::DnsQueries {
+        MouseTarget::OverviewDnsCard
+    } else {
+        MouseTarget::OverviewConnectionsCard
+    };
+    hit_map.register(body_rect, body_target);
+    let avail_rows = usize::from(body_rect.height);
+    let w = usize::from(body_rect.width);
+
+    match state.overview.activity_tab {
+        DashboardActivityTab::LiveConnections => {
+            if conns.is_empty() {
+                frame.render_widget(
+                    Paragraph::new(Span::styled(
+                        t(
+                            lang,
+                            "当前无活跃连接快照（点击打开请求工作台）",
+                            "No active connections (click to open Requests)",
+                        ),
+                        theme::muted_style(),
+                    ))
+                    .style(theme::card_style()),
+                    Rect::new(body_rect.x, body_rect.y, body_rect.width, 1),
+                );
+                return;
+            }
+            for (idx, conn) in conns.iter().take(avail_rows).enumerate() {
+                render_compact_conn_row(
+                    frame,
+                    Rect::new(body_rect.x, body_rect.y + idx as u16, body_rect.width, 1),
+                    conn,
+                    w,
+                );
+            }
+        }
+        DashboardActivityTab::RecentRequests => {
+            if state.connections.recent_requests.is_empty() {
+                frame.render_widget(
+                    Paragraph::new(Span::styled(
+                        t(
+                            lang,
+                            "附着期间暂无观察到的连接记录（点击进入请求页）",
+                            "No recent requests observed yet (click for Requests)",
+                        ),
+                        theme::muted_style(),
+                    ))
+                    .style(theme::card_style()),
+                    Rect::new(body_rect.x, body_rect.y, body_rect.width, 1),
+                );
+                return;
+            }
+            for (idx, conn) in state
+                .connections
+                .recent_requests
+                .iter()
+                .take(avail_rows)
+                .enumerate()
+            {
+                render_compact_conn_row(
+                    frame,
+                    Rect::new(body_rect.x, body_rect.y + idx as u16, body_rect.width, 1),
+                    conn,
+                    w,
+                );
+            }
+        }
+        DashboardActivityTab::DnsQueries => {
+            if state.dns_records.is_empty() {
+                frame.render_widget(
+                    Paragraph::new(Span::styled(
+                        t(
+                            lang,
+                            "暂无 DNS 查询记录（点击前往请求 -> DNS 发起实时查询）",
+                            "No DNS records yet (click to open Requests -> DNS)",
+                        ),
+                        theme::muted_style(),
+                    ))
+                    .style(theme::card_style()),
+                    Rect::new(body_rect.x, body_rect.y, body_rect.width, 1),
+                );
+                return;
+            }
+            for (idx, rec) in state.dns_records.iter().take(avail_rows).enumerate() {
+                let row_rect = Rect::new(body_rect.x, body_rect.y + idx as u16, body_rect.width, 1);
+                let answer = rec.answers.first().map(String::as_str).unwrap_or("--");
+                let right_info = format!(
+                    "  {}  {}ms",
+                    theme::truncate_display(answer, 18),
+                    rec.delay_ms
+                );
+                let badge = format!(" {:<4} ", rec.record_type);
+                let left_budget = w.saturating_sub(
+                    theme::display_width(&badge) + theme::display_width(&right_info) + 1,
+                );
+                let dom = theme::truncate_display(&rec.domain, left_budget);
+                let pad = w.saturating_sub(
+                    theme::display_width(&badge)
+                        + 1
+                        + theme::display_width(&dom)
+                        + theme::display_width(&right_info),
+                );
+                let line = Line::from(vec![
+                    Span::styled(badge, theme::pill_active_tint_style()),
+                    Span::raw(" "),
+                    Span::styled(dom, theme::primary_text_style()),
+                    Span::raw(" ".repeat(pad)),
+                    Span::styled(right_info, theme::secondary_text_style()),
+                ]);
+                frame.render_widget(Paragraph::new(line).style(theme::card_style()), row_rect);
+            }
+        }
     }
+}
 
-    // 无竖线现代清爽列表
-    for (idx, conn) in conns.iter().take(avail_rows).enumerate() {
-        let row_rect = Rect::new(inner.x, list_y + idx as u16, inner.width, 1);
-        let target = if conn.host.is_empty() {
-            format!("{}:{}", conn.destination_ip, conn.destination_port)
-        } else if conn.destination_port.is_empty() {
-            conn.host.clone()
-        } else {
-            format!("{}:{}", conn.host, conn.destination_port)
-        };
-        let chain = conn.chains.first().map(String::as_str).unwrap_or("-");
-        let net = conn.network.to_ascii_uppercase();
-        let down = theme::format_bytes(conn.download_bytes);
-        let up = theme::format_bytes(conn.upload_bytes);
+fn render_compact_conn_row(
+    frame: &mut Frame<'_>,
+    row_rect: Rect,
+    conn: &cordtui_domain::ConnectionItem,
+    w: usize,
+) {
+    let target = if conn.host.is_empty() {
+        format!("{}:{}", conn.destination_ip, conn.destination_port)
+    } else if conn.destination_port.is_empty() {
+        conn.host.clone()
+    } else {
+        format!("{}:{}", conn.host, conn.destination_port)
+    };
+    let chain = conn.chains.first().map(String::as_str).unwrap_or("-");
+    let net = conn.network.to_ascii_uppercase();
+    let down = theme::format_bytes_compact(conn.download_bytes);
+    let up = theme::format_bytes_compact(conn.upload_bytes);
 
-        let w = usize::from(inner.width);
-        let right_info = format!(
-            " {net:<3}  {}  ↓{down} ↑{up}",
-            theme::truncate_display(chain, 12)
-        );
-        let left_budget = w.saturating_sub(theme::display_width(&right_info) + 1);
-        let host_txt = theme::truncate_display(&target, left_budget);
-        let pad =
-            w.saturating_sub(theme::display_width(&host_txt) + theme::display_width(&right_info));
+    let right_info = format!(
+        " {net:<3}  {}  DN {down} UP {up}",
+        theme::truncate_display(chain, 12)
+    );
+    let left_budget = w.saturating_sub(theme::display_width(&right_info) + 1);
+    let host_txt = theme::truncate_display(&target, left_budget);
+    let pad = w.saturating_sub(theme::display_width(&host_txt) + theme::display_width(&right_info));
 
-        let line = Line::from(vec![
-            Span::styled(host_txt, theme::primary_text_style()),
-            Span::raw(" ".repeat(pad)),
-            Span::styled(right_info, theme::secondary_text_style()),
-        ]);
-        frame.render_widget(Paragraph::new(line).style(theme::card_style()), row_rect);
-    }
+    let line = Line::from(vec![
+        Span::styled(host_txt, theme::primary_text_style()),
+        Span::raw(" ".repeat(pad)),
+        Span::styled(right_info, theme::secondary_text_style()),
+    ]);
+    frame.render_widget(Paragraph::new(line).style(theme::card_style()), row_rect);
 }
 
 fn render_groups_shortcut_card(
@@ -1225,7 +1353,7 @@ fn render_groups_shortcut_card(
     hit_map: &mut HitMap,
 ) {
     let lang = state.language;
-    let block = theme::card_block(false);
+    let block = theme::card_block();
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if inner.height == 0 || inner.width == 0 {
@@ -1233,7 +1361,7 @@ fn render_groups_shortcut_card(
     }
 
     let groups = &state.proxies.catalog.groups;
-    let header = format!("{} ({})", t(lang, "策略组", "Groups"), groups.len());
+    let header = format!("{} {}", t(lang, "策略组", "Groups"), groups.len());
     frame.render_widget(
         Paragraph::new(Span::styled(header, theme::heading_style())).style(theme::card_style()),
         Rect::new(inner.x, inner.y, inner.width, 1),
@@ -1250,13 +1378,18 @@ fn render_groups_shortcut_card(
         1usize
     };
     let card_h: u16 = if grid_area.height >= 4 { 2 } else { 1 };
-    let rows_fit = usize::from(grid_area.height / card_h).max(1);
+    let stride: u16 = if grid_area.height >= 6 {
+        card_h + 1
+    } else {
+        card_h
+    };
+    let rows_fit = usize::from(grid_area.height.saturating_add(1) / stride.max(1)).max(1);
     let max_cards = rows_fit * cols;
 
     for (idx, group) in groups.iter().take(max_cards).enumerate() {
         let r = idx / cols;
         let c = idx % cols;
-        let y = grid_area.y + (r as u16) * card_h;
+        let y = grid_area.y + (r as u16) * stride;
         if y >= grid_area.y + grid_area.height {
             break;
         }
@@ -1288,7 +1421,7 @@ fn render_groups_shortcut_card(
 
         let name_budget = usize::from(col_w.saturating_sub(4));
         let line1 = Line::from(vec![
-            Span::styled(format!(" {initial} "), theme::pill_active_tint_style()),
+            Span::styled(format!(" {initial} "), theme::pill_soft_accent_style()),
             Span::styled(" ", theme::inner_card_style()),
             Span::styled(
                 theme::truncate_display(&group.name, name_budget),

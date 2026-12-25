@@ -3,10 +3,12 @@
 
 use std::time::{Duration, Instant};
 
-use cordtui_domain::{LogLevel, TunnelMode, UiLanguage};
+use cordtui_domain::{LogLevel, TrafficRange, TunnelMode, UiLanguage};
 use ratatui::layout::Rect;
 
-use crate::action::{SettingsSection, Tab};
+use crate::action::{
+    DashboardActivityTab, DnsQueryField, ImportField, RequestsLeftTab, ResourcesTab, Tab,
+};
 
 /// 双击判定最大时间间隔。
 pub const DOUBLE_CLICK_THRESHOLD: Duration = Duration::from_millis(300);
@@ -17,11 +19,13 @@ pub enum ScrollRegion {
     ProxyGroups,
     ProxyNodes,
     Profiles,
-    Connections,
-    Logs,
-    SettingsGeneral,
-    SettingsRules,
-    SettingsProviders,
+    RequestsConnections,
+    RequestsDns,
+    ToolsMenu,
+    ToolsNetwork,
+    ToolsRules,
+    ToolsProviders,
+    ToolsLogs,
     ModalList,
 }
 
@@ -43,6 +47,8 @@ pub enum MouseTarget {
     /// 导入配置弹窗输入框切换。
     ImportNameInput,
     ImportSourceInput,
+    /// DNS 查询弹窗输入框切换。
+    DnsQueryInput(DnsQueryField),
 
     /// 全局导航与顶栏/底栏按钮。
     Tab(Tab),
@@ -60,7 +66,9 @@ pub enum MouseTarget {
     OverviewIpv6Toggle,
     OverviewUpdateActiveProfile,
     OverviewRefreshProbes,
+    DashboardActivityTab(DashboardActivityTab),
     OverviewConnectionsCard,
+    OverviewDnsCard,
     OverviewProxyGroupCard(String),
 
     /// 滚动容器（在列表行/卡片之前注册，用于空白处滚轮定位）。
@@ -68,6 +76,7 @@ pub enum MouseTarget {
 
     /// Proxies 页面操作按钮、横向策略组胶囊与节点卡片。
     ProxiesTestAllButton,
+    ProxiesLocateButton,
     ProxiesSortButton,
     ProxiesSearchButton,
     ProxiesUnfixButton,
@@ -76,6 +85,7 @@ pub enum MouseTarget {
 
     /// Profiles 页面操作按钮与订阅卡片。
     ProfilesImportButton,
+    ProfilesImportFileButton,
     ProfilesUpdateAllButton,
     ProfilesValidateButton,
     ProfileRow(usize),
@@ -83,30 +93,52 @@ pub enum MouseTarget {
     ProfileCardValidate(usize),
     ProfileCardDelete(usize),
 
-    /// Connections 页面操作按钮与连接行。
+    /// Requests 页面操作按钮与双栏交互。
+    RequestsLeftTab(RequestsLeftTab),
+    RequestsNewDnsQueryButton,
+    RequestsHotHostSort(bool),
     ConnectionsSortButton,
     ConnectionsPauseButton,
     ConnectionsSearchButton,
     ConnectionsCloseAllButton,
     ConnectionRow(usize),
+    DnsRecordRow(usize),
 
-    /// Logs 页面级别直选胶囊与操作按钮。
+    /// Traffic 页面周期分段胶囊与翻页按钮。
+    TrafficRangeOption(TrafficRange),
+    TrafficPeriodPrev,
+    TrafficPeriodNext,
+
+    /// Tools 分组主菜单与二级子页交互目标。
+    ToolsBackButton,
+    ToolsMenuRow(usize),
+    ToolsLanguageOption(UiLanguage),
+    ToolsResourcesTab(ResourcesTab),
+    ToolsModeOption(TunnelMode),
+    ToolsNetworkRow(usize),
+    ToolsRuleRow(usize),
+    ToolsProviderRow(usize),
+    ToolsFlushCacheButton,
+    ToolsFlushDnsButton,
+    ToolsFlushFakeipButton,
+    ToolsUpdateGeoButton,
+    ToolsReloadActiveProfileButton,
+    ToolsUpdateAllProfilesButton,
+
+    /// Tools -> Logs 页面级别直选胶囊与操作按钮。
     LogLevelFilter(LogLevel),
     LogsPauseButton,
     LogsSearchButton,
     LogsClearButton,
+}
 
-    /// Tools / Settings 子区块标签、语言/模式胶囊与操作按钮。
-    SettingsSectionTab(SettingsSection),
-    SettingsLanguageOption(UiLanguage),
-    SettingsModeOption(TunnelMode),
-    SettingsGeneralRow(usize),
-    SettingsRuleRow(usize),
-    SettingsProviderRow(usize),
-    SettingsFlushCacheButton,
-    SettingsFlushDnsButton,
-    SettingsFlushFakeipButton,
-    SettingsUpdateGeoButton,
+impl From<ImportField> for MouseTarget {
+    fn from(field: ImportField) -> Self {
+        match field {
+            ImportField::Name => Self::ImportNameInput,
+            ImportField::Source => Self::ImportSourceInput,
+        }
+    }
 }
 
 /// 每帧重建的鼠标命中表。
@@ -164,16 +196,16 @@ impl HitMap {
                 | MouseTarget::ProfileCardUpdate(_)
                 | MouseTarget::ProfileCardValidate(_)
                 | MouseTarget::ProfileCardDelete(_) => return Some(ScrollRegion::Profiles),
-                MouseTarget::ConnectionRow(_) => return Some(ScrollRegion::Connections),
-                MouseTarget::SettingsGeneralRow(_)
-                | MouseTarget::SettingsLanguageOption(_)
-                | MouseTarget::SettingsModeOption(_) => {
-                    return Some(ScrollRegion::SettingsGeneral);
+                MouseTarget::ConnectionRow(_) => return Some(ScrollRegion::RequestsConnections),
+                MouseTarget::DnsRecordRow(_) => return Some(ScrollRegion::RequestsDns),
+                MouseTarget::ToolsMenuRow(_) | MouseTarget::ToolsLanguageOption(_) => {
+                    return Some(ScrollRegion::ToolsMenu);
                 }
-                MouseTarget::SettingsRuleRow(_) => return Some(ScrollRegion::SettingsRules),
-                MouseTarget::SettingsProviderRow(_) => {
-                    return Some(ScrollRegion::SettingsProviders);
+                MouseTarget::ToolsNetworkRow(_) | MouseTarget::ToolsModeOption(_) => {
+                    return Some(ScrollRegion::ToolsNetwork);
                 }
+                MouseTarget::ToolsRuleRow(_) => return Some(ScrollRegion::ToolsRules),
+                MouseTarget::ToolsProviderRow(_) => return Some(ScrollRegion::ToolsProviders),
                 _ => {}
             }
         }
@@ -224,7 +256,6 @@ impl DoubleClickTracker {
                 && prev_row == row
                 && now.saturating_duration_since(prev_time) <= DOUBLE_CLICK_THRESHOLD
             {
-                // 命中双击后清空记录，防止快速三连击被误判为两次双击。
                 self.last_click = None;
                 return true;
             }
@@ -260,11 +291,8 @@ mod tests {
         let t0 = Instant::now();
         assert!(!tracker.register_click(10, 5, t0));
         assert!(tracker.register_click(10, 5, t0 + Duration::from_millis(250)));
-        // 第三次连击重置为新的首次点击
         assert!(!tracker.register_click(10, 5, t0 + Duration::from_millis(300)));
-        // 超时后不算双击
         assert!(!tracker.register_click(10, 5, t0 + Duration::from_millis(700)));
-        // 不同坐标不算双击
         assert!(!tracker.register_click(11, 5, t0 + Duration::from_millis(750)));
     }
 }

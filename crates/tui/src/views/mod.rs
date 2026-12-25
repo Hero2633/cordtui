@@ -1,26 +1,26 @@
-//! FlClash 桌面级终端视图渲染分发：
-//! 左侧固定垂直导航栏（含底部常驻遥测） + 右侧暖碳黑主画布 + 底部极简单行快捷键提示栏 + 弹窗层。
+//! FlClash 1:1 六大主页面视图渲染分发：
+//! 左侧固定垂直导航栏（含底部常驻遥测） + 右侧暖碳黑无硬边框主画布 + 底部极简单行提示栏 + 弹窗层。
 
-pub mod connections;
-pub mod logs;
 pub mod modals;
 pub mod overview;
 pub mod profiles;
 pub mod proxies;
-pub mod settings;
+pub mod requests;
+pub mod tools;
+pub mod traffic;
 
-use cordtui_domain::UiLanguage;
+use cordtui_domain::{TrafficRange, UiLanguage};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph};
 
-use crate::action::Tab;
+use crate::action::{Tab, ToolsSubpage};
 use crate::hit_map::{HitMap, MouseTarget};
 use crate::i18n::{self, t};
 use crate::state::{AppState, StatusTone};
-use crate::theme;
+use crate::theme::{self, icons};
 
 /// 标题栏右侧可点击胶囊按钮定义。
 pub(crate) struct HeaderPill {
@@ -86,7 +86,6 @@ pub(crate) fn render_pills_right(
 pub fn render(frame: &mut Frame<'_>, state: &mut AppState, hit_map: &mut HitMap) {
     hit_map.clear();
     let area = frame.area();
-    // 全屏先铺暖碳黑画布底色，避免终端默认背景漏出。
     frame.render_widget(Block::default().style(theme::canvas_style()), area);
 
     if area.width < 12 || area.height < 5 {
@@ -103,7 +102,7 @@ pub fn render(frame: &mut Frame<'_>, state: &mut AppState, hit_map: &mut HitMap)
     let main_area = root[0];
     let bottom_area = root[1];
 
-    // 左侧固定垂直导航栏：常规 20 列，宽度 < 96 自动收缩为 14 列，极窄屏进一步适配。
+    // 左侧固定垂直导航栏：常规 20 列，宽度 < 96 收缩为 14 列，极窄屏进一步适配。
     let compact = area.width < 96;
     let sidebar_width = if area.width < 44 {
         10u16.min(area.width / 3)
@@ -117,14 +116,13 @@ pub fn render(frame: &mut Frame<'_>, state: &mut AppState, hit_map: &mut HitMap)
         .direction(Direction::Horizontal)
         .constraints([
             Constraint::Length(sidebar_width),
-            Constraint::Length(1), // 侧栏与主画布之间保留 1 列柔和呼吸留白
+            Constraint::Length(1),
             Constraint::Min(1),
         ])
         .split(main_area);
 
     render_sidebar(frame, body[0], state, compact, hit_map);
 
-    // 右侧主画布：左右各留 1 列呼吸留白（宽屏时）
     let right_canvas = if body[2].width >= 24 {
         Rect::new(
             body[2].x,
@@ -145,12 +143,12 @@ pub fn render(frame: &mut Frame<'_>, state: &mut AppState, hit_map: &mut HitMap)
     render_page_header(frame, canvas_rows[0], state, hit_map);
 
     match state.active_tab {
-        Tab::Overview => overview::render(frame, canvas_rows[1], state, hit_map),
+        Tab::Dashboard => overview::render(frame, canvas_rows[1], state, hit_map),
         Tab::Proxies => proxies::render(frame, canvas_rows[1], state, hit_map),
         Tab::Profiles => profiles::render(frame, canvas_rows[1], state, hit_map),
-        Tab::Connections => connections::render(frame, canvas_rows[1], state, hit_map),
-        Tab::Logs => logs::render(frame, canvas_rows[1], state, hit_map),
-        Tab::Settings => settings::render(frame, canvas_rows[1], state, hit_map),
+        Tab::Requests => requests::render(frame, canvas_rows[1], state, hit_map),
+        Tab::Traffic => traffic::render(frame, canvas_rows[1], state, hit_map),
+        Tab::Tools => tools::render(frame, canvas_rows[1], state, hit_map),
     }
 
     render_bottom_bar(frame, bottom_area, state, hit_map);
@@ -172,7 +170,7 @@ fn render_sidebar(
         return;
     }
 
-    let telemetry_h = if area.height >= 14 { 5 } else { 3 };
+    let telemetry_h = if area.height >= 14 { 4 } else { 3 };
     let brand_h = if area.height >= 10 { 3 } else { 1 };
 
     let sections = Layout::default()
@@ -184,7 +182,7 @@ fn render_sidebar(
         ])
         .split(area);
 
-    // 1) 顶部品牌区：◆ cordtui + 版本号
+    // 1) 顶部品牌区：▪ cordtui + 版本号
     let brand_area = sections[0];
     let ver_str = if state.core_version.version.is_empty() {
         concat!("v", env!("CARGO_PKG_VERSION"))
@@ -195,7 +193,7 @@ fn render_sidebar(
         vec![
             Line::from(""),
             Line::from(vec![
-                Span::styled(" ◆ ", theme::title_style()),
+                Span::styled(format!(" {} ", icons::DOT_SOLID), theme::title_style()),
                 Span::styled(
                     theme::truncate_display(
                         "cordtui",
@@ -216,14 +214,17 @@ fn render_sidebar(
             )),
         ]
     } else {
-        vec![Line::from(Span::styled(" ◆ cordtui", theme::title_style()))]
+        vec![Line::from(Span::styled(
+            format!(" {} cordtui", icons::DOT_SOLID),
+            theme::title_style(),
+        ))]
     };
     frame.render_widget(
         Paragraph::new(brand_lines).style(theme::sidebar_style()),
         brand_area,
     );
 
-    // 2) 6 项垂直导航栏
+    // 2) 6 项垂直导航栏（选中态：左侧 1 列暖琥珀橙色块 + BG_ACTIVE_TINT 整行高亮 + ▸）
     let nav_area = sections[1];
     let item_step: u16 = if nav_area.height >= 14 { 2 } else { 1 };
     let start_y = if nav_area.height >= 14 {
@@ -240,13 +241,14 @@ fn render_sidebar(
         let rect = Rect::new(nav_area.x, y, nav_area.width, 1);
         let active = tab == state.active_tab;
         let raw_label = i18n::nav_label(tab, state.language, compact);
-        let max_label_w = usize::from(nav_area.width.saturating_sub(3));
+        let max_label_w = usize::from(nav_area.width.saturating_sub(4));
         let label = theme::truncate_display(raw_label, max_label_w);
 
         let line = if active {
             Line::from(vec![
+                theme::accent_bar_span(),
                 Span::styled(
-                    "▌ ",
+                    format!(" {} ", icons::ARROW_RIGHT),
                     Style::default().fg(theme::ACCENT).bg(theme::BG_ACTIVE_TINT),
                 ),
                 Span::styled(
@@ -259,7 +261,7 @@ fn render_sidebar(
             ])
         } else {
             Line::from(vec![
-                Span::styled("  ", theme::sidebar_style()),
+                Span::styled("   ", theme::sidebar_style()),
                 Span::styled(
                     label,
                     Style::default()
@@ -278,16 +280,16 @@ fn render_sidebar(
         hit_map.register(rect, MouseTarget::Tab(tab));
     }
 
-    // 3) 左侧底部常驻遥测面板（实时上传/下载 + 运行状态）
+    // 3) 左侧底部常驻遥测：UP / DN + ▪ 运行中
     let tele = sections[2];
     let inner_w = usize::from(tele.width.saturating_sub(2));
     let up_str = theme::truncate_display(
-        &theme::format_rate(state.overview.current_traffic.up_bytes_per_sec),
-        inner_w.saturating_sub(2),
+        &theme::format_rate_compact(state.overview.current_traffic.up_bytes_per_sec),
+        inner_w.saturating_sub(4),
     );
     let down_str = theme::truncate_display(
-        &theme::format_rate(state.overview.current_traffic.down_bytes_per_sec),
-        inner_w.saturating_sub(2),
+        &theme::format_rate_compact(state.overview.current_traffic.down_bytes_per_sec),
+        inner_w.saturating_sub(4),
     );
 
     let (dot, dot_color, status_text) = if state.connected {
@@ -297,24 +299,21 @@ fn render_sidebar(
         } else {
             format!("{label} {ver_str}")
         };
-        ("●", theme::SUCCESS, text)
+        (icons::DOT_SOLID, theme::SUCCESS, text)
     } else {
         (
-            "○",
+            icons::DOT_SOLID,
             theme::DANGER,
             t(state.language, "已断开", "Offline").to_owned(),
         )
     };
 
     let mut lines = Vec::new();
-    if tele.height >= 5 {
-        lines.push(Line::from(Span::styled(
-            "─".repeat(usize::from(tele.width)),
-            Style::default().fg(theme::BORDER_SUBTLE),
-        )));
+    if tele.height >= 4 {
+        lines.push(Line::from(""));
     }
     lines.push(Line::from(vec![
-        Span::styled(" ↑ ", Style::default().fg(theme::ACCENT)),
+        Span::styled(" UP ", Style::default().fg(theme::ACCENT)),
         Span::styled(
             up_str,
             Style::default()
@@ -323,7 +322,7 @@ fn render_sidebar(
         ),
     ]));
     lines.push(Line::from(vec![
-        Span::styled(" ↓ ", Style::default().fg(theme::SUCCESS)),
+        Span::styled(" DN ", Style::default().fg(theme::SUCCESS)),
         Span::styled(
             down_str,
             Style::default()
@@ -334,7 +333,7 @@ fn render_sidebar(
     lines.push(Line::from(vec![
         Span::styled(format!(" {dot} "), Style::default().fg(dot_color)),
         Span::styled(
-            theme::truncate_display(&status_text, inner_w.saturating_sub(2)),
+            theme::truncate_display(&status_text, inner_w.saturating_sub(3)),
             Style::default().fg(theme::TEXT_SECONDARY),
         ),
     ]));
@@ -350,16 +349,16 @@ fn render_page_header(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_m
     let lang = state.language;
 
     let pills: Vec<HeaderPill> = match state.active_tab {
-        Tab::Overview => vec![
+        Tab::Dashboard => vec![
             HeaderPill {
-                label: format!(" ↻ {} ", t(lang, "刷新", "Refresh")),
+                label: format!("[ {} ]", t(lang, "刷新", "Refresh")),
                 style: theme::pill_subtle_style(),
                 target: MouseTarget::RefreshButton,
             },
             HeaderPill {
                 label: match lang {
-                    UiLanguage::ZhCn => " 中 / EN ".into(),
-                    UiLanguage::EnUs => " EN / 中 ".into(),
+                    UiLanguage::ZhCn => "[ 中文 / EN ]".into(),
+                    UiLanguage::EnUs => "[ EN / 中文 ]".into(),
                 },
                 style: theme::pill_active_tint_style(),
                 target: MouseTarget::ToggleLanguageButton,
@@ -367,17 +366,7 @@ fn render_page_header(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_m
         ],
         Tab::Proxies => vec![
             HeaderPill {
-                label: format!(" ⚡ {} ", t(lang, "一键测速", "Test All")),
-                style: theme::pill_accent_style(),
-                target: MouseTarget::ProxiesTestAllButton,
-            },
-            HeaderPill {
-                label: format!(" ⇅ {} ", i18n::proxy_sort_label(state.proxies.sort, lang)),
-                style: theme::pill_subtle_style(),
-                target: MouseTarget::ProxiesSortButton,
-            },
-            HeaderPill {
-                label: format!(" / {} ", t(lang, "搜索", "Filter")),
+                label: format!("[ / {} ]", t(lang, "搜索", "Filter")),
                 style: if state.proxies.searching || !state.proxies.search_query.is_empty() {
                     theme::pill_active_tint_style()
                 } else {
@@ -386,52 +375,55 @@ fn render_page_header(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_m
                 target: MouseTarget::ProxiesSearchButton,
             },
             HeaderPill {
-                label: format!(" ↺ {} ", t(lang, "取消固定", "Unfix")),
+                label: format!("[ {} ]", t(lang, "全部测速", "Test All")),
+                style: theme::pill_accent_style(),
+                target: MouseTarget::ProxiesTestAllButton,
+            },
+            HeaderPill {
+                label: format!("[ {} ]", t(lang, "定位", "Locate")),
+                style: theme::pill_subtle_style(),
+                target: MouseTarget::ProxiesLocateButton,
+            },
+            HeaderPill {
+                label: format!(
+                    "[ {}: {} ]",
+                    t(lang, "排序", "Sort"),
+                    i18n::proxy_sort_label(state.proxies.sort, lang)
+                ),
+                style: theme::pill_subtle_style(),
+                target: MouseTarget::ProxiesSortButton,
+            },
+            HeaderPill {
+                label: format!("[ {} ]", t(lang, "取消固定", "Unfix")),
                 style: theme::pill_subtle_style(),
                 target: MouseTarget::ProxiesUnfixButton,
             },
         ],
         Tab::Profiles => vec![
             HeaderPill {
-                label: format!(" + {} ", t(lang, "导入订阅", "Import")),
-                style: theme::pill_accent_style(),
-                target: MouseTarget::ProfilesImportButton,
-            },
-            HeaderPill {
-                label: format!(" ↻ {} ", t(lang, "更新全部", "Update All")),
+                label: format!("[ {} ]", t(lang, "更新全部", "Update All")),
                 style: theme::pill_subtle_style(),
                 target: MouseTarget::ProfilesUpdateAllButton,
             },
             HeaderPill {
-                label: format!(" ✓ {} ", t(lang, "校验", "Validate")),
+                label: format!("[ {} ]", t(lang, "校验", "Validate")),
                 style: theme::pill_subtle_style(),
                 target: MouseTarget::ProfilesValidateButton,
             },
-        ],
-        Tab::Connections => vec![
             HeaderPill {
-                label: format!(
-                    " ⇅ {} ",
-                    i18n::conn_sort_label(state.connections.sort, lang)
-                ),
+                label: format!("[ {} ]", t(lang, "导入文件", "Import File")),
                 style: theme::pill_subtle_style(),
-                target: MouseTarget::ConnectionsSortButton,
+                target: MouseTarget::ProfilesImportFileButton,
             },
             HeaderPill {
-                label: if state.connections.paused {
-                    format!(" ▶ {} ", t(lang, "继续", "Resume"))
-                } else {
-                    format!(" ⏸ {} ", t(lang, "暂停", "Pause"))
-                },
-                style: if state.connections.paused {
-                    theme::pill_active_tint_style()
-                } else {
-                    theme::pill_subtle_style()
-                },
-                target: MouseTarget::ConnectionsPauseButton,
+                label: format!("[ + {} ]", t(lang, "导入链接", "Import URL")),
+                style: theme::pill_accent_style(),
+                target: MouseTarget::ProfilesImportButton,
             },
+        ],
+        Tab::Requests => vec![
             HeaderPill {
-                label: format!(" / {} ", t(lang, "过滤", "Filter")),
+                label: format!("[ / {} ]", t(lang, "过滤", "Filter")),
                 style: if state.connections.searching || !state.connections.search_query.is_empty()
                 {
                     theme::pill_active_tint_style()
@@ -441,70 +433,203 @@ fn render_page_header(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_m
                 target: MouseTarget::ConnectionsSearchButton,
             },
             HeaderPill {
-                label: format!(" × {} ", t(lang, "断开全部", "Close All")),
+                label: if state.connections.paused {
+                    format!("[ {} ]", t(lang, "恢复", "Resume"))
+                } else {
+                    format!("[ {} ]", t(lang, "暂停", "Pause"))
+                },
+                style: if state.connections.paused {
+                    theme::pill_active_tint_style()
+                } else {
+                    theme::pill_subtle_style()
+                },
+                target: MouseTarget::ConnectionsPauseButton,
+            },
+            HeaderPill {
+                label: format!("[ + {} ]", t(lang, "DNS查询", "DNS Query")),
+                style: theme::pill_active_tint_style(),
+                target: MouseTarget::RequestsNewDnsQueryButton,
+            },
+            HeaderPill {
+                label: format!("[ {} ]", t(lang, "断开全部", "Close All")),
                 style: theme::pill_badge_style(theme::DANGER, theme::BG_CARD_INNER),
                 target: MouseTarget::ConnectionsCloseAllButton,
             },
         ],
-        Tab::Logs => vec![
+        Tab::Traffic => vec![
             HeaderPill {
-                label: if state.logs.paused {
-                    format!(" ▶ {} ", t(lang, "继续", "Resume"))
-                } else {
-                    format!(" ⏸ {} ", t(lang, "暂停", "Pause"))
-                },
-                style: if state.logs.paused {
-                    theme::pill_active_tint_style()
-                } else {
-                    theme::pill_subtle_style()
-                },
-                target: MouseTarget::LogsPauseButton,
-            },
-            HeaderPill {
-                label: format!(" / {} ", t(lang, "搜索", "Search")),
-                style: if state.logs.searching || !state.logs.search_query.is_empty() {
-                    theme::pill_active_tint_style()
-                } else {
-                    theme::pill_subtle_style()
-                },
-                target: MouseTarget::LogsSearchButton,
-            },
-            HeaderPill {
-                label: format!(" ⌫ {} ", t(lang, "清空", "Clear")),
+                label: format!("[ {} ]", icons::CHEVRON_LEFT),
                 style: theme::pill_subtle_style(),
-                target: MouseTarget::LogsClearButton,
+                target: MouseTarget::TrafficPeriodPrev,
+            },
+            HeaderPill {
+                label: format!("[ {} ]", icons::CHEVRON_RIGHT),
+                style: if state.traffic_view.period_offset < 0 {
+                    theme::pill_subtle_style()
+                } else {
+                    Style::default().fg(theme::TEXT_MUTED).bg(theme::BG_CARD)
+                },
+                target: MouseTarget::TrafficPeriodNext,
+            },
+            HeaderPill {
+                label: format!("[ {} ]", t(lang, "刷新", "Refresh")),
+                style: theme::pill_subtle_style(),
+                target: MouseTarget::RefreshButton,
             },
         ],
-        Tab::Settings => vec![
-            HeaderPill {
-                label: format!(" ⌫ {} ", t(lang, "清理缓存", "Flush Cache")),
-                style: theme::pill_badge_style(theme::WARNING, theme::BG_CARD_INNER),
-                target: MouseTarget::SettingsFlushCacheButton,
-            },
-            HeaderPill {
-                label: format!(" ↻ {} ", t(lang, "更新 Geo", "Update Geo")),
-                style: theme::pill_subtle_style(),
-                target: MouseTarget::SettingsUpdateGeoButton,
-            },
-        ],
+        Tab::Tools => match state.tools.subpage {
+            ToolsSubpage::Menu => vec![
+                HeaderPill {
+                    label: format!("[ {} ]", t(lang, "清理缓存", "Flush Cache")),
+                    style: theme::pill_badge_style(theme::WARNING, theme::BG_CARD_INNER),
+                    target: MouseTarget::ToolsFlushCacheButton,
+                },
+                HeaderPill {
+                    label: format!("[ {} ]", t(lang, "更新 Geo", "Update Geo")),
+                    style: theme::pill_subtle_style(),
+                    target: MouseTarget::ToolsUpdateGeoButton,
+                },
+            ],
+            ToolsSubpage::Logs => vec![
+                HeaderPill {
+                    label: if state.logs.paused {
+                        format!("[ {} ]", t(lang, "恢复", "Resume"))
+                    } else {
+                        format!("[ {} ]", t(lang, "暂停", "Pause"))
+                    },
+                    style: if state.logs.paused {
+                        theme::pill_active_tint_style()
+                    } else {
+                        theme::pill_subtle_style()
+                    },
+                    target: MouseTarget::LogsPauseButton,
+                },
+                HeaderPill {
+                    label: format!("[ / {} ]", t(lang, "搜索", "Search")),
+                    style: if state.logs.searching || !state.logs.search_query.is_empty() {
+                        theme::pill_active_tint_style()
+                    } else {
+                        theme::pill_subtle_style()
+                    },
+                    target: MouseTarget::LogsSearchButton,
+                },
+                HeaderPill {
+                    label: format!("[ {} ]", t(lang, "清空", "Clear")),
+                    style: theme::pill_subtle_style(),
+                    target: MouseTarget::LogsClearButton,
+                },
+            ],
+            ToolsSubpage::Resources => vec![HeaderPill {
+                label: format!("[ {} ]", t(lang, "更新 Geo", "Update Geo")),
+                style: theme::pill_active_tint_style(),
+                target: MouseTarget::ToolsUpdateGeoButton,
+            }],
+            ToolsSubpage::Dns => vec![
+                HeaderPill {
+                    label: format!("[ + {} ]", t(lang, "发起 DNS 查询", "DNS Query")),
+                    style: theme::pill_accent_style(),
+                    target: MouseTarget::RequestsNewDnsQueryButton,
+                },
+                HeaderPill {
+                    label: format!("[ {} ]", t(lang, "清理缓存", "Flush Cache")),
+                    style: theme::pill_subtle_style(),
+                    target: MouseTarget::ToolsFlushCacheButton,
+                },
+            ],
+            _ => Vec::new(),
+        },
     };
 
     let pills_w = render_pills_right(frame, header_row, &pills, hit_map);
-    let title_w = header_row.width.saturating_sub(pills_w + 1);
-    if title_w > 0 {
-        let title_rect = Rect::new(header_row.x, header_row.y, title_w, 1);
-        let mut spans = vec![Span::styled(
-            i18n::page_title(state.active_tab, lang),
-            theme::heading_style(),
-        )];
-        if let Some(notice) = &state.stream_notice {
-            spans.push(Span::styled(
-                format!("  [{}]", theme::truncate_display(notice, 28)),
-                theme::status_warn_style(),
-            ));
-        }
-        frame.render_widget(Paragraph::new(Line::from(spans)), title_rect);
+    let left_budget = header_row.width.saturating_sub(pills_w + 1);
+    if left_budget == 0 {
+        return;
     }
+
+    // Traffic 页面在标题旁紧跟 [  日  ] [  周  ] [  月  ] 周期分段胶囊
+    if state.active_tab == Tab::Traffic {
+        let mut x = header_row.x;
+        let max_x = header_row.x.saturating_add(left_budget);
+        let title_str = i18n::page_title(Tab::Traffic, lang);
+        let tw = (theme::display_width(title_str) as u16).min(max_x.saturating_sub(x));
+        frame.render_widget(
+            Paragraph::new(Span::styled(title_str, theme::heading_style())),
+            Rect::new(x, header_row.y, tw, 1),
+        );
+        x = x.saturating_add(tw).saturating_add(2);
+
+        for range in [TrafficRange::Day, TrafficRange::Week, TrafficRange::Month] {
+            let label = format!("[  {}  ]", i18n::traffic_range_label(range, lang));
+            let rw = theme::display_width(&label) as u16;
+            if x.saturating_add(rw) > max_x {
+                break;
+            }
+            let rect = Rect::new(x, header_row.y, rw, 1);
+            let style = if state.traffic_view.range == range {
+                theme::pill_accent_style()
+            } else {
+                theme::pill_subtle_style()
+            };
+            frame.render_widget(Paragraph::new(Span::styled(label, style)), rect);
+            hit_map.register(rect, MouseTarget::TrafficRangeOption(range));
+            x = x.saturating_add(rw).saturating_add(1);
+        }
+
+        let badge = format!(" {} {} ", icons::DOT_SOLID, t(lang, "附着采样", "Session"));
+        let bw = theme::display_width(&badge) as u16;
+        if x.saturating_add(bw + 1) <= max_x {
+            frame.render_widget(
+                Paragraph::new(Span::styled(badge, theme::muted_style())),
+                Rect::new(x + 1, header_row.y, bw, 1),
+            );
+        }
+        return;
+    }
+
+    // Tools 二级子页顶部展示可点击 [ ‹ 返回工具 ] + 子页标题
+    if state.active_tab == Tab::Tools && state.tools.subpage != ToolsSubpage::Menu {
+        let mut x = header_row.x;
+        let max_x = header_row.x.saturating_add(left_budget);
+        let back_label = format!(
+            "[ {} {} ]",
+            icons::CHEVRON_LEFT,
+            t(lang, "返回工具", "Back to Tools")
+        );
+        let bw = (theme::display_width(&back_label) as u16).min(max_x.saturating_sub(x));
+        if bw > 0 {
+            let back_rect = Rect::new(x, header_row.y, bw, 1);
+            frame.render_widget(
+                Paragraph::new(Span::styled(back_label, theme::pill_subtle_style())),
+                back_rect,
+            );
+            hit_map.register(back_rect, MouseTarget::ToolsBackButton);
+            x = x.saturating_add(bw).saturating_add(2);
+        }
+        if x < max_x {
+            let sub_title = i18n::tools_subpage_title(state.tools.subpage, lang);
+            frame.render_widget(
+                Paragraph::new(Span::styled(
+                    theme::truncate_display(sub_title, usize::from(max_x - x)),
+                    theme::heading_style(),
+                )),
+                Rect::new(x, header_row.y, max_x - x, 1),
+            );
+        }
+        return;
+    }
+
+    let title_rect = Rect::new(header_row.x, header_row.y, left_budget, 1);
+    let mut spans = vec![Span::styled(
+        i18n::page_title(state.active_tab, lang),
+        theme::heading_style(),
+    )];
+    if let Some(notice) = &state.stream_notice {
+        spans.push(Span::styled(
+            format!("  [{}]", theme::truncate_display(notice, 28)),
+            theme::status_warn_style(),
+        ));
+    }
+    frame.render_widget(Paragraph::new(Line::from(spans)), title_rect);
 }
 
 fn render_bottom_bar(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_map: &mut HitMap) {
@@ -513,17 +638,17 @@ fn render_bottom_bar(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_ma
 
     let pills = [
         HeaderPill {
-            label: format!(" Ctrl+P {} ", t(lang, "命令面板", "Commands")),
+            label: format!("[ Ctrl+P {} ]", t(lang, "命令面板", "Commands")),
             style: theme::pill_subtle_style(),
             target: MouseTarget::CommandPaletteButton,
         },
         HeaderPill {
-            label: format!(" ? {} ", t(lang, "帮助", "Help")),
+            label: format!("[ ? {} ]", t(lang, "帮助", "Help")),
             style: theme::pill_active_tint_style(),
             target: MouseTarget::HelpButton,
         },
         HeaderPill {
-            label: format!(" q {} ", t(lang, "退出", "Quit")),
+            label: format!("[ q {} ]", t(lang, "退出", "Quit")),
             style: theme::pill_subtle_style(),
             target: MouseTarget::QuitButton,
         },
@@ -553,7 +678,7 @@ fn render_bottom_bar(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_ma
         Line::from(Span::styled(format!(" {text}"), style))
     } else {
         let hint = theme::truncate_display(
-            i18n::bottom_hint(state.active_tab, lang),
+            i18n::bottom_hint(state.active_tab, state.tools.subpage, lang),
             usize::from(left_w.saturating_sub(2)),
         );
         Line::from(Span::styled(
