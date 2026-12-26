@@ -15,6 +15,7 @@
 | 任务类型 | 必读文档 |
 | :--- | :--- |
 | 首次接手 / 确认任务队列 | [docs/roadmap.md](docs/roadmap.md) |
+| 本地配置节点同步（NS-1～NS-10） | [实施与验收交接](docs/node-sync.md)，进度以[路线图](docs/roadmap.md#node-sync)为准。 |
 | 调整模块边界 / 依赖 / 守护进程架构 | [docs/architecture.md](docs/architecture.md) |
 | 编写具体 Crate / 状态机 / 测试 | [docs/implementation.md](docs/implementation.md) |
 | 对接 Concord 原生 IPC 与 `cordd` `ctl.sock` | [docs/concord-protocol.md](docs/concord-protocol.md) |

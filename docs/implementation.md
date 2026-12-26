@@ -1,5 +1,7 @@
 # 实现方案（Implementation）
 
+本地配置节点同步的待办见[节点同步实施说明](node-sync.md)，按[路线图 NS-1～NS-10](roadmap.md#node-sync)推进。
+
 ## 1. 技术栈与核心依赖
 
 - **Rust**：Stable，Workspace `edition = "2024"`、`rust-version = "1.85"`、`resolver = "3"`，`unsafe_code = "forbid"`，`unused_must_use = "deny"`（不依赖 Concord 内部 `vendor/` 补丁）。
