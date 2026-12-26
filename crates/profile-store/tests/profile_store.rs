@@ -1399,3 +1399,61 @@ async fn quick_patches_preserve_pending_overrides_and_inherited_values() {
     assert_eq!(disk["custom-key"][0], "keep");
     assert_eq!(disk["tun"]["mtu"], 1400);
 }
+
+#[tokio::test]
+async fn node_sync_reopens_after_rename_and_cannot_turn_a_target_into_a_source() {
+    let dir = TestDir::new("sync-reopen");
+    let sync = serde_json::json!({
+        "enabled": false, "checked_at":null, "sources":["feed"],
+        "bindings": {"Local": {"source_id":"feed","upstream":"A", "enabled":true, "status":"matched"}}
+    });
+    let index = serde_json::json!([
+        {"id":"feed","active":false,"name":"Old","source_url":"https://example.com/feed"},
+        {"id":"handmade","active":true,"name":"Handmade","node_sync":sync}
+    ]);
+    let path = dir.write_file("config/profiles.json", &index.to_string());
+    dir.write_file("config/sources/handmade.yaml", "proxies: []\n");
+    let store = make_store(&dir, "unused".into());
+    store
+        .update_profile_meta(
+            "feed",
+            cordtui_domain::ProfilePatch {
+                name: Some("New".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("rename source");
+    drop(store);
+    let restarted = make_store(&dir, "unused".into());
+    let entries = restarted.list_profiles().await.expect("reopen");
+    assert_eq!(entries[0].name, "New");
+    assert!(
+        !serde_json::to_string(&entries)
+            .expect("public records")
+            .contains("node_sync")
+    );
+    assert!(
+        restarted
+            .update_profile_meta(
+                "handmade",
+                cordtui_domain::ProfilePatch {
+                    source_url: Some("https://example.com/other".into()),
+                    ..Default::default()
+                }
+            )
+            .await
+            .is_err()
+    );
+    let read = || {
+        serde_json::from_slice::<serde_json::Value>(&fs::read(&path).expect("file")).expect("index")
+    };
+    assert_eq!(read()[1]["node_sync"], sync);
+    assert!(restarted.delete_profile("feed").await.is_err());
+    restarted
+        .delete_profile("handmade")
+        .await
+        .expect("remove local");
+    assert_eq!(read().as_array().expect("records").len(), 1);
+    assert!(!read().to_string().contains("node_sync"));
+}

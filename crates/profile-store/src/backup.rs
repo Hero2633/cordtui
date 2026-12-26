@@ -28,7 +28,7 @@ use crate::fs_ops::{
     validate_profile_id,
 };
 use crate::merge::validate_profile_yaml;
-use crate::store::StoredProfileRecord;
+use crate::store::{StoredProfileRecord, node_sync};
 use crate::time::now_rfc3339_utc;
 
 /// 归档格式魔数标识。
@@ -295,7 +295,7 @@ pub fn restore_backup_sync(
         };
 
         let archive_entries = validated.profiles.unwrap_or_default();
-        let merged_entries = match request.strategy {
+        let mut merged_entries = match request.strategy {
             RestoreStrategy::Replace => {
                 restored_profiles_count = archive_entries.len();
                 archive_entries
@@ -306,6 +306,23 @@ pub fn restore_backup_sync(
                 merged
             }
         };
+
+        let sources_dir = paths.sources_dir();
+        let existing_sources = list_existing_source_files(paths, &sources_dir)?;
+        let mut available = archive
+            .payload
+            .sources
+            .iter()
+            .map(|s| extract_source_id(&s.path).map(str::to_owned))
+            .collect::<Result<BTreeSet<_>, _>>()?;
+        if request.strategy == RestoreStrategy::Merge {
+            available.extend(
+                existing_sources
+                    .iter()
+                    .filter_map(|(name, _)| name.strip_suffix(YAML_SUFFIX).map(str::to_owned)),
+            );
+        }
+        node_sync::repair_restored_index(&mut merged_entries, &available, &mut warnings)?;
 
         active_profile_id_after = merged_entries
             .iter()
@@ -318,8 +335,6 @@ pub fn restore_backup_sync(
             })?;
         pending_profiles_json = Some(Some(index_bytes));
 
-        let sources_dir = paths.sources_dir();
-        let existing_sources = list_existing_source_files(paths, &sources_dir)?;
         let mut archive_source_names = BTreeSet::new();
 
         for src in &archive.payload.sources {
@@ -802,6 +817,7 @@ fn read_and_validate_archive(path: &Path) -> Result<ValidatedArchive, ProfileSto
                 });
             }
         }
+        node_sync::validate_index(&entries, true)?;
         parsed_profiles = Some(entries);
     }
 
@@ -1123,6 +1139,123 @@ mod tests {
     impl Drop for TempEnv {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    fn node_sync_fixture() -> serde_json::Value {
+        serde_json::json!({
+            "id": "handmade", "name": "Local", "active": false,
+            "node_sync": {
+                "enabled": true, "sources": ["alpha-1"],
+                "bindings": {
+                    "港 🚀": {"source_id":"alpha-1", "upstream":"Node 01", "enabled":false, "status":"missing"}
+                },
+                "checked_at": "2026-01-02T03:04:05Z"
+            }
+        })
+    }
+
+    #[test]
+    fn node_sync_index_roundtrip_keeps_legacy_indexes_unchanged() {
+        let old = serde_json::json!({"id":"local", "name":"Local", "active":true});
+        let decoded: StoredProfileRecord = serde_json::from_value(old).expect("old index");
+        assert!(
+            serde_json::to_value(decoded)
+                .expect("encode")
+                .get("node_sync")
+                .is_none()
+        );
+        let local = node_sync_fixture();
+        let decoded: StoredProfileRecord =
+            serde_json::from_value(local.clone()).expect("new index");
+        let saved = serde_json::to_vec(&decoded).expect("save");
+        let restarted: StoredProfileRecord = serde_json::from_slice(&saved).expect("reopen");
+        assert_eq!(
+            serde_json::to_value(restarted).expect("encode")["node_sync"],
+            local["node_sync"]
+        );
+    }
+
+    #[test]
+    fn node_sync_restore_resolves_only_by_id_and_requires_a_managed_copy() {
+        for (strategy, remote_id, remove_file, retained) in [
+            (RestoreStrategy::Replace, "alpha-1", false, true),
+            (RestoreStrategy::Merge, "alpha-1", false, true),
+            (RestoreStrategy::Replace, "different", false, false),
+            (RestoreStrategy::Merge, "different", false, true),
+            (RestoreStrategy::Replace, "alpha-1", true, false),
+        ] {
+            let src = TempEnv::new("sync-src");
+            src.seed_sample();
+            let mut index: Vec<serde_json::Value> =
+                serde_json::from_slice(&fs::read(src.paths.profiles_index_path()).expect("read"))
+                    .expect("index");
+            index[0]["id"] = remote_id.into();
+            index.push(node_sync_fixture());
+            fs::write(
+                src.paths.profiles_index_path(),
+                serde_json::to_vec(&index).expect("encode"),
+            )
+            .expect("index");
+            let source = src.paths.sources_dir().join("alpha-1.yaml");
+            if remove_file {
+                fs::remove_file(source).expect("remove");
+            } else if remote_id != "alpha-1" {
+                fs::rename(
+                    source,
+                    src.paths.sources_dir().join(format!("{remote_id}.yaml")),
+                )
+                .expect("rename");
+            }
+            fs::write(
+                src.paths.sources_dir().join("handmade.yaml"),
+                "proxies: [{name: 港 🚀, type: direct}]\n",
+            )
+            .expect("local");
+            let path = src.root.join("snapshot.json");
+            export_backup_sync(
+                &src.paths,
+                &src.settings_path,
+                &BackupExportRequest {
+                    path: path.clone(),
+                    scope: BackupScope::all(),
+                },
+            )
+            .expect("export");
+            let dst = TempEnv::new("sync-dst");
+            dst.seed_sample();
+            let result = restore_backup_sync(
+                &dst.paths,
+                &dst.settings_path,
+                &BackupRestoreRequest {
+                    path,
+                    scope: BackupScope::all(),
+                    strategy,
+                },
+            )
+            .expect("restore");
+            let restored: Vec<serde_json::Value> = serde_json::from_slice(
+                &fs::read(dst.paths.profiles_index_path()).expect("read restored"),
+            )
+            .expect("restored index");
+            let sync = &restored
+                .iter()
+                .find(|p| p["id"] == "handmade")
+                .expect("local")["node_sync"];
+            if retained {
+                assert_eq!(sync, &node_sync_fixture()["node_sync"]);
+            } else {
+                assert_eq!(sync["sources"], serde_json::json!([]));
+                assert_eq!(sync["bindings"], serde_json::json!({}));
+            }
+            assert_eq!(
+                result
+                    .report
+                    .warnings
+                    .iter()
+                    .any(|w| w.contains("1 binding")),
+                !retained
+            );
         }
     }
 

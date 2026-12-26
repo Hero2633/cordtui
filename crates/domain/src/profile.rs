@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -26,6 +27,35 @@ pub struct ProfileEntry {
     /// 是否已保存可选 Age 私钥（明文仅存于本地 `0600`/`0660` 存储中，不回传至客户端）。
     #[serde(default)]
     pub has_age_key: bool,
+}
+
+/// 只记录显式关联。暂停时沿用上次检查状态，真实测速结果仍由内核维护。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NodeSync {
+    pub enabled: bool,
+    pub sources: Vec<String>,
+    pub bindings: BTreeMap<String, NodeBinding>,
+    pub checked_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NodeBinding {
+    pub source_id: String,
+    pub upstream: String,
+    pub enabled: bool,
+    #[serde(default)]
+    pub status: NodeMatch,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeMatch {
+    #[default]
+    Pending,
+    Matched,
+    Missing,
 }
 
 /// 可选 Age 私钥更新意图，自定义 `Debug` 确保密钥永远不会进入日志。

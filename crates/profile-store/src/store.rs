@@ -1,3 +1,5 @@
+pub(crate) mod node_sync;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
@@ -42,6 +44,8 @@ static ID_COUNTER: AtomicU64 = AtomicU64::new(0);
 /// 转换为领域 `ProfileEntry` 时自动剥离明文，仅暴露 `has_age_key`。
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct StoredProfileRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    node_sync: Option<cordtui_domain::NodeSync>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     selections: BTreeMap<String, ManualSelection>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -75,6 +79,7 @@ impl StoredProfileRecord {
         Self {
             entry,
             age_key,
+            node_sync: None,
             extension: String::new(),
             selections: BTreeMap::new(),
         }
@@ -475,6 +480,7 @@ impl FileProfileStore {
     ) -> Result<(), ProfileStoreError> {
         let config_dir = self.paths().config_dir.clone();
         let index_path = self.paths().profiles_index_path();
+        node_sync::validate_index(records, false)?;
         let payload =
             serde_json::to_vec_pretty(records).map_err(|err| ProfileStoreError::Json {
                 message: err.to_string(),
@@ -747,6 +753,16 @@ impl ProfileStore for FileProfileStore {
             return Err(ProfileStoreError::NotFound { id: id.to_owned() }.into());
         };
 
+        if records
+            .iter()
+            .filter_map(|r| r.node_sync.as_ref())
+            .any(|sync| sync.sources.iter().any(|s| s == id))
+        {
+            return Err(ProfileStoreError::InvalidInput {
+                message: "Confirm unlinking node sync sources before deleting this profile".into(),
+            }
+            .into());
+        }
         let source_path = self.source_path(id)?;
         let state_dir = self.paths().state_dir.clone();
         tokio::task::spawn_blocking(move || remove_file_no_symlink(&state_dir, &source_path))
@@ -1176,9 +1192,12 @@ fn read_records_sync(
     if raw.trim().is_empty() {
         return Ok(Vec::new());
     }
-    serde_json::from_str(&raw).map_err(|err| ProfileStoreError::Json {
-        message: format!("failed to parse '{}': {err}", index_path.display()),
-    })
+    let records: Vec<StoredProfileRecord> =
+        serde_json::from_str(&raw).map_err(|err| ProfileStoreError::Json {
+            message: format!("failed to parse '{}': {err}", index_path.display()),
+        })?;
+    node_sync::validate_index(&records, false)?;
+    Ok(records)
 }
 
 fn write_private_export_file(target: &Path, bytes: &[u8]) -> Result<(), ProfileStoreError> {
