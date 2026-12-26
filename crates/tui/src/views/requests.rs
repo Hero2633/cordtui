@@ -335,7 +335,8 @@ fn render_left_connections(
         hit_map.register(sort_rect, MouseTarget::ConnectionsSortButton);
     }
     let close_w = theme::display_width(&close_label) as u16;
-    let has_selected = state.connections.selected_connection().is_some();
+    let has_selected =
+        !state.connections.showing_closed() && state.connections.selected_connection().is_some();
     let right_limit = if has_selected && sub_bar.width > sort_w + close_w + 1 {
         let cx = sub_bar.x + sub_bar.width - close_w;
         let close_rect = Rect::new(cx, sub_bar.y, close_w, 1);
@@ -354,6 +355,25 @@ fn render_left_connections(
     let status_x = sub_bar.x + sort_w + 1;
     if right_limit > status_x {
         let mut status_spans = Vec::new();
+        if !state.connections.closed.connections.is_empty() {
+            let label = if state.connections.showing_closed() {
+                t(lang, "已关闭", "Closed")
+            } else {
+                t(lang, "历史", "History")
+            };
+            let text = format!(" {label} {} b ", state.connections.closed.connections.len());
+            let style = if state.connections.history_pinned {
+                theme::pill_accent_style()
+            } else {
+                theme::pill_subtle_style()
+            };
+            let width = (theme::display_width(&text) as u16).min(right_limit - status_x);
+            hit_map.register(
+                Rect::new(status_x, sub_bar.y, width, 1),
+                MouseTarget::ConnectionHistoryButton,
+            );
+            status_spans.push(Span::styled(text, style));
+        }
         if state.connections.paused {
             status_spans.push(Span::styled(
                 format!(" [{}]", t(lang, "暂停", "PAUSED")),
@@ -400,7 +420,11 @@ fn render_left_connections(
     if total == 0 {
         frame.render_widget(
             Paragraph::new(Span::styled(
-                t(lang, "暂无活跃连接", "No active connections"),
+                if state.connections.search_query.is_empty() {
+                    t(lang, "等待代理流量", "Waiting for proxy traffic")
+                } else {
+                    t(lang, "无匹配连接", "No matching connections")
+                },
                 theme::muted_style(),
             ))
             .style(theme::card_style()),
@@ -924,7 +948,7 @@ fn render_capture_overview(
         None => t(lang, "交互查询", "Manual").to_owned(),
     };
     let closed_sub = if state.capabilities.supports_incremental_streams {
-        t(lang, "内核统计", "Core")
+        t(lang, "累计", "Total")
     } else {
         t(lang, "当前快照", "Snapshot")
     };
@@ -940,7 +964,7 @@ fn render_capture_overview(
             theme::colors().accent,
         ),
         (
-            t(lang, "HTTP 请求", "HTTP Reqs"),
+            t(lang, "域名连接", "Host conns"),
             http_val,
             http_sub,
             http_color,
@@ -961,7 +985,7 @@ fn render_capture_overview(
 
     for ((rect, (label, val, sub, color)), short) in cols.iter().zip(cards).zip([
         t(lang, "活跃", "Live"),
-        "HTTP",
+        t(lang, "域名", "Hosts"),
         "DNS",
         t(lang, "关闭", "Closed"),
     ]) {
@@ -1124,11 +1148,15 @@ fn render_split_quality_card(frame: &mut Frame<'_>, area: Rect, state: &AppState
     }
 
     let w = usize::from(inner.width);
-    let split = state.connections.snapshot.split_summary();
+    let split = state.connections.displayed_snapshot().split_summary();
 
     frame.render_widget(
         Paragraph::new(Span::styled(
-            t(lang, "分流与质量", "Split & Quality"),
+            if state.connections.showing_closed() {
+                t(lang, "近期分流", "Recent split")
+            } else {
+                t(lang, "分流与质量", "Split & Quality")
+            },
             theme::heading_style(),
         ))
         .style(theme::card_style()),
@@ -1157,32 +1185,42 @@ fn render_split_quality_card(frame: &mut Frame<'_>, area: Rect, state: &AppState
     }
 
     if inner.height >= 3 {
-        let legend = Line::from(vec![
-            Span::styled(
-                format!("{} ", icons::DOT_SOLID),
-                Style::default().fg(theme::colors().accent),
+        let counts = [
+            (
+                t(lang, "代理", "Proxy"),
+                t(lang, "代", "P"),
+                split.proxy_count,
+                theme::colors().accent,
             ),
-            Span::styled(
-                format!("{} {}  ", t(lang, "代理", "Proxy"), split.proxy_count),
-                theme::secondary_text_style(),
+            (
+                t(lang, "直连", "Direct"),
+                t(lang, "直", "D"),
+                split.direct_count,
+                theme::colors().info,
             ),
-            Span::styled(
-                format!("{} ", icons::DOT_SOLID),
-                Style::default().fg(theme::colors().info),
+            (
+                t(lang, "拦截", "Reject"),
+                t(lang, "拦", "R"),
+                split.reject_count,
+                theme::colors().danger,
             ),
-            Span::styled(
-                format!("{} {}  ", t(lang, "直连", "Direct"), split.direct_count),
-                theme::secondary_text_style(),
-            ),
-            Span::styled(
-                format!("{} ", icons::DOT_SOLID),
-                Style::default().fg(theme::colors().danger),
-            ),
-            Span::styled(
-                format!("{} {}", t(lang, "拦截", "Reject"), split.reject_count),
-                theme::secondary_text_style(),
-            ),
-        ]);
+        ];
+        let full_width = counts
+            .iter()
+            .map(|(name, _, count, _)| theme::display_width(name) + 1 + count.to_string().len())
+            .sum::<usize>()
+            + 2;
+        let mut legend = Line::default();
+        for (i, (name, short, count, color)) in counts.into_iter().enumerate() {
+            if i > 0 {
+                legend.push_span(" ");
+            }
+            let label = if full_width <= w { name } else { short };
+            legend.push_span(Span::styled(
+                format!("{label} {count}"),
+                Style::default().fg(color),
+            ));
+        }
         frame.render_widget(
             Paragraph::new(legend).style(theme::card_style()),
             Rect::new(inner.x, inner.y + 2, inner.width, 1),
@@ -1304,7 +1342,11 @@ fn render_hot_hosts_card(
     }
     frame.render_widget(
         Paragraph::new(Span::styled(
-            t(lang, "热点主机", "Hot Hosts"),
+            if state.connections.showing_closed() {
+                t(lang, "近期主机", "Recent hosts")
+            } else {
+                t(lang, "热点主机", "Hot Hosts")
+            },
             theme::heading_style(),
         ))
         .style(theme::card_style()),
@@ -1318,29 +1360,37 @@ fn render_hot_hosts_card(
 
     let hosts = state
         .connections
-        .snapshot
+        .displayed_snapshot()
         .hot_hosts(state.requests.hot_hosts_by_traffic);
     let w = usize::from(inner.width);
 
-    // 列宽自适应分配（补齐 MITM 标记与耗时列，严格按 display_width 对齐）
-    let col_bytes = 9usize;
-    let col_lat = 7usize;
-    let col_conns = 5usize;
-    let col_mitm = 4usize;
+    // 窄栏优先保留主机、出口和完整流量，额外两列只在有空间时显示。
+    let detailed = w >= 49;
     let col_exit = 12usize.min(w / 5);
-    let col_host = w
-        .saturating_sub(col_exit + col_mitm + col_conns + col_lat + col_bytes + 5)
-        .max(8);
-
-    // 表头行
-    let header_line = format!(
-        "{} {} {} {} {} {}",
-        theme::pad_left_display(t(lang, "主机", "HOST"), col_host),
-        theme::pad_left_display(t(lang, "出口", "EXIT"), col_exit),
-        theme::pad_left_display("MITM", col_mitm),
-        theme::pad_right_display(t(lang, "连接", "CONN"), col_conns),
-        theme::pad_right_display(t(lang, "耗时", "TIME"), col_lat),
-        theme::pad_right_display(t(lang, "流量", "TRAF"), col_bytes),
+    let col_bytes = if detailed { 9 } else { 7 };
+    let col_host = w.saturating_sub(col_exit + col_bytes + 5 + 3 + if detailed { 13 } else { 0 });
+    let format_row = |host: &str, exit: &str, mitm: &str, count: &str, time: &str, bytes: &str| {
+        let mut fields = vec![
+            theme::pad_left_display(host, col_host),
+            theme::pad_left_display(exit, col_exit),
+        ];
+        if detailed {
+            fields.push(theme::pad_left_display(mitm, 4));
+        }
+        fields.push(theme::pad_right_display(count, 5));
+        if detailed {
+            fields.push(theme::pad_right_display(time, 7));
+        }
+        fields.push(theme::pad_right_display(bytes, col_bytes));
+        fields.join(" ")
+    };
+    let header_line = format_row(
+        t(lang, "主机", "HOST"),
+        t(lang, "出口", "EXIT"),
+        "MITM",
+        t(lang, "连接", "CONN"),
+        t(lang, "耗时", "TIME"),
+        t(lang, "流量", "TRAF"),
     );
     frame.render_widget(
         Paragraph::new(Span::styled(
@@ -1370,7 +1420,7 @@ fn render_hot_hosts_card(
 
     for (idx, item) in hosts.iter().take(avail).enumerate() {
         let row_rect = Rect::new(inner.x, body_y + idx as u16, inner.width, 1);
-        let has_mitm = state.host_has_mitm_capture(&item.host);
+        let has_mitm = detailed && state.host_has_mitm_capture(&item.host);
         let mitm_tag = if has_mitm { "MITM" } else { "-" };
         let lat_str = state
             .host_latency_ms(&item.host)
@@ -1386,14 +1436,13 @@ fn render_hot_hosts_card(
         } else {
             theme::colors().bg_card
         };
-        let row_text = format!(
-            "{} {} {} {} {} {}",
-            theme::pad_left_display(&item.host, col_host),
-            theme::pad_left_display(&item.exit, col_exit),
-            theme::pad_left_display(mitm_tag, col_mitm),
-            theme::pad_right_display(&item.connection_count.to_string(), col_conns),
-            theme::pad_right_display(&lat_str, col_lat),
-            theme::pad_right_display(&bytes_str, col_bytes),
+        let row_text = format_row(
+            &item.host,
+            &item.exit,
+            mitm_tag,
+            &item.connection_count.to_string(),
+            &lat_str,
+            &bytes_str,
         );
         let fg: Color = if idx == 0 || is_filtered {
             theme::colors().accent

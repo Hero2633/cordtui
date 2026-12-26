@@ -86,6 +86,10 @@ impl Audit {
                 MouseTarget::ToolsResourcesTab(tab) => assert_eq!(next.tools.resources_tab, *tab),
                 MouseTarget::ToolsDnsTab(tab) => assert_eq!(next.tools.dns_tab, *tab),
                 MouseTarget::ToolsTailnetTab(tab) => assert_eq!(next.tools.tailnet_tab, *tab),
+                MouseTarget::ConnectionHistoryButton => assert_ne!(
+                    s.connections.history_pinned,
+                    next.connections.history_pinned
+                ),
                 MouseTarget::RequestsLeftTab(tab) => assert_eq!(next.requests.left_tab, *tab),
                 MouseTarget::ToolsOverrideRow(i) => {
                     assert_eq!(next.tools.config_overrides_selected, *i)
@@ -166,6 +170,17 @@ impl Audit {
                     self.screen(s, size);
                 }
                 Tab::Requests => {
+                    s.connections
+                        .closed
+                        .connections
+                        .push(cordtui_domain::ConnectionItem {
+                            id: "ended".into(),
+                            host: "ended.example.com".into(),
+                            ..Default::default()
+                        });
+                    s.connections.history_pinned = true;
+                    self.screen(s.clone(), size);
+                    s.connections.history_pinned = false;
                     for tab in [
                         RequestsLeftTab::Connections,
                         RequestsLeftTab::Dns,

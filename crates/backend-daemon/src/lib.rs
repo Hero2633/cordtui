@@ -451,6 +451,13 @@ impl CoreBackend for DaemonBackend {
         }
     }
 
+    async fn refresh_exit_ip(&self) -> Result<ExitIpInfo, BackendError> {
+        match self.call(CtlRequest::RefreshExitIp).await? {
+            CtlResponse::ExitIp(info) => Ok(info),
+            other => Err(frame::unexpected_response("ExitIp", &other)),
+        }
+    }
+
     async fn probe_service_delay(
         &self,
         target: &ServiceProbeTarget,

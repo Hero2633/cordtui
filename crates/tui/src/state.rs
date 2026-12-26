@@ -49,7 +49,7 @@ pub const NETWORK_SETTING_COUNT: usize = 15;
 /// 客户端内存保留的最近 DNS 查询记录上限。
 pub const MAX_DNS_RECORDS: usize = 200;
 /// Dashboard「最近请求」面板保留的观察连接上限。
-pub const MAX_RECENT_REQUESTS: usize = 64;
+pub const MAX_RECENT_REQUESTS: usize = cordtui_domain::RECENT_CONNECTION_LIMIT;
 
 /// 连接内核前的初始状态提示文案（中/英），用于在连接就绪后精准清理。
 const CONNECTING_STATUS_ZH: &str = "正在连接内核...";
@@ -340,7 +340,8 @@ impl ProfilesState {
 #[derive(Debug, Clone, Default)]
 pub struct ConnectionsState {
     pub snapshot: ConnectionSnapshot,
-    pub recent_requests: VecDeque<ConnectionItem>,
+    pub closed: ConnectionSnapshot,
+    pub history_pinned: bool,
     pub last_sample_at: Option<Instant>,
     pub rates: HashMap<String, u64>,
     pub sort: ConnectionSortField,
@@ -360,7 +361,7 @@ impl ConnectionsState {
         }
     }
 
-    pub fn apply_snapshot(&mut self, next: ConnectionSnapshot, now: Instant) {
+    pub fn apply_snapshot(&mut self, mut next: ConnectionSnapshot, now: Instant) {
         if self.paused {
             return;
         }
@@ -374,22 +375,55 @@ impl ConnectionsState {
             }
         }
         self.last_sample_at = Some(now);
-        // 更新最近观察请求缓存（按 id 去重，保持最新在前）
-        for conn in &next.connections {
-            if let Some(pos) = self.recent_requests.iter().position(|r| r.id == conn.id) {
-                self.recent_requests[pos] = conn.clone();
-            } else {
-                self.recent_requests.push_front(conn.clone());
-                while self.recent_requests.len() > MAX_RECENT_REQUESTS {
-                    self.recent_requests.pop_back();
+        // 初始快照和增量可能重叠。连接 ID 在内核重启后可能复用。
+        if !next.recent_closed.is_empty() {
+            let history = &mut self.closed.connections;
+            for item in next.recent_closed.drain(..).take(MAX_RECENT_REQUESTS).rev() {
+                if let Some(i) = history
+                    .iter()
+                    .position(|c| c.id == item.id && c.start_rfc3339 == item.start_rfc3339)
+                {
+                    history.remove(i);
                 }
+                history.insert(0, item);
             }
+            history.truncate(MAX_RECENT_REQUESTS);
         }
         self.snapshot = next;
+        if self.snapshot.connections.is_empty() {
+            self.rates.clear();
+        }
         self.clamp_selection();
     }
 
+    pub fn showing_closed(&self) -> bool {
+        (self.history_pinned || self.snapshot.connections.is_empty())
+            && !self.closed.connections.is_empty()
+    }
+
+    pub fn displayed_snapshot(&self) -> &ConnectionSnapshot {
+        if self.showing_closed() {
+            &self.closed
+        } else {
+            &self.snapshot
+        }
+    }
+
+    pub fn recent_requests(&self) -> impl Iterator<Item = &ConnectionItem> {
+        let items = if self.closed.connections.is_empty() {
+            &self.snapshot.connections
+        } else {
+            &self.closed.connections
+        };
+        items.iter().take(MAX_RECENT_REQUESTS)
+    }
+
     pub fn visible_rows(&self) -> Vec<&ConnectionItem> {
+        if self.showing_closed() {
+            return self
+                .closed
+                .filtered_sorted(&self.search_query, self.sort, self.descending);
+        }
         self.snapshot.filtered_sorted_with_rates(
             &self.search_query,
             self.sort,
@@ -1373,6 +1407,13 @@ impl AppState {
                 self.switch_tab(Tab::Proxies, &mut effects);
             }
             Action::JumpToRequests { dns_tab } => {
+                self.connections.history_pinned = !dns_tab
+                    && self.overview.activity_tab == DashboardActivityTab::RecentRequests
+                    && !self.connections.closed.connections.is_empty();
+                self.connections.search_query.clear();
+                self.connections.selected = 0;
+                self.connections.scroll = 0;
+                self.requests.detail_open = false;
                 self.requests.left_tab = if dns_tab {
                     RequestsLeftTab::Dns
                 } else {
@@ -1951,6 +1992,7 @@ impl AppState {
                 let len = self.connections.visible_rows().len();
                 if index < len {
                     self.requests.left_tab = RequestsLeftTab::Connections;
+                    self.connections.history_pinned = self.connections.showing_closed();
                     self.connections.selected = index;
                     self.requests.detail_scroll = 0;
                 }
@@ -1977,6 +2019,11 @@ impl AppState {
             }
             Action::ToggleRequestsDetail => {
                 self.requests.detail_open = !self.requests.detail_open;
+                if self.requests.detail_open
+                    && self.requests.left_tab == RequestsLeftTab::Connections
+                {
+                    self.connections.history_pinned = self.connections.showing_closed();
+                }
                 self.requests.detail_scroll = 0;
                 if self.requests.detail_open && self.requests.left_tab == RequestsLeftTab::Http {
                     self.trigger_load_selected_http_detail(&mut effects);
@@ -2025,6 +2072,18 @@ impl AppState {
                 if let Some(cid) = connection_id {
                     let cid_str = cid.to_string();
                     self.connections.search_query.clear();
+                    self.connections.history_pinned = !self
+                        .connections
+                        .snapshot
+                        .connections
+                        .iter()
+                        .any(|c| c.id == cid_str)
+                        && self
+                            .connections
+                            .closed
+                            .connections
+                            .iter()
+                            .any(|c| c.id == cid_str);
                     matched_idx = self
                         .connections
                         .visible_rows()
@@ -2067,7 +2126,10 @@ impl AppState {
                 });
             }
             Action::CloseSelectedConnection => {
-                if let Some(conn) = self.connections.selected_connection() {
+                if self.requests.left_tab == RequestsLeftTab::Connections
+                    && !self.connections.showing_closed()
+                    && let Some(conn) = self.connections.selected_connection()
+                {
                     let id = conn.id.clone();
                     self.status = Some(StatusMessage::info(match lang {
                         UiLanguage::ZhCn => format!("正在断开连接 {id}..."),
@@ -2076,6 +2138,7 @@ impl AppState {
                     effects.push(Effect::CloseConnection { id });
                 }
             }
+            Action::RequestCloseAllConnections if self.connections.showing_closed() => {}
             Action::RequestCloseAllConnections => {
                 let count = self.connections.snapshot.connections.len();
                 self.modal = Some(ModalState::Confirm {
@@ -2088,6 +2151,15 @@ impl AppState {
                     focus_confirm: false,
                 });
             }
+            Action::ToggleConnectionHistory => {
+                if !self.connections.closed.connections.is_empty() {
+                    self.connections.history_pinned = !self.connections.history_pinned;
+                    self.connections.selected = 0;
+                    self.connections.scroll = 0;
+                    self.requests.detail_scroll = 0;
+                    self.requests.left_tab = RequestsLeftTab::Connections;
+                }
+            }
             Action::CycleConnectionSort => {
                 self.connections.sort = self.connections.sort.next();
                 self.connections.clamp_selection();
@@ -2099,6 +2171,9 @@ impl AppState {
             }
             Action::ToggleConnectionsPause => {
                 self.connections.paused = !self.connections.paused;
+                if !self.connections.paused {
+                    effects.push(Effect::RefreshTab(Tab::Requests));
+                }
                 self.status = Some(StatusMessage::info(if self.connections.paused {
                     t(lang, "已暂停连接刷新", "Connections stream paused")
                 } else {
@@ -3770,6 +3845,9 @@ impl AppState {
             BackendEvent::GeneralPatched { patch, result } => match result {
                 Ok(()) => {
                     self.general.apply_patch(&patch);
+                    if patch.mode.is_some() || patch.mixed_port.is_some() || patch.tun.is_some() {
+                        self.route_changed(&mut effects);
+                    }
                     self.mark_connected();
                     self.status = Some(StatusMessage::success(t(
                         lang,
@@ -3817,10 +3895,7 @@ impl AppState {
                         UiLanguage::ZhCn => format!("已切换 {group} -> {proxy}"),
                         UiLanguage::EnUs => format!("Switched {group} -> {proxy}"),
                     }));
-                    if self.probe_exit_ip_enabled {
-                        self.overview.exit_ip_probing = true;
-                        effects.push(Effect::ProbeExitIp);
-                    }
+                    self.route_changed(&mut effects);
                 }
                 Err(err) => {
                     self.status = Some(StatusMessage::error(match lang {
@@ -3844,6 +3919,7 @@ impl AppState {
                         UiLanguage::ZhCn => format!("已取消固定 {group}"),
                         UiLanguage::EnUs => format!("Unfixed {group}"),
                     }));
+                    self.route_changed(&mut effects);
                     effects.push(Effect::RefreshTab(Tab::Proxies));
                 }
                 Err(err) => {
@@ -4501,7 +4577,7 @@ impl AppState {
                     ));
                 }
                 StreamEvent::ResyncRequired => {
-                    effects.push(Effect::RefreshTab(Tab::Requests));
+                    effects.push(Effect::RefreshTab(self.active_tab));
                 }
                 StreamEvent::Closed { error } => {
                     if let Some(msg) = error {
@@ -5516,6 +5592,15 @@ impl AppState {
         effects
     }
 
+    fn route_changed(&mut self, effects: &mut Vec<Effect>) {
+        self.overview.exit_ip = None;
+        self.overview.exit_ip_error = None;
+        if self.probe_exit_ip_enabled {
+            self.overview.exit_ip_probing = true;
+            effects.push(Effect::LoadDashboardProbes);
+        }
+    }
+
     fn switch_tab(&mut self, target: Tab, effects: &mut Vec<Effect>) {
         if self.active_tab == target {
             // 再次点击「工具」主导航时回到工具主菜单，符合 FlClash 体验。
@@ -5532,6 +5617,10 @@ impl AppState {
             .is_some_and(|s| s.tone == StatusTone::Success)
         {
             self.status = None;
+        }
+        if target == Tab::Dashboard {
+            self.connections.paused = false;
+            self.overview.exit_ip_probing = self.probe_exit_ip_enabled;
         }
         self.active_tab = target;
         effects.push(Effect::SyncStreams {
@@ -8055,6 +8144,7 @@ impl AppState {
                 )));
                 effects.push(Effect::UpdateGeo);
             }
+            CommandId::ConnectionsCloseAll if self.connections.showing_closed() => {}
             CommandId::ConnectionsCloseAll => {
                 let count = self.connections.snapshot.connections.len();
                 self.modal = Some(ModalState::Confirm {

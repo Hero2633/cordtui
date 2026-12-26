@@ -1,7 +1,7 @@
-//! 统一出口 IP、常用服务延迟探针与短 TTL 缓存（优先 Concord 原生探针，不可用时回退本机 mixed-port）。
+//! 统一出口 IP、常用服务延迟探针与短 TTL 缓存（有 mixed-port 时使用实际分流路径）。
 
 use std::collections::HashMap;
-use std::net::{IpAddr, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, UdpSocket};
 use std::time::{Duration, Instant};
 
 use cordtui_concord_ipc::IpcClient;
@@ -13,7 +13,7 @@ use tokio::sync::RwLock;
 use tracing::debug;
 
 const PROBE_CACHE_TTL: Duration = Duration::from_secs(60);
-const EXIT_IP_PROBE_TIMEOUT_MS: u32 = 8_000;
+const EXIT_IP_PROBE_TIMEOUT_MS: u32 = 3_000;
 const PROBE_USER_AGENT: &str = concat!("cordd/", env!("CARGO_PKG_VERSION"));
 
 const DEFAULT_EXIT_IP_URLS: &[&str] = &[
@@ -25,8 +25,14 @@ const DEFAULT_EXIT_IP_URLS: &[&str] = &[
 /// 多客户端共享的探针缓存服务，避免多终端并发打开时重复外发探测请求。
 #[derive(Default)]
 pub struct ProbeService {
-    exit_ip_cache: RwLock<Option<(Instant, ExitIpInfo)>>,
-    service_cache: RwLock<HashMap<String, (Instant, ServiceProbeResult)>>,
+    cache: RwLock<ProbeCache>,
+}
+
+#[derive(Default)]
+struct ProbeCache {
+    generation: u64,
+    exit_ip: Option<(Instant, ExitIpInfo)>,
+    services: HashMap<String, (Instant, ServiceProbeResult)>,
 }
 
 impl ProbeService {
@@ -36,8 +42,10 @@ impl ProbeService {
 
     /// 清除全部探针缓存（切换节点或重载配置后调用，使下次探测立即反映新出口）。
     pub async fn invalidate(&self) {
-        *self.exit_ip_cache.write().await = None;
-        self.service_cache.write().await.clear();
+        let mut cache = self.cache.write().await;
+        cache.generation = cache.generation.wrapping_add(1);
+        cache.exit_ip = None;
+        cache.services.clear();
     }
 
     /// 探测当前代理出口 IP 与归属地。
@@ -47,13 +55,29 @@ impl ProbeService {
         proxy_name: Option<&str>,
         mixed_port: u16,
     ) -> Result<ExitIpInfo, BackendError> {
-        if let Some((at, cached)) = self.exit_ip_cache.read().await.as_ref()
+        let cache = self.cache.read().await;
+        if let Some((at, cached)) = cache.exit_ip.as_ref()
             && at.elapsed() < PROBE_CACHE_TTL
         {
             return Ok(cached.clone());
         }
 
-        // 1. 优先尝试 Concord 原生 `probe.outboundIp`
+        let generation = cache.generation;
+        drop(cache);
+        let info = Self::fetch_exit_ip(client, proxy_name, mixed_port).await?;
+        let mut cache = self.cache.write().await;
+        // 节点或模式切换时，旧请求可以结束，但不能覆盖新路由的缓存。
+        if generation == cache.generation {
+            cache.exit_ip = Some((Instant::now(), info.clone()));
+        }
+        Ok(info)
+    }
+
+    async fn fetch_exit_ip(
+        client: Option<&IpcClient>,
+        proxy_name: Option<&str>,
+        mixed_port: u16,
+    ) -> Result<ExitIpInfo, BackendError> {
         if let Some(ipc) = client
             && let Some(proxy) = proxy_name.filter(|p| !p.is_empty())
         {
@@ -69,7 +93,6 @@ impl ProbeService {
             match ipc.probe_outbound_ip(&params).await {
                 Ok(resp) if resp.error.is_none() && !resp.body.trim().is_empty() => {
                     if let Some(info) = parse_exit_ip_body(&resp.body) {
-                        *self.exit_ip_cache.write().await = Some((Instant::now(), info.clone()));
                         return Ok(info);
                     }
                 }
@@ -91,10 +114,7 @@ impl ProbeService {
 
         for url in DEFAULT_EXIT_IP_URLS {
             match fetch_exit_ip(&http, url).await {
-                Ok(info) => {
-                    *self.exit_ip_cache.write().await = Some((Instant::now(), info.clone()));
-                    return Ok(info);
-                }
+                Ok(info) => return Ok(info),
                 Err(err) => {
                     debug!(url, error = %err, "fallback exit ip probe source failed");
                     last_error = Some(err);
@@ -115,13 +135,33 @@ impl ProbeService {
         timeout_ms: u32,
     ) -> ServiceProbeResult {
         let cache_key = format!("{}|{}", target.name, target.url);
-        if let Some((at, cached)) = self.service_cache.read().await.get(&cache_key)
+        let cache = self.cache.read().await;
+        if let Some((at, cached)) = cache.services.get(&cache_key)
             && at.elapsed() < PROBE_CACHE_TTL
         {
             return cached.clone();
         }
 
-        // 1. 优先尝试 Concord 原生 `probe.services`
+        let generation = cache.generation;
+        drop(cache);
+        let result =
+            Self::fetch_service_delay(client, proxy_name, mixed_port, target, timeout_ms).await;
+        let mut cache = self.cache.write().await;
+        if result.ok && generation == cache.generation {
+            cache
+                .services
+                .insert(cache_key, (Instant::now(), result.clone()));
+        }
+        result
+    }
+
+    async fn fetch_service_delay(
+        client: Option<&IpcClient>,
+        proxy_name: Option<&str>,
+        mixed_port: u16,
+        target: &ServiceProbeTarget,
+        timeout_ms: u32,
+    ) -> ServiceProbeResult {
         if let Some(ipc) = client
             && let Some(proxy) = proxy_name.filter(|p| !p.is_empty())
         {
@@ -144,34 +184,51 @@ impl ProbeService {
                     delay_ms: u32::try_from(item.delay).ok(),
                     ok,
                 };
-                self.service_cache
-                    .write()
-                    .await
-                    .insert(cache_key, (Instant::now(), result.clone()));
                 return result;
             }
         }
 
         // 2. 回退通过本机 mixed-port 直发 HTTP 探测
-        let result = probe_service_via_mixed_port(mixed_port, target, timeout_ms).await;
-        if result.ok {
-            self.service_cache
-                .write()
-                .await
-                .insert(cache_key, (Instant::now(), result.clone()));
-        }
-        result
+        probe_service_via_mixed_port(mixed_port, target, timeout_ms).await
     }
 }
 
-/// 探测宿主机内网 IPv4（通过 UDP `connect` 读取内核路由选源，无实际发包）。
+fn default_gateway(routes: &str) -> Option<Ipv4Addr> {
+    routes
+        .lines()
+        .filter_map(|line| {
+            let mut columns = line.split_whitespace();
+            let destination = columns.nth(1)?;
+            let gateway = u32::from_str_radix(columns.next()?, 16).ok()?;
+            let flags = u32::from_str_radix(columns.next()?, 16).ok()?;
+            let metric = columns.nth(2)?.parse::<u32>().ok()?;
+            let mask = columns.next()?;
+            (destination == "00000000" && mask == "00000000" && flags & 3 == 3 && gateway != 0)
+                .then_some((metric, Ipv4Addr::from(gateway.to_ne_bytes())))
+        })
+        .min_by_key(|(metric, _)| *metric)
+        .map(|(_, ip)| ip)
+}
+
+/// 查询直连网关的选源地址，避免外网目标被 TUN 的策略路由接管。UDP connect 不发送数据。
 pub fn detect_local_intranet_ip() -> Option<String> {
-    let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
-    socket.connect("192.0.2.1:80").ok()?;
-    match socket.local_addr().ok()?.ip() {
-        IpAddr::V4(ip) if !ip.is_loopback() && !ip.is_unspecified() => Some(ip.to_string()),
-        _ => None,
-    }
+    let gateway = std::fs::read_to_string("/proc/net/route")
+        .ok()
+        .and_then(|routes| default_gateway(&routes));
+    gateway
+        .into_iter()
+        .chain([Ipv4Addr::new(192, 0, 2, 1)])
+        .find_map(|target| {
+            let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
+            socket.connect((target, 80)).ok()?;
+            let IpAddr::V4(ip) = socket.local_addr().ok()?.ip() else {
+                return None;
+            };
+            (!ip.is_loopback()
+                && !ip.is_unspecified()
+                && !matches!(ip.octets(), [198, 18 | 19, _, _]))
+            .then(|| ip.to_string())
+        })
 }
 
 async fn probe_service_via_mixed_port(
@@ -269,6 +326,13 @@ struct RawExitIpPayload {
     isp: Option<String>,
     asn: Option<serde_json::Value>,
     asn_organization: Option<String>,
+    connection: Option<NetworkInfo>,
+}
+
+#[derive(Default, Deserialize)]
+struct NetworkInfo {
+    org: Option<String>,
+    asn: Option<serde_json::Value>,
 }
 
 /// 解析常见 GeoIP JSON 或纯文本 IP 响应。
@@ -278,11 +342,25 @@ pub fn parse_exit_ip_body(body: &str) -> Option<ExitIpInfo> {
         return None;
     }
     if let Ok(raw) = serde_json::from_str::<RawExitIpPayload>(trimmed) {
-        let ip = raw.ip.or(raw.query)?.trim().to_string();
-        if ip.is_empty() {
-            return None;
-        }
-        let asn = raw.asn.and_then(|val| match val {
+        let ip = raw
+            .ip
+            .or(raw.query)?
+            .trim()
+            .parse::<IpAddr>()
+            .ok()?
+            .to_string();
+        let network = raw.connection.unwrap_or_default();
+        let code = |value: &str| {
+            let value = value.trim();
+            (value.len() == 2 && value.bytes().all(|b| b.is_ascii_alphabetic()))
+                .then(|| value.to_ascii_uppercase())
+        };
+        let country_code = raw
+            .country_code
+            .as_deref()
+            .and_then(code)
+            .or_else(|| raw.country.as_deref().and_then(code));
+        let asn = raw.asn.or(network.asn).and_then(|val| match val {
             serde_json::Value::String(s) if !s.trim().is_empty() => Some(s),
             serde_json::Value::Number(n) => Some(format!("AS{n}")),
             _ => None,
@@ -291,10 +369,11 @@ pub fn parse_exit_ip_body(body: &str) -> Option<ExitIpInfo> {
             .organization
             .or(raw.asn_organization)
             .or(raw.org)
+            .or(network.org)
             .or(raw.isp);
         return Some(ExitIpInfo {
             ip,
-            country_code: raw.country_code.filter(|s| !s.is_empty()),
+            country_code,
             country: raw.country.filter(|s| !s.is_empty()),
             city: raw.city.filter(|s| !s.is_empty()),
             org: org.filter(|s| !s.is_empty()),
@@ -310,4 +389,46 @@ pub fn parse_exit_ip_body(body: &str) -> Option<ExitIpInfo> {
         });
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gateway_requires_an_up_default_route_and_prefers_lower_metric() {
+        let gw = u32::from_ne_bytes([192, 0, 2, 1]);
+        let routes = format!(
+            "tun0 00000000 00000000 0001 0 0 0 00000000
+            eth0 00000000 01000000 0003 0 0 200 00000000
+            eth1 00000000 01000000 0002 0 0 1 00000000
+            eth2 00000000 01000000 0003 0 0 1 00000080
+            eth3 00000000 {gw:08X} 0003 0 0 10 00000000"
+        );
+        assert_eq!(default_gateway(&routes), Some(Ipv4Addr::new(192, 0, 2, 1)));
+        assert_eq!(default_gateway("broken"), None);
+    }
+
+    #[test]
+    fn alternate_geoip_providers_keep_ip_and_country_together() {
+        let v6 =
+            parse_exit_ip_body(r#"{"ip":"2001:db8::1","country":"jp","org":"Example"}"#).unwrap();
+        assert_eq!(v6.country_code.as_deref(), Some("JP"));
+        assert_eq!(v6.ip, "2001:db8::1");
+        let v4 = parse_exit_ip_body(r#"{"ip":"192.0.2.2","country":"Japan","country_code":"jp","connection":{"asn":64512,"org":"Example"}}"#).unwrap();
+        assert_eq!(v4.org.as_deref(), Some("Example"));
+        assert_eq!(v4.asn.as_deref(), Some("AS64512"));
+        assert_eq!(v4.country_code.as_deref(), Some("JP"));
+        assert!(parse_exit_ip_body(r#"{"ip":"unknown","country":"US"}"#).is_none());
+    }
+
+    #[tokio::test]
+    async fn invalidating_a_route_drops_cached_exit() {
+        let probes = ProbeService::new();
+        let info = parse_exit_ip_body("192.0.2.9").unwrap();
+        probes.cache.write().await.exit_ip = Some((Instant::now(), info.clone()));
+        assert_eq!(probes.probe_exit_ip(None, None, 0).await.unwrap(), info);
+        probes.invalidate().await;
+        assert!(probes.probe_exit_ip(None, None, 0).await.is_err());
+    }
 }

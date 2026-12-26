@@ -639,6 +639,9 @@ async fn end_to_end_handshake_bootstrap_resync_multiclient_streams_and_ledger_pe
     };
     assert_eq!(snap.connections.len(), 1);
     assert_eq!(snap.connections[0].id, "102");
+    assert_eq!(snap.recent_closed.len(), 1);
+    assert_eq!(snap.recent_closed[0].id, "101");
+    assert_eq!(snap.recent_closed[0].download_bytes, 8192);
     assert_eq!(snap.connections[0].host, "api.example.com");
     assert_eq!(snap.upload_total, 2048 + 512);
     assert_eq!(snap.download_total, 8192 + 2048);

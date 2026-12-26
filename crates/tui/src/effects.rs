@@ -43,6 +43,7 @@ struct StreamRegistry {
     dns: Option<ActiveStream>,
     proxies: Option<ActiveStream>,
     tailnet: Option<ActiveStream>,
+    exit_cancel: Option<CancellationToken>,
     group_delay_cancel: Option<CancellationToken>,
 }
 
@@ -197,9 +198,8 @@ impl EffectExecutor {
                 self.spawn_rules_load();
                 self.spawn_providers_load();
                 self.spawn_profiles_load();
-                // 轻量化拉取一次连接快照供 Dashboard 实时连接速览卡初始化，不开启常驻连接流。
                 self.spawn_connections_snapshot();
-                self.spawn_dashboard_probes();
+                self.spawn_dashboard_probes(false);
                 self.spawn_sysproxy_load();
                 self.spawn_daemon_settings_load();
                 if caps.supports_core_uptime || caps.supports_engine_control {
@@ -226,12 +226,13 @@ impl EffectExecutor {
                 let caps = self.backend.capabilities();
                 match tab {
                     Tab::Dashboard => {
+                        self.spawn_rules_load();
                         self.spawn_version_load();
                         self.spawn_general_load();
                         self.spawn_proxies_load();
                         self.spawn_profiles_load();
                         self.spawn_connections_snapshot();
-                        self.spawn_dashboard_probes();
+                        self.spawn_dashboard_probes(false);
                         self.spawn_sysproxy_load();
                         if caps.supports_core_uptime {
                             self.spawn_runtime_info_load();
@@ -288,10 +289,10 @@ impl EffectExecutor {
                 self.sync_on_demand_streams(tab, tools_subpage, log_level);
             }
             Effect::LoadDashboardProbes => {
-                self.spawn_dashboard_probes();
+                self.spawn_dashboard_probes(true);
             }
             Effect::ProbeExitIp => {
-                self.spawn_exit_ip_probe();
+                self.spawn_exit_ip_probe(true);
             }
             Effect::ProbeServiceDelays => {
                 self.spawn_service_probes();
@@ -1044,10 +1045,10 @@ impl EffectExecutor {
             .to_owned()
     }
 
-    fn spawn_dashboard_probes(&self) {
+    fn spawn_dashboard_probes(&self, refresh: bool) {
         self.spawn_intranet_ip_load();
         if self.config.probe_exit_ip {
-            self.spawn_exit_ip_probe();
+            self.spawn_exit_ip_probe(refresh);
             self.spawn_service_probes();
         }
     }
@@ -1066,17 +1067,27 @@ impl EffectExecutor {
         });
     }
 
-    fn spawn_exit_ip_probe(&self) {
+    fn spawn_exit_ip_probe(&self, refresh: bool) {
         let backend = Arc::clone(&self.backend);
         let tx = self.event_tx.clone();
         let cancel = self.root_cancel.child_token();
+        let mut streams = self.streams.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(previous) = streams.exit_cancel.replace(cancel.clone()) {
+            previous.cancel();
+        }
         tokio::spawn(async move {
             let res = tokio::select! {
                 biased;
                 _ = cancel.cancelled() => return,
-                r = backend.probe_exit_ip() => r,
+                r = async {
+                    if refresh {backend.refresh_exit_ip().await} else {backend.probe_exit_ip().await}
+                } => r,
             };
-            let _ = tx.send(BackendEvent::ExitIpProbed(res)).await;
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => {},
+                _ = tx.send(BackendEvent::ExitIpProbed(res)) => {},
+            }
         });
     }
 
@@ -1115,7 +1126,7 @@ impl EffectExecutor {
     }
 
     /// 严格按需管理全部可选流订阅（全部基于 `BackendCapabilities` 门控，切离页面立即取消）：
-    /// - `connections`：仅在 `Tab::Requests` 保持活跃；
+    /// - `connections`：在仪表盘与请求页共享同一订阅；
     /// - `dns`：仅在 `Tab::Requests` 且 `supports_dns_watch` 时保持活跃；
     /// - `proxies`：仅在 `Tab::Proxies` 或 `Tab::Dashboard` 且 `supports_incremental_streams` 时保持活跃；
     /// - `logs`：仅在 `Tab::Tools && tools_subpage == ToolsSubpage::Logs` 保持活跃；
@@ -1124,7 +1135,7 @@ impl EffectExecutor {
         let caps = self.backend.capabilities();
         let mut guard = self.streams.lock().unwrap_or_else(|e| e.into_inner());
 
-        if tab == Tab::Requests {
+        if matches!(tab, Tab::Dashboard | Tab::Requests) {
             if guard.connections.is_none() {
                 debug!("activating on-demand connections stream");
                 guard.connections = Some(self.spawn_connections_stream());

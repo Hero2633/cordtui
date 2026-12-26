@@ -167,6 +167,7 @@ pub enum MouseTarget {
         response: bool,
     },
     ConnectionsSortButton,
+    ConnectionHistoryButton,
     ConnectionsPauseButton,
     ConnectionsSearchButton,
     ConnectionsCloseAllButton,

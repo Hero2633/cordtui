@@ -164,6 +164,10 @@ pub trait CoreBackend: Send + Sync {
         Err(BackendError::Unsupported("exit ip probe"))
     }
 
+    async fn refresh_exit_ip(&self) -> Result<ExitIpInfo, BackendError> {
+        self.probe_exit_ip().await
+    }
+
     async fn probe_service_delay(
         &self,
         target: &ServiceProbeTarget,

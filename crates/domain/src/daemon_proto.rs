@@ -300,6 +300,7 @@ pub enum CtlRequest {
 
     // 探针与扩展能力
     ProbeExitIp,
+    RefreshExitIp,
     ProbeServiceDelay {
         target: ServiceProbeTarget,
         timeout_ms: u32,

@@ -63,6 +63,7 @@
 | | `v` | 仅执行 `concord -t` 校验并查看告警明细 |
 | | `d` | 删除选中配置（需二次确认弹窗） |
 | **4 请求（Requests）** | `←` / `→` 或 `h` / `l` | 在左栏的「连接」「HTTP」「DNS」之间切换（DNS 页签自动开启 `dns.watch` 全流量实时流，并加载最近历史） |
+| | `b` | 固定查看已关闭连接或恢复实时列表。没有活跃连接时自动展示历史 |
 | | `n` | 弹窗发起一次主动 DNS 查询（`dns.query`） |
 | | `x` | 断开当前选中活跃连接 |
 | | `X` | 断开全部活跃连接（需二次确认弹窗） |
@@ -125,7 +126,7 @@
 | **2 代理（Proxies）** | 左键单击策略组胶囊 / 操作按钮 | `ProxyGroupRow`、`ProxiesTestAllButton`、`ProxiesLocateButton`、`ProxiesSortButton`、`ProxiesSearchButton`、`ProxiesUnfixButton` |
 | | **左键单击节点卡片主体**（点延迟数字只测速） | `ProxyNodeRow`：选中并**立即切换**节点（无需双击） |
 | **3 配置（Profiles）** | 单击选中一行，点「启用」或双击行（300ms 内同坐标）激活 | `ProfileRow` 和 `ProfileActivate`。行内提供更新/校验/删除按钮（`ProfileCardUpdate` / `ProfileCardValidate` / `ProfileCardDelete`） |
-| **4 请求（Requests）** | 左键单击「连接 / HTTP / DNS」页签、发起查询、排序/暂停/搜索/断开 | `RequestsLeftTab`、`RequestsNewDnsQueryButton`、`RequestsHotHostSort`、`ConnectionsSortButton`、`ConnectionsPauseButton`、`ConnectionsSearchButton`、`ConnectionCloseSelectedButton`、`ConnectionsCloseAllButton`、`ConnectionRow`、`DnsRecordRow` |
+| **4 请求（Requests）** | 左键单击「连接 / HTTP / DNS」页签、发起查询、排序/暂停/搜索/断开 | `RequestsLeftTab`、`RequestsNewDnsQueryButton`、`RequestsHotHostSort`、`ConnectionsSortButton`、`ConnectionHistoryButton`、`ConnectionsPauseButton`、`ConnectionsSearchButton`、`ConnectionCloseSelectedButton`、`ConnectionsCloseAllButton`、`ConnectionRow`、`DnsRecordRow` |
 | **5 流量统计（Traffic）** | 左键单击「日 / 周 / 月」胶囊、前后周期翻页、三榜明细入口 | `TrafficRangeOption`、`TrafficPeriodPrev`、`TrafficPeriodNext`、`TrafficRankDetailButton` |
 | **6 工具（Tools）** | 左键单击返回菜单 / 菜单项 / 语言 / 自动更新间隔 / 资源页签 / 网络开关 / 日志级别 | `ToolsBackButton`、`ToolsMenuRow`、`ToolsLanguageOption`、`ToolsResourcesTab`、`ToolsModeOption`、`ToolsNetworkRow`、`ToolsProviderUpdate`、`ToolsProviderHealthcheck`、`LogLevelFilter` 等 |
 | | **工具 → 核心 → Tailscale** | 左键单击对端 Peer 行（`ToolsTailnetPeerRow`）设为/切换 Exit Node；单击清除按钮（`ToolsTailnetClearExitButton`）清除 Exit Node |

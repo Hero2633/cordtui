@@ -1039,6 +1039,7 @@ async fn requests_dual_pane_dns_query_hot_hosts_and_on_demand_connections_stream
     backend
         .push_connections(ConnectionSnapshot {
             download_total: 8000,
+            recent_closed: vec![],
             upload_total: 2000,
             connections: vec![
                 ConnectionItem {
@@ -1178,9 +1179,11 @@ async fn requests_dual_pane_dns_query_hot_hosts_and_on_demand_connections_stream
             .contains(&MockCall::CloseAllConnections)
     );
 
-    // 切离 Requests -> /connections 1 -> 0
+    // 仪表盘复用连接流，切到其他页面后退订。
     let effects = state.reduce(Action::SwitchTab(Tab::Dashboard));
     executor.dispatch_all(effects);
+    assert_eq!(backend.active_connections_subscriptions(), 1);
+    executor.dispatch_all(state.reduce(Action::SwitchTab(Tab::Proxies)));
     assert!(wait_until(200, || backend.active_connections_subscriptions() == 0).await);
 
     executor.shutdown();
@@ -1191,6 +1194,7 @@ async fn traffic_page_ranges_paging_stacked_chart_and_three_rankings() {
     let mut snapshot = MockBackend::with_sample_data().snapshot();
     let sample_conns = ConnectionSnapshot {
         download_total: 10_000_000,
+        recent_closed: vec![],
         upload_total: 2_000_000,
         connections: vec![
             ConnectionItem {
@@ -2492,6 +2496,7 @@ async fn route2_daemon_capabilities_unlock_all_six_views_and_on_demand_streams()
     let t0 = Instant::now();
 
     // 1) Dashboard：精确内核运行时长 + faults 提示 + 3 胶囊真实计数 + proxies 按需流已激活
+    assert_eq!(backend.active_connections_subscriptions(), 1);
     assert_eq!(backend.active_proxies_subscriptions(), 1);
     assert_eq!(backend.active_dns_subscriptions(), 0);
     assert_eq!(backend.active_tailnet_subscriptions(), 0);
@@ -2506,8 +2511,8 @@ async fn route2_daemon_capabilities_unlock_all_six_views_and_on_demand_streams()
         "Dashboard should surface engine fault badge:\n{dash_zh}"
     );
     assert!(
-        dash_zh.contains("20 最近请求"),
-        "Dashboard recent pill should reflect capture overview:\n{dash_zh}"
+        dash_zh.contains("1 最近请求"),
+        "Dashboard recent pill should count visible records:\n{dash_zh}"
     );
     assert_buffer_has_zero_forbidden_chars(&terminal, "Route2/DashboardZh");
 
@@ -3873,4 +3878,150 @@ fn restored_list_reveals_the_group_once_and_respects_scrolling_after_refresh() {
     state.apply_backend_event(BackendEvent::ProxiesLoaded(Ok(catalog)));
     render_test_frame(&mut term, &mut state, &mut hits);
     assert_eq!(state.proxies.list_scroll, offset - 1);
+}
+
+#[test]
+fn short_connections_are_visible_and_history_actions_are_read_only() {
+    let mut state = AppState::new(
+        &TuiConfig::default(),
+        true,
+        BackendCapabilities::daemon_native(),
+    );
+    state.language = UiLanguage::ZhCn;
+    let mut hits = HitMap::new();
+    let mut terminal = Terminal::new(TestBackend::new(120, 36)).unwrap();
+    let closed = ConnectionItem {
+        id: "1".into(),
+        host: "short.example.com".into(),
+        network: "tcp".into(),
+        chains: vec!["DIRECT".into()],
+        ..Default::default()
+    };
+    let snapshot = ConnectionSnapshot {
+        recent_closed: vec![closed],
+        ..Default::default()
+    };
+    for _ in 0..2 {
+        state
+            .connections
+            .apply_snapshot(snapshot.clone(), Instant::now());
+    }
+    let live = render_test_frame(&mut terminal, &mut state, &mut hits);
+    assert!(
+        live.contains("0 实时连接")
+            && live.contains("最近已关闭")
+            && live.contains("short.example.com")
+    );
+    state.reduce(Action::SetDashboardActivityTab(
+        DashboardActivityTab::RecentRequests,
+    ));
+    let recent = render_test_frame(&mut terminal, &mut state, &mut hits);
+    assert!(recent.contains("1 最近请求") && recent.contains("short.example.com"));
+    state.reduce(Action::JumpToRequests { dns_tab: false });
+    state.connections.apply_snapshot(
+        ConnectionSnapshot {
+            connections: vec![ConnectionItem {
+                id: "2".into(),
+                host: "live.example.com".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+        Instant::now(),
+    );
+    let requests = render_test_frame(&mut terminal, &mut state, &mut hits);
+    assert!(
+        requests.contains("已关闭 1")
+            && requests.contains("近期主机")
+            && requests.contains("近期分流")
+    );
+    assert!(
+        hits.center_of(&MouseTarget::ConnectionCloseSelectedButton)
+            .is_none()
+    );
+    assert!(
+        hits.center_of(&MouseTarget::ConnectionsCloseAllButton)
+            .is_none()
+    );
+    for ch in ['x', 'X'] {
+        let effects = state.reduce(map_key_event(&state, key(KeyCode::Char(ch))));
+        assert!(effects.is_empty() && state.modal.is_none());
+    }
+    state.reduce(Action::ToggleRequestsDetail);
+    assert!(render_test_frame(&mut terminal, &mut state, &mut hits).contains("已关闭连接详情"));
+    state.reduce(Action::ToggleRequestsDetail);
+    state.reduce(map_key_event(&state, key(KeyCode::Char('b'))));
+    assert!(render_test_frame(&mut terminal, &mut state, &mut hits).contains("live.example.com"));
+    let (x, y) = hits
+        .center_of(&MouseTarget::ConnectionHistoryButton)
+        .unwrap();
+    state.reduce(map_mouse_event(
+        &hits,
+        &mut DoubleClickTracker::new(),
+        mouse_click(x, y),
+        Instant::now(),
+    ));
+    assert!(state.connections.showing_closed());
+    state.language = UiLanguage::EnUs;
+    let mut small = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    let en = render_test_frame(&mut small, &mut state, &mut hits);
+    assert!(
+        en.contains("Closed 1") && en.contains("short.example.com"),
+        "{en}"
+    );
+}
+
+#[test]
+fn dashboard_route_follows_mode_and_enabled_rules_instead_of_browsing_focus() {
+    let data = MockBackend::with_sample_data().snapshot();
+    let mut state = AppState::new(
+        &TuiConfig::default(),
+        true,
+        BackendCapabilities::daemon_native(),
+    );
+    state.proxies.catalog = data.proxies;
+    state.proxies.selected_group = 1;
+    state.language = UiLanguage::EnUs;
+    state.general.mode = TunnelMode::Rule;
+    state.tools.rules = vec![
+        RuleItem {
+            index: 0,
+            rule_type: "MATCH".into(),
+            payload: String::new(),
+            proxy: "DIRECT".into(),
+            disabled: true,
+        },
+        RuleItem {
+            index: 1,
+            rule_type: "Match".into(),
+            payload: String::new(),
+            proxy: "PROXY".into(),
+            disabled: false,
+        },
+    ];
+    let mut terminal = Terminal::new(TestBackend::new(120, 36)).unwrap();
+    let mut hits = HitMap::new();
+    assert!(render_test_frame(&mut terminal, &mut state, &mut hits).contains("Default PROXY"));
+    assert_eq!(
+        TunnelMode::Global.default_target(&state.tools.rules),
+        Some("GLOBAL")
+    );
+    state.overview.exit_ip = data.exit_ip;
+    let effects = state.apply_backend_event(BackendEvent::GeneralPatched {
+        patch: GeneralPatch {
+            mode: Some(TunnelMode::Direct),
+            ..Default::default()
+        },
+        result: Ok(()),
+    });
+    assert!(state.overview.exit_ip.is_none() && state.overview.exit_ip_probing);
+    assert!(
+        effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::LoadDashboardProbes))
+    );
+    assert_eq!(
+        state.general.mode.default_target(&state.tools.rules),
+        Some("DIRECT")
+    );
 }

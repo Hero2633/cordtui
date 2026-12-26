@@ -391,7 +391,9 @@ async fn handle_unary(
         ),
         CtlRequest::FlushDnsCache => to_ack(backend.flush_dns_cache().await),
         CtlRequest::FlushFakeipCache => to_ack(backend.flush_fakeip_cache().await),
-        CtlRequest::ProbeExitIp => to_resp(backend.probe_exit_ip().await, CtlResponse::ExitIp),
+        CtlRequest::ProbeExitIp | CtlRequest::RefreshExitIp => {
+            to_resp(backend.probe_exit_ip().await, CtlResponse::ExitIp)
+        }
         CtlRequest::ProbeServiceDelay { target, timeout_ms } => {
             CtlResponse::ServiceProbe(backend.probe_service_delay(&target, timeout_ms).await)
         }
@@ -714,6 +716,7 @@ async fn unary_rpc_capabilities_errors_and_profile_store_proxy() -> Result<(), B
 
     // 探针与路线 2 扩展方法
     assert_eq!(backend.probe_exit_ip().await?.ip, "203.0.113.42");
+    assert_eq!(backend.refresh_exit_ip().await?.ip, "203.0.113.42");
     assert_eq!(
         backend.local_intranet_ip().await.as_deref(),
         Some("192.0.2.10")

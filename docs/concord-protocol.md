@@ -68,8 +68,14 @@
 - **协议版本**：`CTL_PROTOCOL_VERSION = 1`（定义于 `crates/domain/src/daemon_proto.rs`）。
 - **消息模型**：
   - 请求 / 响应：`CtlRequest`（覆盖 `CoreBackend` 全部 unary 方法、`ProfileStore` 全部方法、能力协商与设置读写）与 `CtlResponse` / `CtlError`。
-  - 流式订阅：每条按需订阅独占一条 Unix Socket 长连接，推送 `CtlStreamFrame`（含 `Data` / `Reconnecting` / `ResyncRequired` / `Closed` 语义）；客户端退订或 `Drop` 时尽力发送 `Unsubscribe` 并立即关闭连接，无活跃订阅者时 `cordd` 自动向内核发送 `$/cancel` 退订。
+  - 流式订阅：每条按需订阅独占一条 Unix Socket 长连接，推送 `CtlStreamFrame`（含 `Data` / `Reconnecting` / `ResyncRequired` / `Closed` 语义）；客户端退订或 `Drop` 时尽力发送 `Unsubscribe` 并立即关闭连接，按需上游流在最后一个订阅者离开时通过 `$/cancel` 退订。连接账本与近期记录由守护进程持续维护。
 - **并发与串行保护**：多终端可同时连接 `ctl.sock`；所有订阅元数据与配置落盘由 `cordd` 进程串行代理，避免多客户端并发直写配置目录造成漂移。
+
+### 出口探测与连接历史
+
+- `probe_exit_ip` 可命中缓存，`refresh_exit_ip` 主动清除缓存后重测。启用混合端口时，出口和服务探针使用本机代理。关闭端口时，原生探针使用 `DIRECT`、`GLOBAL` 或规则模式的首条启用的 `MATCH` / `FINAL` 目标。没有可用目标时返回不支持。
+- `connections_snapshot` 和连接订阅首帧的 `connections` 只含活跃连接。可选 `recent_closed` 从新到旧最多 64 条，后续流帧只带该批新增的关闭记录。字段缺失按空列表解码。客户端按连接 ID 与开始时间去重。历史不参与速率计算、账本累计或断开操作。
+- `capture_overview.http_requests` 保留原协议字段名，统计含主机名或 MITM 标记的连接。HTTP 页签单独使用 MITM 交换记录。使用新功能需配套升级客户端和守护进程。
 
 ### 资源与流量查询（FC-10）
 

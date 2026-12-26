@@ -1107,6 +1107,7 @@ pub enum Action {
     CloseSelectedConnection,
     RequestCloseAllConnections,
     CycleConnectionSort,
+    ToggleConnectionHistory,
     ToggleConnectionsPause,
 
     // Traffic 专属

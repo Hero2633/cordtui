@@ -191,15 +191,22 @@ fn render_exit(frame: &mut Frame<'_>, area: Rect, state: &AppState, hits: &mut H
         },
     );
     let proxy = row(r, r.height - top - 1);
+    let default_target = state.general.mode.default_target(&state.tools.rules);
     let group = state
         .proxies
         .catalog
         .groups
-        .get(state.proxies.selected_group);
+        .iter()
+        .find(|g| Some(g.name.as_str()) == default_target);
+    let prefix = if state.general.mode == TunnelMode::Rule {
+        t(lang, "兜底 ", "Default ")
+    } else {
+        ""
+    };
     let (route, target) = if let Some(group) = group {
         (
             format!(
-                "{}  ›  {}",
+                "{prefix}{}  ›  {}",
                 group.name,
                 group.now.as_deref().unwrap_or("--")
             ),
@@ -207,7 +214,10 @@ fn render_exit(frame: &mut Frame<'_>, area: Rect, state: &AppState, hits: &mut H
         )
     } else {
         (
-            t(lang, "代理节点 ›", "Proxies ›").into(),
+            default_target.map_or_else(
+                || t(lang, "按规则分流 ›", "Rule routing ›").into(),
+                |name| format!("{prefix}{name}"),
+            ),
             MouseTarget::Tab(Tab::Proxies),
         )
     };
@@ -581,14 +591,7 @@ fn render_activity_preview_card(
         .count();
 
     // 顶部 3 段可点击胶囊：[ N 实时连接 ] [ N 最近请求 ] [ N DNS查询 ] + 右上 TCP/UDP
-    let recent_count = state
-        .capture_overview
-        .map(|ov| {
-            ov.http_requests
-                .saturating_add(ov.total_closed_connections)
-                .max(state.connections.recent_requests.len() as u64)
-        })
-        .unwrap_or(state.connections.recent_requests.len() as u64);
+    let recent_count = state.connections.recent_requests().count();
     let tabs = [
         (
             DashboardActivityTab::LiveConnections,
@@ -669,60 +672,41 @@ fn render_activity_preview_card(
     let w = usize::from(body_rect.width);
 
     match state.overview.activity_tab {
-        DashboardActivityTab::LiveConnections => {
-            if conns.is_empty() {
+        DashboardActivityTab::LiveConnections | DashboardActivityTab::RecentRequests => {
+            let live = state.overview.activity_tab == DashboardActivityTab::LiveConnections;
+            let offset = usize::from(live && conns.is_empty());
+            if recent_count == 0 || offset != 0 {
+                let msg = if recent_count == 0 {
+                    t(
+                        lang,
+                        "等待流量 · 通过代理访问网站后显示记录",
+                        "Waiting for traffic through the proxy",
+                    )
+                } else {
+                    t(
+                        lang,
+                        "暂无活跃连接 · 最近已关闭",
+                        "No active connections · Recently closed",
+                    )
+                };
                 frame.render_widget(
-                    Paragraph::new(Span::styled(
-                        t(
-                            lang,
-                            "当前无活跃连接快照（点击打开请求工作台）",
-                            "No active connections (click to open Requests)",
-                        ),
-                        theme::muted_style(),
-                    ))
-                    .style(theme::card_style()),
-                    Rect::new(body_rect.x, body_rect.y, body_rect.width, 1),
-                );
-                return;
-            }
-            for (idx, conn) in conns.iter().take(avail_rows).enumerate() {
-                render_compact_conn_row(
-                    frame,
-                    Rect::new(body_rect.x, body_rect.y + idx as u16, body_rect.width, 1),
-                    conn,
-                    w,
+                    Paragraph::new(msg).style(theme::muted_style()),
+                    row(body_rect, 0),
                 );
             }
-        }
-        DashboardActivityTab::RecentRequests => {
-            if state.connections.recent_requests.is_empty() {
-                frame.render_widget(
-                    Paragraph::new(Span::styled(
-                        t(
-                            lang,
-                            "暂无近期连接记录（点击进入请求页）",
-                            "No recent requests observed yet (click for Requests)",
-                        ),
-                        theme::muted_style(),
-                    ))
-                    .style(theme::card_style()),
-                    Rect::new(body_rect.x, body_rect.y, body_rect.width, 1),
-                );
-                return;
-            }
-            for (idx, conn) in state
-                .connections
-                .recent_requests
-                .iter()
-                .take(avail_rows)
-                .enumerate()
-            {
-                render_compact_conn_row(
-                    frame,
-                    Rect::new(body_rect.x, body_rect.y + idx as u16, body_rect.width, 1),
-                    conn,
-                    w,
-                );
+            if live && !conns.is_empty() {
+                for (idx, conn) in conns.iter().take(avail_rows).enumerate() {
+                    render_compact_conn_row(frame, row(body_rect, idx as u16), conn, w);
+                }
+            } else {
+                for (idx, conn) in state
+                    .connections
+                    .recent_requests()
+                    .take(avail_rows.saturating_sub(offset))
+                    .enumerate()
+                {
+                    render_compact_conn_row(frame, row(body_rect, (idx + offset) as u16), conn, w);
+                }
             }
         }
         DashboardActivityTab::DnsQueries => {
@@ -795,6 +779,11 @@ fn render_compact_conn_row(
         " {net:<3}  {}  DN {down} UP {up}",
         theme::truncate_display(chain, 12)
     );
+    let right_info = if theme::display_width(&right_info) + 16 > w {
+        format!(" {net} {down}")
+    } else {
+        right_info
+    };
     let left_budget = w.saturating_sub(theme::display_width(&right_info) + 1);
     let host_txt = theme::truncate_display(&target, left_budget);
     let pad = w.saturating_sub(theme::display_width(&host_txt) + theme::display_width(&right_info));

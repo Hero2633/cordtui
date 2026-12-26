@@ -424,6 +424,7 @@ fn map_page_specific_key(state: &AppState, key: KeyEvent) -> Action {
             KeyCode::Char('x') => Action::CloseSelectedConnection,
             KeyCode::Char('X') => Action::RequestCloseAllConnections,
             KeyCode::Char('s') => Action::CycleConnectionSort,
+            KeyCode::Char('b') => Action::ToggleConnectionHistory,
             KeyCode::Char(' ') => Action::ToggleConnectionsPause,
             KeyCode::Char('n') => Action::OpenDnsQueryModal,
             KeyCode::Char('i') => Action::ToggleRequestsDetail,
@@ -817,6 +818,7 @@ pub fn map_mouse_event(
                     }
                 }
                 MouseTarget::ConnectionsSortButton => Action::CycleConnectionSort,
+                MouseTarget::ConnectionHistoryButton => Action::ToggleConnectionHistory,
                 MouseTarget::ConnectionsPauseButton => Action::ToggleConnectionsPause,
                 MouseTarget::ConnectionsSearchButton => Action::EnterSearch,
                 MouseTarget::ConnectionsCloseAllButton => Action::RequestCloseAllConnections,

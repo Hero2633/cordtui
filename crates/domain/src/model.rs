@@ -37,6 +37,23 @@ pub enum LogLevel {
 }
 
 impl TunnelMode {
+    /// 规则模式的兜底目标仅代表未命中前序规则的流量。
+    pub fn default_target(self, rules: &[RuleItem]) -> Option<&str> {
+        match self {
+            Self::Direct => Some("DIRECT"),
+            Self::Global => Some("GLOBAL"),
+            Self::Rule => rules
+                .iter()
+                .find(|rule| {
+                    !rule.disabled
+                        && (rule.rule_type.eq_ignore_ascii_case("match")
+                            || rule.rule_type.eq_ignore_ascii_case("final"))
+                })
+                .map(|rule| rule.proxy.as_str())
+                .filter(|name| !name.is_empty()),
+        }
+    }
+
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::Rule => "rule",
@@ -437,6 +454,9 @@ pub struct ConnectionSnapshot {
     pub download_total: u64,
     pub upload_total: u64,
     pub connections: Vec<ConnectionItem>,
+    /// 仅用于展示，最新在前。首次快照含近期记录，后续流帧仅含当批关闭项。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent_closed: Vec<ConnectionItem>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -698,6 +718,9 @@ pub(crate) fn rfc3339_nanos(value: &str) -> Option<i128> {
     }
     Some(seconds * 1_000_000_000 + nanos)
 }
+
+/// 守护进程与客户端的内存历史上限。
+pub const RECENT_CONNECTION_LIMIT: usize = 64;
 
 impl ConnectionSnapshot {
     /// 只为两次采样中均存在的连接计算上下行合计速率（字节/秒）。

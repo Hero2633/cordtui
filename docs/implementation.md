@@ -41,8 +41,9 @@
   - 维护引用计数按需流扇出（无订阅者自动发送 `$/cancel` 退订内核流）；
   - 通过 `stage_config_into_state_dir` 拒绝符号链接并将外部配置原子同步至 `<state_dir>/runtime/active.yaml`（权限 `0640`）后再调用 `config.apply(whole)`；
   - 提供 `start_engine` / `stop_engine` 引擎控制、精确 `started_at_unix` 跟踪、`dns.watch` 最近记录缓冲、MITM / Tailscale 桥接与远程 `ProfileStore` 代理（剥离外部 HTTP 控制器键）。
+  - 连接增量先合并打开项和计数，再结算关闭项。以首次移除为准，避免 `ended` 与 `closed` 重复。最近 64 条关闭记录只保存在内存中，账本只使用活跃列表。
 - `ledger.rs`：`PersistentLedger` 封装 `domain::TrafficLedger`，后台 24h 持续消费流量与连接快照；加载时拒绝符号链接并在文件损坏时安全降级为空账本；每 30 秒仅在 `dirty == true` 时及优雅退出前原子持久化到 `<state_dir>/traffic_ledger.json`。
-- `probe.rs`：统一出口 IP 探测、本机内网 IP 检测与服务延迟探针调度，避免多终端重复请求。
+- `probe.rs`：出口 IP 与服务探针优先通过本机混合端口，让内核按实际目的地分流。缓存有效期 60 秒，路由变更后旧探针不能覆盖新缓存。内网 IP 优先通过默认网关选源，跳过常见 TUN 保留地址。
 - `convert.rs`：`concord-ipc` DTO 与 `domain` 领域类型及错误之间的无损转换。
 - `server.rs`：`CtlServer` 监听多客户端 Unix Domain Socket（父目录 `0750`、Socket `0660`，启动前安全清理无监听者的残留 Socket，退出时清理），线协议为 **4 字节小端 `u32` 长度前缀 + UTF-8 JSON 编码的 `CtlEnvelope`**（单帧上限 `64 MiB`，写超时 `10s`，单连接发送队列有界容量 `256`）。
 

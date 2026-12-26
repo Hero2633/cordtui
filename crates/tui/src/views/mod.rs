@@ -489,6 +489,9 @@ fn render_page_header(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_m
             };
         }
     }
+    if state.active_tab == Tab::Requests && state.connections.showing_closed() {
+        pills.retain(|p| p.target != MouseTarget::ConnectionsCloseAllButton);
+    }
     let pills_w = render_pills_right(frame, header_row, &pills, hit_map);
     let left_budget = header_row.width.saturating_sub(pills_w + 1);
     if left_budget == 0 {
@@ -671,7 +674,15 @@ fn render_bottom_bar(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_ma
         Line::from(Span::styled(format!(" {text}"), style))
     } else {
         let hint = theme::truncate_display(
-            i18n::bottom_hint(state.active_tab, state.tools.subpage, lang),
+            if state.active_tab == Tab::Requests && state.connections.showing_closed() {
+                t(
+                    lang,
+                    "b 切换历史  i 详情  / 过滤  s 排序  Space 暂停",
+                    "b History  i Details  / Filter  s Sort  Space Pause",
+                )
+            } else {
+                i18n::bottom_hint(state.active_tab, state.tools.subpage, lang)
+            },
             usize::from(left_w.saturating_sub(2)),
         );
         Line::from(Span::styled(

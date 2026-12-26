@@ -116,7 +116,11 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_map: &mut
                     );
                 }
                 (
-                    t(lang, "连接详情", "Connection Detail"),
+                    if state.connections.showing_closed() {
+                        t(lang, "已关闭连接详情", "Closed Connection")
+                    } else {
+                        t(lang, "连接详情", "Connection Detail")
+                    },
                     build_connection_lines(conn, lang),
                 )
             } else {

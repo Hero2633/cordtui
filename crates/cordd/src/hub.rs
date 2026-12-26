@@ -12,11 +12,12 @@ use std::time::Duration;
 use cordtui_concord_ipc::types as ipc;
 use cordtui_concord_ipc::{IpcClient, IpcError, IpcStreamItem, RpcErrorData};
 use cordtui_domain::{
-    BackendCapabilities, BackendError, CaptureOverview, ConfigReloadSource, ConnectionSnapshot,
-    CoreRuntimeInfo, CoreVersion, CtlRequest, CtlResponse, CtlStreamEvent, CtlStreamFrame,
-    CtlStreamKind, DaemonSettings, DnsQueryRecord, GeneralConfig, GeoAssetInfo, GeoAssetKind,
-    GeoStatus, LogEntry, LogLevel, MemorySample, MitmCaInfo, MitmStatus, ProfileStore,
-    ProxyCatalog, RuleSetPreview, TailnetStatus, TrafficSample,
+    BackendCapabilities, BackendError, CaptureOverview, ConfigReloadSource, ConnectionItem,
+    ConnectionSnapshot, CoreRuntimeInfo, CoreVersion, CtlRequest, CtlResponse, CtlStreamEvent,
+    CtlStreamFrame, CtlStreamKind, DaemonSettings, DnsQueryRecord, GeneralConfig, GeoAssetInfo,
+    GeoAssetKind, GeoStatus, LogEntry, LogLevel, MemorySample, MitmCaInfo, MitmStatus,
+    ProfileStore, ProxyCatalog, RECENT_CONNECTION_LIMIT, RuleSetPreview, TailnetStatus,
+    TrafficSample,
 };
 use cordtui_profile_store::{
     FileProfileStore, ProfileStoreConfig, apply_tailscale_overlay, compute_file_sha256_async,
@@ -74,25 +75,45 @@ struct CoreRuntimeMirror {
 #[derive(Default)]
 struct ActiveConnectionsState {
     by_id: HashMap<u64, ipc::ConnectionInfo>,
+    recent_closed: VecDeque<ConnectionItem>,
     closed_upload_bytes: u64,
     closed_download_bytes: u64,
     closed_count: u64,
-    http_requests: u64,
+    host_connections: u64,
     failed_requests: u64,
 }
 
 impl ActiveConnectionsState {
     fn reset_from_snapshot(&mut self, snapshot: ipc::ConnectionSnapshot) {
-        self.by_id.clear();
+        let previous = std::mem::take(&mut self.by_id);
         for conn in snapshot.connections {
-            if conn.mitm || conn.host.as_deref().is_some_and(|h| !h.is_empty()) {
-                self.http_requests = self.http_requests.saturating_add(1);
-            }
-            if conn.failure.is_some() {
-                self.failed_requests = self.failed_requests.saturating_add(1);
-            }
-            self.by_id.insert(conn.id, conn);
+            let old = previous.get(&conn.id);
+            self.insert_connection(conn, old);
         }
+    }
+
+    fn insert_connection(
+        &mut self,
+        conn: ipc::ConnectionInfo,
+        previous: Option<&ipc::ConnectionInfo>,
+    ) {
+        let old = self
+            .by_id
+            .get(&conn.id)
+            .or(previous)
+            .filter(|old| old.start == conn.start);
+        let has_host = |c: &ipc::ConnectionInfo| {
+            c.mitm
+                || c.host.as_deref().is_some_and(|h| !h.is_empty())
+                || c.sniff_host.as_deref().is_some_and(|h| !h.is_empty())
+        };
+        if has_host(&conn) && !old.is_some_and(has_host) {
+            self.host_connections = self.host_connections.saturating_add(1);
+        }
+        if conn.failure.is_some() && !old.is_some_and(|c| c.failure.is_some()) {
+            self.failed_requests = self.failed_requests.saturating_add(1);
+        }
+        self.by_id.insert(conn.id, conn);
     }
 
     /// 第一阶段：合并新开连接与流量计数更新（在移除已结束连接前记账，避免短连接或临终增量漏计）。
@@ -102,13 +123,7 @@ impl ActiveConnectionsState {
         counters: Vec<ipc::ConnectionCounter>,
     ) {
         for conn in opened {
-            if conn.mitm || conn.host.as_deref().is_some_and(|h| !h.is_empty()) {
-                self.http_requests = self.http_requests.saturating_add(1);
-            }
-            if conn.failure.is_some() {
-                self.failed_requests = self.failed_requests.saturating_add(1);
-            }
-            self.by_id.insert(conn.id, conn);
+            self.insert_connection(conn, None);
         }
 
         for counter in counters {
@@ -122,30 +137,41 @@ impl ActiveConnectionsState {
     /// 第二阶段：结算并移除已结束/关闭的连接。
     fn apply_closed(&mut self, ended: Vec<ipc::ConnectionEnd>, closed: Vec<u64>) {
         for end in ended {
-            if matches!(
+            let failed = matches!(
                 end.reason,
                 ipc::ConnectionEndReason::Failed
                     | ipc::ConnectionEndReason::Error
                     | ipc::ConnectionEndReason::Timeout
                     | ipc::ConnectionEndReason::Reset
-            ) {
-                self.failed_requests = self.failed_requests.saturating_add(1);
-            }
-            if let Some(removed) = self.by_id.remove(&end.id) {
-                self.closed_upload_bytes = self.closed_upload_bytes.saturating_add(removed.upload);
-                self.closed_download_bytes =
-                    self.closed_download_bytes.saturating_add(removed.download);
-                self.closed_count = self.closed_count.saturating_add(1);
-            }
+            );
+            self.close(end.id, failed);
         }
-
         for id in closed {
-            if let Some(removed) = self.by_id.remove(&id) {
-                self.closed_upload_bytes = self.closed_upload_bytes.saturating_add(removed.upload);
-                self.closed_download_bytes =
-                    self.closed_download_bytes.saturating_add(removed.download);
-                self.closed_count = self.closed_count.saturating_add(1);
-            }
+            self.close(id, false);
+        }
+    }
+
+    fn close(&mut self, id: u64, failed: bool) {
+        // 同一连接可能同时包含在 ended 与 closed，只有首次移除时才结算。
+        let Some(removed) = self.by_id.remove(&id) else {
+            return;
+        };
+        if failed && removed.failure.is_none() {
+            self.failed_requests = self.failed_requests.saturating_add(1);
+        }
+        self.closed_upload_bytes = self.closed_upload_bytes.saturating_add(removed.upload);
+        self.closed_download_bytes = self.closed_download_bytes.saturating_add(removed.download);
+        self.closed_count = self.closed_count.saturating_add(1);
+        if self.recent_closed.len() == RECENT_CONNECTION_LIMIT {
+            self.recent_closed.pop_back();
+        }
+        self.recent_closed.push_front(connection_from_ipc(&removed));
+    }
+
+    fn client_snapshot(&self, limit: usize) -> ConnectionSnapshot {
+        ConnectionSnapshot {
+            recent_closed: self.recent_closed.iter().take(limit).cloned().collect(),
+            ..self.to_snapshot()
         }
     }
 
@@ -162,6 +188,7 @@ impl ActiveConnectionsState {
             upload_total: self.closed_upload_bytes.saturating_add(active_up),
             download_total: self.closed_download_bytes.saturating_add(active_down),
             connections: items,
+            recent_closed: Vec::new(),
         }
     }
 }
@@ -924,7 +951,13 @@ impl DaemonHub {
             ipc::StateChangeKind::General(state) => {
                 let mut m = self.mirror.write().await;
                 m.config_seq = seq;
-                m.general = general_from_ipc(&state);
+                let next = general_from_ipc(&state);
+                let changed = next != m.general;
+                m.general = next;
+                drop(m);
+                if changed {
+                    self.probes.invalidate().await;
+                }
             }
             ipc::StateChangeKind::Selected { group, proxy } => {
                 let mut m = self.mirror.write().await;
@@ -1209,33 +1242,27 @@ impl DaemonHub {
                     match next_item {
                         Ok(Some(IpcStreamItem::Batch { events, .. })) => {
                             let now = unix_now_secs();
-                            let mut dom_snap = None;
+                            if events.is_empty() {
+                                continue;
+                            }
+                            let mut closed = 0usize;
                             for delta in events {
-                                let has_closing =
-                                    !delta.ended.is_empty() || !delta.closed.is_empty();
-                                let pre_close = {
-                                    let mut guard = hub.connections.write().await;
-                                    guard.apply_open_and_counters(delta.opened, delta.counters);
-                                    if has_closing {
-                                        let mid = guard.to_snapshot();
-                                        guard.apply_closed(delta.ended, delta.closed);
-                                        dom_snap = Some(guard.to_snapshot());
-                                        Some(mid)
-                                    } else {
-                                        dom_snap = Some(guard.to_snapshot());
-                                        None
-                                    }
-                                };
-                                if let Some(mid) = pre_close {
+                                let mut guard = hub.connections.write().await;
+                                guard.apply_open_and_counters(delta.opened, delta.counters);
+                                if !delta.ended.is_empty() || !delta.closed.is_empty() {
+                                    let mid = guard.to_snapshot();
+                                    let before = guard.closed_count;
+                                    guard.apply_closed(delta.ended, delta.closed);
+                                    closed += (guard.closed_count - before) as usize;
+                                    drop(guard);
                                     hub.record_snapshot(&mid, now);
                                 }
                             }
-                            if let Some(final_snap) = dom_snap {
-                                hub.record_snapshot(&final_snap, now);
-                                let _ = hub.connections_tx.send(CtlStreamEvent::Data {
-                                    payload: final_snap,
-                                });
-                            }
+                            let final_snap = hub.connections.read().await.client_snapshot(closed);
+                            hub.record_snapshot(&final_snap, now);
+                            let _ = hub.connections_tx.send(CtlStreamEvent::Data {
+                                payload: final_snap,
+                            });
                         }
                         Ok(Some(IpcStreamItem::Resync { .. })) => {
                             attempt = 0;
@@ -1765,11 +1792,13 @@ impl DaemonHub {
                 })
             }
             CtlStreamKind::Connections => {
-                let initial = self.connections.read().await.to_snapshot();
+                let guard = self.connections.read().await;
+                let bcast = self.connections_tx.subscribe();
+                let initial = guard.client_snapshot(RECENT_CONNECTION_LIMIT);
+                drop(guard);
                 let _ = tx.try_send(CtlStreamFrame::Connections(CtlStreamEvent::Data {
                     payload: initial,
                 }));
-                let bcast = self.connections_tx.subscribe();
                 spawn_broadcast_forwarder(bcast, tx, cancel.clone(), CtlStreamFrame::Connections);
                 Ok(HubSubscription {
                     rx,
@@ -2046,6 +2075,26 @@ impl DaemonHub {
         }
     }
 
+    async fn probe_route(&self, client: &IpcClient) -> Result<(u16, Option<String>), BackendError> {
+        let (port, mode) = {
+            let mirror = self.mirror.read().await;
+            (mirror.general.mixed_port, mirror.general.mode)
+        };
+        // 指定任意策略组都会绕过规则匹配。仅在没有本地入口时使用原生指定出站探针。
+        if port != 0 {
+            return Ok((port, None));
+        }
+        let rules = if mode == cordtui_domain::TunnelMode::Rule {
+            rules_from_ipc(&client.rule_list().await.map_err(ipc_error_to_backend)?)
+        } else {
+            Vec::new()
+        };
+        let name = mode
+            .default_target(&rules)
+            .ok_or(BackendError::Unsupported("no mixed-port or default route"))?;
+        Ok((0, Some(name.to_owned())))
+    }
+
     async fn dispatch_request(&self, request: CtlRequest) -> Result<CtlResponse, BackendError> {
         match request {
             CtlRequest::GetCapabilities => Ok(CtlResponse::Capabilities(
@@ -2234,6 +2283,7 @@ impl DaemonHub {
                     m.config_seq = m.config_seq.max(seq.seq);
                     m.general.apply_patch(&patch);
                 }
+                self.probes.invalidate().await;
                 Ok(CtlResponse::Ack)
             }
             CtlRequest::ReloadConfig { source } => {
@@ -2440,7 +2490,10 @@ impl DaemonHub {
 
             // 连接、规则、资源与 DNS
             CtlRequest::ConnectionsSnapshot => Ok(CtlResponse::Connections(
-                self.connections.read().await.to_snapshot(),
+                self.connections
+                    .read()
+                    .await
+                    .client_snapshot(RECENT_CONNECTION_LIMIT),
             )),
             CtlRequest::CloseConnection { id } => {
                 let client = self.require_client().await?;
@@ -2675,34 +2728,25 @@ impl DaemonHub {
             }
 
             // 探针与扩展能力
-            CtlRequest::ProbeExitIp => {
-                let client = self.active_client.read().await.clone();
-                let (mixed_port, proxy_name) = {
-                    let m = self.mirror.read().await;
-                    (
-                        m.general.mixed_port,
-                        m.proxies.groups.first().map(|g| g.name.clone()),
-                    )
-                };
+            CtlRequest::ProbeExitIp | CtlRequest::RefreshExitIp => {
+                if matches!(request, CtlRequest::RefreshExitIp) {
+                    self.probes.invalidate().await;
+                }
+                let client = self.require_client().await?;
+                let (mixed_port, proxy_name) = self.probe_route(&client).await?;
                 let info = self
                     .probes
-                    .probe_exit_ip(client.as_ref(), proxy_name.as_deref(), mixed_port)
+                    .probe_exit_ip(Some(&client), proxy_name.as_deref(), mixed_port)
                     .await?;
                 Ok(CtlResponse::ExitIp(info))
             }
             CtlRequest::ProbeServiceDelay { target, timeout_ms } => {
-                let client = self.active_client.read().await.clone();
-                let (mixed_port, proxy_name) = {
-                    let m = self.mirror.read().await;
-                    (
-                        m.general.mixed_port,
-                        m.proxies.groups.first().map(|g| g.name.clone()),
-                    )
-                };
+                let client = self.require_client().await?;
+                let (mixed_port, proxy_name) = self.probe_route(&client).await?;
                 let res = self
                     .probes
                     .probe_service_delay(
-                        client.as_ref(),
+                        Some(&client),
                         proxy_name.as_deref(),
                         mixed_port,
                         &target,
@@ -2712,7 +2756,9 @@ impl DaemonHub {
                 Ok(CtlResponse::ServiceProbe(res))
             }
             CtlRequest::LocalIntranetIp => Ok(CtlResponse::IntranetIp {
-                ip: detect_local_intranet_ip(),
+                ip: tokio::task::spawn_blocking(detect_local_intranet_ip)
+                    .await
+                    .unwrap_or_default(),
             }),
             CtlRequest::CaptureOverview => {
                 let (mitm_enabled, http_conn, failed_conn, closed_conn) = {
@@ -2720,7 +2766,7 @@ impl DaemonHub {
                     let c = self.connections.read().await;
                     (
                         m.capabilities.supports_mitm && m.mitm_capture_enabled,
-                        c.http_requests,
+                        c.host_connections,
                         c.failed_requests,
                         c.closed_count.max(self.ledger.closed_connections()),
                     )
@@ -3581,6 +3627,51 @@ fn truncate_rule_preview(raw: &str) -> (String, usize, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_connections_are_retained_once_without_double_counting() {
+        let mut state = ActiveConnectionsState::default();
+        let item = |id| ipc::ConnectionInfo {
+            id,
+            host: Some("example.com".into()),
+            ..Default::default()
+        };
+        for id in 0..=RECENT_CONNECTION_LIMIT as u64 {
+            state.apply_open_and_counters(
+                vec![item(id)],
+                vec![ipc::ConnectionCounter {
+                    id,
+                    upload: 2,
+                    download: 7,
+                }],
+            );
+            state.apply_closed(
+                vec![ipc::ConnectionEnd {
+                    id,
+                    reason: ipc::ConnectionEndReason::Failed,
+                    ..Default::default()
+                }],
+                vec![id],
+            );
+        }
+        let count = RECENT_CONNECTION_LIMIT as u64 + 1;
+        assert_eq!(state.failed_requests, count);
+        assert_eq!(state.closed_count, count);
+        let history = state.client_snapshot(RECENT_CONNECTION_LIMIT);
+        assert!(history.connections.is_empty());
+        assert_eq!(history.recent_closed.len(), RECENT_CONNECTION_LIMIT);
+        assert_eq!(history.recent_closed[0].id, (count - 1).to_string());
+        assert_eq!(history.recent_closed[0].download_bytes, 7);
+        assert_eq!(history.download_total, 7 * count);
+        assert_eq!(state.client_snapshot(1).recent_closed.len(), 1);
+        assert!(state.to_snapshot().recent_closed.is_empty());
+        let reset = ipc::ConnectionSnapshot {
+            connections: vec![item(count)],
+        };
+        state.reset_from_snapshot(reset.clone());
+        state.reset_from_snapshot(reset);
+        assert_eq!(state.host_connections, count + 1);
+    }
 
     #[tokio::test]
     async fn slow_rpc_timeout_helper_allows_slow_completion_and_bounds_hangs() {

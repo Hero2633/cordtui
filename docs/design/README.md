@@ -6,7 +6,7 @@
 
 1. 运行 `git status -sb`、`git worktree list`、`git log -1 --oneline`。核对集成分支已包含交接文件，保留旧功能分支和其他工作树。后续开发从已发布基线创建独立分支，禁止重置覆盖。
 2. 读[审计和功能清单](baseline.md)、[设计规范](system.md)、[验收方法](acceptance.md)。在仓库根运行 `scripts/design/capture.sh target/design/before`，用新目录保存本轮证据。
-3. 先查[正式客户端截图和验证记录](obsidian.md)。[第二轮对照](round2.md)及[首轮记录](preview.md)供回顾设计历程。使用 `cargo run --locked -p cordtui-tui --example design_preview -- baseline` 离线查看当前正式渲染器。
+3. 先查[正式客户端截图和验证记录](obsidian.md)与[出口和近期连接修复](activity.md)。[第二轮对照](round2.md)及[首轮记录](preview.md)供回顾设计历程。使用 `cargo run --locked -p cordtui-tui --example design_preview -- baseline` 离线查看当前正式渲染器。
 4. 原型与演示不接入真实订阅、不加载用户偏好、不向守护进程发送修改请求。允许使用已授权的 Linux VM 在临时目录独立运行样例。不要替换已有服务、停止现有客户端或写入系统目录。保留终端退出恢复机制。
 5. 后续按阶段小步提交。每次附受影响页面、语言与尺寸、操作路径、验证结果、风险和回退方法。用 `git revert` 回退独立功能提交，保留用户改动。完成后按贡献指南检查并同步进度。
 
