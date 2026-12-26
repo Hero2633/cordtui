@@ -893,6 +893,35 @@ pub struct GeoUpdateParams {
     pub geo_type: String,
 }
 
+/// `ruleSet.dump` 输出目标（严格对齐上游 `Output` schema：内联返回文本或写入 home 内文件）。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum RuleSetOutput {
+    Inline { inline: bool },
+    File { file: String },
+}
+
+impl Default for RuleSetOutput {
+    fn default() -> Self {
+        Self::Inline { inline: true }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RuleSetDumpParams {
+    pub profile: ProfileRef,
+    pub output: RuleSetOutput,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TextResult {
+    pub text: Option<String>,
+    pub file: Option<String>,
+    pub size: Option<u64>,
+}
+
 // ============================================================================
 // traffic.* / connection.* / dns.* / log.* / events.*
 // ============================================================================

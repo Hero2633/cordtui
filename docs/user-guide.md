@@ -309,3 +309,20 @@ sudo rm -rf /etc/cordtui /var/lib/cordtui
 sudo userdel cordtui 2>/dev/null || true
 sudo groupdel cordtui 2>/dev/null || true
 ```
+
+### 添加外部集合与导出日志
+
+在「工具 → 资源 → Providers」按 `i` 粘贴 YAML，或按 `a` 从规则集模板开始。可一次添加多个命名集合。例如下面的片段定义一个内联域名集合。
+
+```yaml
+rule-providers:
+  sample:
+    type: inline
+    behavior: domain
+    payload:
+      - example.com
+```
+
+按 `Ctrl+S` 保存。导入限 64 KiB，仅接受 `proxy-providers` 和 `rule-providers`，拒绝与已有覆写重名的集合。文件型集合使用相对于内核状态目录的路径。导入完成后请查看重载结果，尚未激活订阅时会在下次激活时应用。定义集合后还需在规则或代理组中引用它。
+
+Geo 自动更新默认关闭，启用后每 10 分钟检查各文件是否到期，默认间隔 24 小时。日志页按 `e` 将匹配的缓冲记录导出至客户端新文件，权限为 `0600`。日志可能包含访问地址和连接信息，分享前请脱敏。

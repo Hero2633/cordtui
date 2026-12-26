@@ -14,8 +14,9 @@ use cordtui_concord_ipc::{IpcClient, IpcError, IpcStreamItem, RpcErrorData};
 use cordtui_domain::{
     BackendCapabilities, BackendError, CaptureOverview, ConfigReloadSource, ConnectionSnapshot,
     CoreRuntimeInfo, CoreVersion, CtlRequest, CtlResponse, CtlStreamEvent, CtlStreamFrame,
-    CtlStreamKind, DnsQueryRecord, GeneralConfig, LogEntry, LogLevel, MemorySample, MitmCaInfo,
-    MitmStatus, ProfileStore, ProxyCatalog, TailnetStatus, TrafficSample,
+    CtlStreamKind, DaemonSettings, DnsQueryRecord, GeneralConfig, GeoAssetInfo, GeoAssetKind,
+    GeoStatus, LogEntry, LogLevel, MemorySample, MitmCaInfo, MitmStatus, ProfileStore,
+    ProxyCatalog, RuleSetPreview, TailnetStatus, TrafficSample,
 };
 use cordtui_profile_store::{
     FileProfileStore, ProfileStoreConfig, apply_tailscale_overlay, compute_file_sha256_async,
@@ -281,6 +282,7 @@ pub struct DaemonHub {
     settings: PersistentSettings,
     tailnet_store: PersistentTailnetStore,
     probes: ProbeService,
+    override_write: tokio::sync::Mutex<()>,
     active_client: RwLock<Option<IpcClient>>,
     session_token: StdMutex<CancellationToken>,
     mirror: RwLock<CoreRuntimeMirror>,
@@ -331,6 +333,7 @@ impl DaemonHub {
             settings,
             tailnet_store,
             probes: ProbeService::new(),
+            override_write: tokio::sync::Mutex::new(()),
             active_client: RwLock::new(None),
             session_token: StdMutex::new(CancellationToken::new()),
             mirror: RwLock::new(CoreRuntimeMirror {
@@ -368,6 +371,106 @@ impl DaemonHub {
 
     pub fn subscribe_update_interval(&self) -> tokio::sync::watch::Receiver<u64> {
         self.settings.subscribe_update_interval()
+    }
+
+    pub fn subscribe_settings(&self) -> tokio::sync::watch::Receiver<DaemonSettings> {
+        self.settings.subscribe_settings()
+    }
+
+    /// 只读扫描 `<state_dir>` 下的 Geo 文件元数据与 `overrides.yaml` 中的 `geox-url` 覆写。
+    pub fn geo_status_snapshot(&self) -> Result<GeoStatus, BackendError> {
+        let settings = self.settings.get();
+        let state_dir = &self.paths.store.state_dir;
+        let overrides_path = self.paths.store.overrides_path();
+        let custom_urls = cordtui_profile_store::read_geox_url_overrides_file(
+            &self.paths.store.config_dir,
+            &overrides_path,
+        )
+        .unwrap_or_default();
+
+        let mut assets = Vec::with_capacity(GeoAssetKind::ALL.len());
+        for kind in GeoAssetKind::ALL {
+            let mut found_name: Option<String> = None;
+            let mut size_bytes: Option<u64> = None;
+            let mut updated_at_rfc3339: Option<String> = None;
+
+            for candidate in kind.candidate_filenames() {
+                let candidate_path = state_dir.join(candidate);
+                match std::fs::symlink_metadata(&candidate_path) {
+                    Ok(meta) if !meta.file_type().is_symlink() && meta.is_file() => {
+                        found_name = Some((*candidate).to_owned());
+                        size_bytes = Some(meta.len());
+                        if let Ok(mtime) = meta.modified()
+                            && let Ok(dur) = mtime.duration_since(std::time::UNIX_EPOCH)
+                        {
+                            updated_at_rfc3339 = Some(crate::convert::unix_millis_to_rfc3339(
+                                i64::try_from(dur.as_millis()).unwrap_or(0),
+                            ));
+                        }
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+
+            assets.push(GeoAssetInfo {
+                kind,
+                file_name: found_name,
+                size_bytes,
+                updated_at_rfc3339,
+                custom_url: custom_urls.get(&kind).cloned(),
+            });
+        }
+
+        Ok(GeoStatus {
+            auto_update: settings.geo_auto_update,
+            update_interval_hours: settings.geo_update_interval_hours,
+            assets,
+        })
+    }
+
+    /// 分项判断到期时间，避免一项刚更新就推迟其他缺失或过期的数据库。
+    pub async fn run_scheduled_geo_update(&self) {
+        let Ok(client) = self.require_client().await else {
+            return;
+        };
+        for kind in GeoAssetKind::ALL {
+            let settings = self.settings.get();
+            if !settings.geo_auto_update {
+                return;
+            }
+            let mtime = kind.candidate_filenames().iter().find_map(|name| {
+                let meta = std::fs::symlink_metadata(self.paths.store.state_dir.join(name)).ok()?;
+                if !meta.is_file() {
+                    return None;
+                }
+                Some(
+                    meta.modified()
+                        .ok()?
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .ok()?
+                        .as_secs(),
+                )
+            });
+            if !crate::core_manager::is_geo_update_due(
+                mtime,
+                settings.geo_auto_update,
+                settings.geo_update_interval_hours,
+                crate::convert::unix_now_secs(),
+            ) {
+                continue;
+            }
+            let geo_type = kind.as_ipc_type();
+            match tokio::time::timeout(GEO_UPDATE_ITEM_TIMEOUT, client.geo_update(geo_type)).await {
+                Ok(Ok(())) => info!(geo_type, "scheduled geo.update succeeded"),
+                Ok(Err(err)) => {
+                    warn!(geo_type, error = %err, "scheduled geo.update item failed");
+                }
+                Err(_) => {
+                    warn!(geo_type, "scheduled geo.update item timed out");
+                }
+            }
+        }
     }
 
     /// 返回指定日志级别当前的按需订阅引用计数（供测试验证退订释放）。
@@ -2322,6 +2425,50 @@ impl DaemonHub {
                     .map_err(ipc_error_to_backend)?;
                 Ok(CtlResponse::Ack)
             }
+            CtlRequest::PreviewRuleProvider { name } => {
+                let client = self.require_client().await?;
+                let list = client.provider_list().await.map_err(ipc_error_to_backend)?;
+                let provider = list
+                    .providers
+                    .into_iter()
+                    .find(|p| p.kind == ipc::ProviderKind::Rule && p.name == name)
+                    .ok_or_else(|| BackendError::Rejected {
+                        status: Some(404),
+                        code: Some("not_found".into()),
+                        message: format!("rule provider '{name}' not found"),
+                    })?;
+                let is_mrs = provider
+                    .format
+                    .as_deref()
+                    .is_some_and(|f| f.eq_ignore_ascii_case("mrs"))
+                    || provider.path.to_ascii_lowercase().ends_with(".mrs");
+                let raw_text = if is_mrs {
+                    let dumped = client
+                        .rule_set_dump(&ipc::RuleSetDumpParams {
+                            profile: ipc::ProfileRef {
+                                path: provider.path.clone(),
+                            },
+                            output: ipc::RuleSetOutput::Inline { inline: true },
+                        })
+                        .await
+                        .map_err(ipc_error_to_backend)?;
+                    dumped.text.unwrap_or_default()
+                } else {
+                    read_provider_text_inside_state_dir(
+                        &self.paths.store.state_dir,
+                        &provider.path,
+                    )?
+                };
+                let (preview_text, total_lines, truncated) = truncate_rule_preview(&raw_text);
+                Ok(CtlResponse::RuleSetPreview(RuleSetPreview {
+                    provider_name: provider.name,
+                    format: provider.format,
+                    path: provider.path,
+                    text: preview_text,
+                    truncated,
+                    total_lines,
+                }))
+            }
             CtlRequest::HealthcheckProxyProvider { name } => {
                 let client = self.require_client().await?;
                 client
@@ -2329,6 +2476,63 @@ impl DaemonHub {
                     .await
                     .map_err(ipc_error_to_backend)?;
                 Ok(CtlResponse::Ack)
+            }
+            CtlRequest::GeoStatus => Ok(CtlResponse::GeoStatus(self.geo_status_snapshot()?)),
+            CtlRequest::UpdateGeoItem { kind } => {
+                let client = self.require_client().await?;
+                let geo_type = kind.as_ipc_type();
+                match tokio::time::timeout(GEO_UPDATE_ITEM_TIMEOUT, client.geo_update(geo_type))
+                    .await
+                {
+                    Ok(Ok(())) => Ok(CtlResponse::Ack),
+                    Ok(Err(err)) => Err(ipc_error_to_backend(err)),
+                    Err(_) => Err(BackendError::Timeout {
+                        timeout_ms: duration_timeout_ms(GEO_UPDATE_ITEM_TIMEOUT),
+                    }),
+                }
+            }
+            CtlRequest::SetGeoUrlOverride { kind, url } => {
+                let _guard = self.override_write.lock().await;
+                let overrides_path = self.paths.store.overrides_path();
+                let anchor_root = self.paths.store.config_dir.clone();
+                let url_for_store = url.clone();
+                let updated_map = tokio::task::spawn_blocking(move || {
+                    cordtui_profile_store::write_geox_url_override_file(
+                        &anchor_root,
+                        &overrides_path,
+                        kind,
+                        url_for_store.as_deref(),
+                    )
+                })
+                .await
+                .map_err(|err| BackendError::Internal {
+                    message: format!("geo url override task join error: {err}"),
+                })?
+                .map_err(|err| BackendError::Rejected {
+                    status: Some(400),
+                    code: Some("invalid_geo_url".into()),
+                    message: err.to_string(),
+                })?;
+
+                // 上游忽略空链接，清除覆写时必须从当前订阅重建配置。
+                if url.as_deref().is_none_or(|u| u.trim().is_empty()) {
+                    self.reload_active_after_override_save(None).await;
+                } else if let Ok(client) = self.require_client().await {
+                    let patch = ipc::ConfigPatchParams {
+                        geox_url: Some(
+                            updated_map
+                                .into_iter()
+                                .map(|(k, v)| (k.override_key().to_owned(), v))
+                                .collect(),
+                        ),
+                        ..Default::default()
+                    };
+                    client
+                        .config_patch(&patch)
+                        .await
+                        .map_err(ipc_error_to_backend)?;
+                }
+                Ok(CtlResponse::GeoStatus(self.geo_status_snapshot()?))
             }
             CtlRequest::UpdateGeo => {
                 let client = self.require_client().await?;
@@ -2470,9 +2674,25 @@ impl DaemonHub {
             CtlRequest::TrafficReport {
                 range,
                 period_offset,
-            } => Ok(CtlResponse::TrafficReport(
-                self.ledger.report(range, period_offset),
-            )),
+                bucket_index,
+            } => Ok(CtlResponse::TrafficReport(self.ledger.report_for_bucket(
+                range,
+                period_offset,
+                bucket_index,
+            ))),
+            CtlRequest::TrafficItemDetail {
+                dimension,
+                name,
+                range,
+                period_offset,
+                bucket_index,
+            } => Ok(CtlResponse::TrafficItemDetail(self.ledger.detail_report(
+                dimension,
+                &name,
+                range,
+                period_offset,
+                bucket_index,
+            ))),
             CtlRequest::TailnetStatus => {
                 if !self.mirror.read().await.capabilities.supports_tailnet {
                     return Err(BackendError::Unsupported("tailnet"));
@@ -2944,6 +3164,7 @@ impl DaemonHub {
                 Ok(CtlResponse::ConfigOverrides(Box::new(cfg)))
             }
             CtlRequest::SaveConfigOverrides { overrides } => {
+                let _guard = self.override_write.lock().await;
                 let conflicts = cordtui_domain::validate_port_conflicts(&overrides.general);
                 if !conflicts.is_empty() {
                     return Err(BackendError::Rejected {
@@ -2985,10 +3206,18 @@ impl DaemonHub {
                     },
                 )))
             }
-            CtlRequest::SaveRawOverridesYaml { raw_yaml } => {
+            req @ (CtlRequest::SaveRawOverridesYaml { .. }
+            | CtlRequest::ImportProviderYaml { .. }) => {
+                let _guard = self.override_write.lock().await;
                 let config_dir = self.paths.store.config_dir.clone();
-                let saved = tokio::task::spawn_blocking(move || {
-                    cordtui_profile_store::write_raw_overrides_yaml_file(&config_dir, &raw_yaml)
+                let saved = tokio::task::spawn_blocking(move || match req {
+                    CtlRequest::ImportProviderYaml { raw_yaml } => {
+                        cordtui_profile_store::import_provider_yaml(&config_dir, &raw_yaml)
+                    }
+                    CtlRequest::SaveRawOverridesYaml { raw_yaml } => {
+                        cordtui_profile_store::write_raw_overrides_yaml_file(&config_dir, &raw_yaml)
+                    }
+                    _ => unreachable!("matched YAML requests only"),
                 })
                 .await
                 .map_err(|err| BackendError::Internal {
@@ -3157,6 +3386,86 @@ fn spawn_broadcast_forwarder<T, F>(
             }
         }
     });
+}
+
+/// 只读读取 `<state_dir>` 内的文本规则集文件（拒绝目录穿越、符号链接与超大文件）。
+fn read_provider_text_inside_state_dir(
+    state_dir: &std::path::Path,
+    provider_path: &str,
+) -> Result<String, BackendError> {
+    let raw_path = std::path::Path::new(provider_path);
+    if raw_path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(BackendError::Rejected {
+            status: Some(400),
+            code: Some("invalid_path".into()),
+            message: "rule provider path must not contain '..'".into(),
+        });
+    }
+    let resolved = if raw_path.is_absolute() {
+        raw_path.to_path_buf()
+    } else {
+        state_dir.join(raw_path)
+    };
+    let meta = std::fs::symlink_metadata(&resolved).map_err(|err| BackendError::Internal {
+        message: format!("failed to stat rule provider file: {err}"),
+    })?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(BackendError::Rejected {
+            status: Some(403),
+            code: Some("symlink_rejected".into()),
+            message: "refusing symlink or non-regular rule provider file".into(),
+        });
+    }
+    let canon_state = std::fs::canonicalize(state_dir).map_err(|err| BackendError::Internal {
+        message: format!("failed to canonicalize state_dir: {err}"),
+    })?;
+    let canon_file = std::fs::canonicalize(&resolved).map_err(|err| BackendError::Internal {
+        message: format!("failed to canonicalize rule provider file: {err}"),
+    })?;
+    if !canon_file.starts_with(&canon_state) {
+        return Err(BackendError::Rejected {
+            status: Some(403),
+            code: Some("path_outside_state_dir".into()),
+            message: "rule provider file is outside state_dir".into(),
+        });
+    }
+    use std::io::Read;
+    let mut file = std::fs::File::open(&canon_file).map_err(|err| BackendError::Internal {
+        message: format!("failed to open rule provider file: {err}"),
+    })?;
+    // 最多读取 128KB，避免极大规则文件占用过多内存。
+    const MAX_READ_BYTES: u64 = 128 * 1024;
+    let mut buf = Vec::new();
+    file.by_ref()
+        .take(MAX_READ_BYTES)
+        .read_to_end(&mut buf)
+        .map_err(|err| BackendError::Internal {
+            message: format!("failed to read rule provider file: {err}"),
+        })?;
+    Ok(String::from_utf8_lossy(&buf).into_owned())
+}
+
+/// 将规则集文本安全截断至最多 500 行 / 64KB，返回 `(preview, total_lines, truncated)`。
+fn truncate_rule_preview(raw: &str) -> (String, usize, bool) {
+    const MAX_LINES: usize = 500;
+    const MAX_BYTES: usize = 64 * 1024;
+    let total_lines = raw.lines().count();
+    let mut out = String::new();
+    let mut truncated = false;
+    for (idx, line) in raw.lines().enumerate() {
+        if idx >= MAX_LINES || out.len().saturating_add(line.len()).saturating_add(1) > MAX_BYTES {
+            truncated = true;
+            break;
+        }
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(line);
+    }
+    (out, total_lines, truncated)
 }
 
 #[cfg(test)]

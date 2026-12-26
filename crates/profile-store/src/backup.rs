@@ -1109,6 +1109,7 @@ mod tests {
             fs::write(self.paths.overrides_path(), "allow-lan: true\n").expect("write overrides");
             let settings = DaemonSettings {
                 subscription_update_interval_secs: 21_600,
+                ..DaemonSettings::default()
             };
             fs::write(
                 &self.settings_path,

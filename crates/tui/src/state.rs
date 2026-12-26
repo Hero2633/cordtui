@@ -9,15 +9,16 @@ use cordtui_domain::{
     AgeKeyPatch, AuthKeyUpdate, BackendCapabilities, BackupExportRequest, BackupRestoreRequest,
     BackupScope, CaptureOverview, ConfigOverrides, ConfigReloadSource, ConnectionItem,
     ConnectionSnapshot, ConnectionSortField, CoreMemoryDetail, CoreRuntimeInfo, CoreVersion,
-    DaemonSettings, DnsQueryRecord, ExitIpInfo, GeneralConfig, GeneralPatch, LogEntry, LogLevel,
-    MemorySample, MitmBodyPreview, MitmConfig, MitmExchangeDetail, MitmExchangeSummary,
-    MitmModuleStatus, MitmScriptRunResult, MitmStatus, MitmTrustCheck, MitmValidationIssue,
-    ProfileEntry, ProfilePatch, ProviderCatalog, ProviderItem, ProxyCatalog, ProxyMemberView,
-    ProxySortOrder, RestoreStrategy, RuleItem, ServiceProbeResult, ServiceProbeTarget, StreamEvent,
-    SystemProxyStatus, TailnetConfig, TailnetConfigUpdate, TailnetInboundPorts, TailnetPingResult,
-    TailnetStatus, TrafficRange, TrafficSample, TrafficStatsReport, TunPatch, TunnelMode,
-    UiLanguage, parse_tailnet_port_list, validate_port_conflicts, validate_tailnet_control_url,
-    validate_tailnet_dialer_proxy, validate_tailnet_inbound,
+    DaemonSettings, DnsQueryRecord, ExitIpInfo, GeneralConfig, GeneralPatch, GeoAssetKind,
+    GeoStatus, LogEntry, LogLevel, MemorySample, MitmBodyPreview, MitmConfig, MitmExchangeDetail,
+    MitmExchangeSummary, MitmModuleStatus, MitmScriptRunResult, MitmStatus, MitmTrustCheck,
+    MitmValidationIssue, ProfileEntry, ProfilePatch, ProviderCatalog, ProviderItem, ProxyCatalog,
+    ProxyMemberView, ProxySortOrder, RestoreStrategy, RuleItem, ServiceProbeResult,
+    ServiceProbeTarget, StreamEvent, SystemProxyStatus, TailnetConfig, TailnetConfigUpdate,
+    TailnetInboundPorts, TailnetPingResult, TailnetStatus, TrafficRange, TrafficSample,
+    TrafficStatsReport, TunPatch, TunnelMode, UiLanguage, parse_tailnet_port_list,
+    validate_port_conflicts, validate_tailnet_control_url, validate_tailnet_dialer_proxy,
+    validate_tailnet_inbound,
 };
 
 use crate::TuiConfig;
@@ -26,7 +27,7 @@ use crate::action::{
     CommandId, CommandSpec, ConfirmAction, DashboardActivityTab, DnsQueryField, DnsTab,
     EditProfileField, Effect, ImportField, ModalState, OverrideField, ProxiesLayout,
     ProxiesViewMode, ProxyCardSize, RequestsLeftTab, ResourcesTab, Tab, TailnetSettingField,
-    TailnetTab, ToolsSubpage,
+    TailnetTab, ToolsSubpage, TrafficRankDimension,
 };
 use crate::hit_map::ScrollRegion;
 use crate::i18n::{self, t};
@@ -391,6 +392,7 @@ pub struct RequestsState {
 pub struct TrafficViewState {
     pub range: TrafficRange,
     pub period_offset: i32,
+    pub selected_bucket: Option<usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -398,9 +400,12 @@ pub struct LogsState {
     pub buffer: VecDeque<LogEntry>,
     pub capacity: usize,
     pub min_level: LogLevel,
+    /// 精确级别筛选：`None` 表示 `All`（显示全部非 Silent 日志），`Some(level)` 仅显示该精确级别。
+    pub exact_level: Option<LogLevel>,
     pub paused: bool,
     pub search_query: String,
     pub searching: bool,
+    pub selected: usize,
     pub scroll: usize,
     pub follow_tail: bool,
 }
@@ -411,10 +416,12 @@ impl LogsState {
         Self {
             buffer: VecDeque::with_capacity(cap.min(4096)),
             capacity: cap,
-            min_level: LogLevel::Info,
+            min_level: LogLevel::Debug,
+            exact_level: None,
             paused: false,
             search_query: String::new(),
             searching: false,
+            selected: 0,
             scroll: 0,
             follow_tail: true,
         }
@@ -430,7 +437,10 @@ impl LogsState {
     pub fn filtered_entries(&self) -> Vec<&LogEntry> {
         self.buffer
             .iter()
-            .filter(|entry| entry.matches(self.min_level, &self.search_query))
+            .filter(|entry| {
+                entry.level.matches_min_level(self.min_level)
+                    && entry.matches_exact(self.exact_level, &self.search_query)
+            })
             .collect()
     }
 }
@@ -470,6 +480,8 @@ pub struct ToolsState {
     pub providers: ProviderCatalog,
     pub provider_selected: usize,
     pub provider_scroll: usize,
+    pub geo_status: GeoStatus,
+    pub geo_selected: usize,
     pub tailnet_tab: TailnetTab,
     pub tailnet_selected: usize,
     pub tailnet_scroll: usize,
@@ -667,16 +679,16 @@ impl AppState {
     }
 
     /// 返回 `cordd` 持久化流量统计报表；若尚未返回或范围不匹配则展示空报表。
-    pub fn active_traffic_report(&self) -> TrafficStatsReport {
+    pub fn active_traffic_report(&self) -> std::borrow::Cow<'_, TrafficStatsReport> {
         if let Some(report) = &self.persisted_traffic_report {
             if report.range == self.traffic_view.range {
-                return report.clone();
+                return std::borrow::Cow::Borrowed(report);
             }
         }
-        TrafficStatsReport {
+        std::borrow::Cow::Owned(TrafficStatsReport {
             range: self.traffic_view.range,
             ..TrafficStatsReport::default()
-        }
+        })
     }
 
     fn push_dns_record(&mut self, record: DnsQueryRecord) {
@@ -892,6 +904,9 @@ impl AppState {
             return matches!(
                 modal,
                 ModalState::CommandPalette { .. }
+                    | ModalState::LogExport { .. }
+                    | ModalState::TrafficRankDetail { .. }
+                    | ModalState::GeoUrlEdit { .. }
                     | ModalState::ImportProfile { .. }
                     | ModalState::EditPort { .. }
                     | ModalState::EditUpdateInterval { .. }
@@ -1089,10 +1104,7 @@ impl AppState {
                 }
                 if self.active_tab == Tab::Traffic && self.capabilities.supports_persistent_traffic
                 {
-                    effects.push(Effect::LoadTrafficReport {
-                        range: self.traffic_view.range,
-                        period_offset: self.traffic_view.period_offset,
-                    });
+                    self.request_traffic_report_if_supported(&mut effects);
                 }
                 if self.active_tab == Tab::Tools
                     && self.tools.subpage == ToolsSubpage::Tailscale
@@ -1263,6 +1275,32 @@ impl AppState {
             Action::EnterSearch => {
                 self.enter_search_mode();
             }
+            Action::Paste(text) if self.is_text_input_active() => {
+                let text = text.replace("\r\n", "\n").replace('\r', "\n");
+                if let Some(ModalState::EditOverridesYaml { content, error, .. }) = &mut self.modal
+                {
+                    if content.len().saturating_add(text.len()) > 65536
+                        || text.chars().any(|c| c.is_control() && c != '\n')
+                    {
+                        *error = Some(
+                            t(
+                                lang,
+                                "粘贴内容超过 64 KiB 或含控制字符",
+                                "Paste exceeds 64 KiB or contains control characters",
+                            )
+                            .into(),
+                        );
+                    } else {
+                        content.push_str(&text);
+                        *error = None;
+                    }
+                } else if text.len() <= 65536 {
+                    for c in text.chars().filter(|c| !c.is_control()) {
+                        self.handle_input_char(c);
+                    }
+                }
+            }
+            Action::Paste(_) => {}
             Action::InputChar(ch) => {
                 self.handle_input_char(ch);
             }
@@ -1921,20 +1959,61 @@ impl AppState {
             Action::SetTrafficRange(range) => {
                 self.traffic_view.range = range;
                 self.traffic_view.period_offset = 0;
+                self.traffic_view.selected_bucket = None;
                 self.request_traffic_report_if_supported(&mut effects);
             }
             Action::CycleTrafficRange => {
                 self.traffic_view.range = self.traffic_view.range.next();
                 self.traffic_view.period_offset = 0;
+                self.traffic_view.selected_bucket = None;
                 self.request_traffic_report_if_supported(&mut effects);
             }
             Action::TrafficPeriodPrev => {
                 self.traffic_view.period_offset = self.traffic_view.period_offset.saturating_sub(1);
+                self.traffic_view.selected_bucket = None;
                 self.request_traffic_report_if_supported(&mut effects);
             }
             Action::TrafficPeriodNext => {
                 if self.traffic_view.period_offset < 0 {
                     self.traffic_view.period_offset += 1;
+                    self.traffic_view.selected_bucket = None;
+                    self.request_traffic_report_if_supported(&mut effects);
+                }
+            }
+            Action::ToggleTrafficBucket(idx) => {
+                let total_buckets = self.active_traffic_report().buckets.len();
+                if idx < total_buckets {
+                    if self.traffic_view.selected_bucket == Some(idx) {
+                        self.traffic_view.selected_bucket = None;
+                    } else {
+                        self.traffic_view.selected_bucket = Some(idx);
+                    }
+                    self.request_traffic_report_if_supported(&mut effects);
+                }
+            }
+            Action::StepTrafficBucket(delta) => {
+                let total_buckets = self.active_traffic_report().buckets.len();
+                if total_buckets > 0 {
+                    let next = match self.traffic_view.selected_bucket {
+                        None => {
+                            if delta >= 0 {
+                                0
+                            } else {
+                                total_buckets - 1
+                            }
+                        }
+                        Some(cur) => {
+                            let shifted = (cur as i32 + delta).rem_euclid(total_buckets as i32);
+                            shifted as usize
+                        }
+                    };
+                    self.traffic_view.selected_bucket = Some(next);
+                    self.request_traffic_report_if_supported(&mut effects);
+                }
+            }
+            Action::ClearTrafficBucket => {
+                if self.traffic_view.selected_bucket.is_some() {
+                    self.traffic_view.selected_bucket = None;
                     self.request_traffic_report_if_supported(&mut effects);
                 }
             }
@@ -1942,7 +2021,33 @@ impl AppState {
                 self.modal = Some(ModalState::TrafficRankDetail {
                     dimension,
                     scroll: 0,
+                    query: String::new(),
+                    selected: 0,
                 });
+            }
+            Action::OpenTrafficItemDetail { dimension, name } => {
+                self.modal = Some(ModalState::TrafficItemDetail {
+                    dimension,
+                    name: name.clone(),
+                    detail: None,
+                    loading: true,
+                    scroll: 0,
+                });
+                effects.push(Effect::LoadTrafficItemDetail {
+                    dimension: dimension.to_domain(),
+                    name,
+                    range: self.traffic_view.range,
+                    period_offset: self.traffic_view.period_offset,
+                    bucket_index: self.traffic_view.selected_bucket,
+                });
+            }
+            Action::SelectTrafficRankModalRow { index, activate } => {
+                if let Some(ModalState::TrafficRankDetail { selected, .. }) = &mut self.modal {
+                    *selected = index;
+                    if activate {
+                        self.confirm_modal(&mut effects);
+                    }
+                }
             }
             Action::OpenToolsSubpage(subpage) => {
                 if self.active_tab != Tab::Tools {
@@ -1964,6 +2069,9 @@ impl AppState {
             Action::SetResourcesTab(tab) => {
                 self.tools.resources_tab = tab;
                 self.tools.rule_searching = false;
+                if tab == ResourcesTab::Geo {
+                    effects.push(Effect::LoadGeoStatus);
+                }
             }
             Action::SelectNetworkRow { index, activate } => {
                 if index < NETWORK_SETTING_COUNT {
@@ -2006,6 +2114,114 @@ impl AppState {
                     self.healthcheck_selected_provider(&mut effects);
                 }
             }
+            Action::PreviewProviderByIndex(index) => {
+                let len = self.tools.provider_rows().len();
+                if index < len {
+                    self.tools.resources_tab = ResourcesTab::Providers;
+                    self.tools.provider_selected = index;
+                    self.preview_selected_provider(&mut effects);
+                }
+            }
+            Action::PreviewSelectedProvider => {
+                self.preview_selected_provider(&mut effects);
+            }
+            Action::UpdateAllResources => {
+                let mut count = 0usize;
+                for item in &self.tools.providers.proxies {
+                    effects.push(Effect::UpdateProxyProvider {
+                        name: item.name.clone(),
+                    });
+                    count += 1;
+                }
+                for item in &self.tools.providers.rules {
+                    effects.push(Effect::UpdateRuleProvider {
+                        name: item.name.clone(),
+                    });
+                    count += 1;
+                }
+                effects.push(Effect::UpdateGeo);
+                self.status = Some(StatusMessage::info(match lang {
+                    UiLanguage::ZhCn => {
+                        format!("正在更新全部资源（{count} 个集 + Geo 数据库）...")
+                    }
+                    UiLanguage::EnUs => {
+                        format!("Updating all resources ({count} providers + Geo databases)...")
+                    }
+                }));
+            }
+            Action::SelectGeoRow(index) => {
+                if index < GeoAssetKind::ALL.len() {
+                    self.tools.resources_tab = ResourcesTab::Geo;
+                    self.tools.geo_selected = index;
+                }
+            }
+            Action::UpdateGeoItem(kind) => {
+                self.status = Some(StatusMessage::info(match lang {
+                    UiLanguage::ZhCn => format!("正在更新 Geo {}...", kind.as_ipc_type()),
+                    UiLanguage::EnUs => format!("Updating Geo {}...", kind.as_ipc_type()),
+                }));
+                effects.push(Effect::UpdateGeoItem(kind));
+            }
+            Action::ToggleGeoAutoUpdate => {
+                let mut settings = self.daemon_settings;
+                settings.geo_auto_update = !settings.geo_auto_update;
+                self.daemon_settings = settings;
+                self.tools.geo_status.auto_update = settings.geo_auto_update;
+                self.status = Some(StatusMessage::info(if settings.geo_auto_update {
+                    t(
+                        lang,
+                        "正在开启 Geo 自动更新...",
+                        "Enabling Geo auto-update...",
+                    )
+                } else {
+                    t(
+                        lang,
+                        "正在关闭 Geo 自动更新...",
+                        "Disabling Geo auto-update...",
+                    )
+                }));
+                effects.push(Effect::SetDaemonSettings(settings));
+            }
+            Action::CycleGeoUpdateInterval => {
+                const PRESETS: [u32; 6] = [6, 12, 24, 48, 72, 168];
+                let current = self.daemon_settings.geo_update_interval_hours;
+                let next = PRESETS
+                    .iter()
+                    .copied()
+                    .find(|&h| h > current)
+                    .unwrap_or(PRESETS[0]);
+                let mut settings = self.daemon_settings;
+                settings.geo_update_interval_hours = next;
+                self.daemon_settings = settings;
+                self.tools.geo_status.update_interval_hours = next;
+                self.status = Some(StatusMessage::info(match lang {
+                    UiLanguage::ZhCn => format!("正在设置 Geo 更新间隔为 {next} 小时..."),
+                    UiLanguage::EnUs => format!("Setting Geo update interval to {next}h..."),
+                }));
+                effects.push(Effect::SetDaemonSettings(settings));
+            }
+            Action::OpenGeoUrlEdit(kind) => {
+                let current = self
+                    .tools
+                    .geo_status
+                    .assets
+                    .iter()
+                    .find(|a| a.kind == kind)
+                    .and_then(|a| a.custom_url.clone())
+                    .unwrap_or_default();
+                self.modal = Some(ModalState::GeoUrlEdit {
+                    kind,
+                    input: current,
+                    error: None,
+                });
+            }
+            Action::ResetGeoUrl(kind) => {
+                self.status = Some(StatusMessage::info(match lang {
+                    UiLanguage::ZhCn => format!("正在重置 {} 自定义 URL...", kind.as_ipc_type()),
+                    UiLanguage::EnUs => format!("Resetting {} custom URL...", kind.as_ipc_type()),
+                }));
+                effects.push(Effect::SetGeoUrlOverride { kind, url: None });
+            }
             Action::ToggleCurrentToolItem => match self.tools.subpage {
                 ToolsSubpage::Menu => {
                     let idx = self.tools.menu_selected;
@@ -2015,6 +2231,13 @@ impl AppState {
                 ToolsSubpage::Resources => match self.tools.resources_tab {
                     ResourcesTab::Rules => self.toggle_selected_rule(&mut effects),
                     ResourcesTab::Providers => self.update_selected_provider(&mut effects),
+                    ResourcesTab::Geo => {
+                        let kind = GeoAssetKind::ALL
+                            .get(self.tools.geo_selected)
+                            .copied()
+                            .unwrap_or(GeoAssetKind::Mmdb);
+                        effects.push(Effect::UpdateGeoItem(kind));
+                    }
                 },
                 ToolsSubpage::Tailscale => match self.tools.tailnet_tab {
                     TailnetTab::Peers => self.toggle_selected_tailnet_exit_node(&mut effects),
@@ -2085,14 +2308,82 @@ impl AppState {
                 }));
             }
             Action::CycleLogMinLevel => {
-                let next = self.logs.min_level.next_filter();
-                self.set_log_min_level(next, &mut effects);
+                let next = match self.logs.exact_level {
+                    None => Some(LogLevel::Debug),
+                    Some(LogLevel::Debug) => Some(LogLevel::Info),
+                    Some(LogLevel::Info) => Some(LogLevel::Warning),
+                    Some(LogLevel::Warning) => Some(LogLevel::Error),
+                    Some(LogLevel::Error | LogLevel::Silent) => None,
+                };
+                return self.reduce(Action::SetLogExactLevel(next));
             }
             Action::SetLogMinLevel(level) => {
+                self.logs.exact_level = None;
                 self.set_log_min_level(level, &mut effects);
+            }
+            Action::SetLogExactLevel(exact) => {
+                self.logs.exact_level = exact;
+                self.logs.selected = 0;
+                self.logs.scroll = 0;
+                self.logs.follow_tail = true;
+                // 若用户筛选 Debug 级别而当前流订阅级别高于 Debug，自动下调流订阅级别以免漏事件。
+                if exact.unwrap_or(LogLevel::Debug) < self.logs.min_level {
+                    self.set_log_min_level(LogLevel::Debug, &mut effects);
+                }
+            }
+            Action::CycleCoreLogLevel => {
+                let next = match self.general.log_level {
+                    LogLevel::Debug => LogLevel::Info,
+                    LogLevel::Info => LogLevel::Warning,
+                    LogLevel::Warning => LogLevel::Error,
+                    LogLevel::Error => LogLevel::Silent,
+                    LogLevel::Silent => LogLevel::Debug,
+                };
+                self.general.log_level = next;
+                self.status = Some(StatusMessage::info(match lang {
+                    UiLanguage::ZhCn => {
+                        format!("正在切换内核日志级别为 {}...", i18n::log_level_label(next))
+                    }
+                    UiLanguage::EnUs => {
+                        format!(
+                            "Switching core log level to {}...",
+                            i18n::log_level_label(next)
+                        )
+                    }
+                }));
+                effects.push(Effect::PatchGeneral(GeneralPatch {
+                    log_level: Some(next),
+                    ..GeneralPatch::default()
+                }));
+            }
+            Action::SelectLogRow { index, open_detail } => {
+                let filtered = self.logs.filtered_entries();
+                if let Some(entry) = filtered.get(index).copied().cloned() {
+                    self.logs.selected = index;
+                    self.logs.follow_tail = false;
+                    if open_detail {
+                        self.modal = Some(ModalState::LogDetail { entry, scroll: 0 });
+                    }
+                }
+            }
+            Action::OpenSelectedLogDetail => {
+                let filtered = self.logs.filtered_entries();
+                if let Some(entry) = filtered.get(self.logs.selected) {
+                    self.modal = Some(ModalState::LogDetail {
+                        entry: (*entry).clone(),
+                        scroll: 0,
+                    });
+                }
+            }
+            Action::OpenLogExportModal => {
+                self.modal = Some(ModalState::LogExport {
+                    path: "cordtui-logs.log".to_owned(),
+                    error: None,
+                });
             }
             Action::ClearLogs => {
                 self.logs.buffer.clear();
+                self.logs.selected = 0;
                 self.logs.scroll = 0;
                 self.logs.follow_tail = true;
                 self.status = Some(StatusMessage::info(t(
@@ -2411,6 +2702,7 @@ impl AppState {
             Action::SetSubscriptionUpdateInterval(secs) => {
                 let settings = DaemonSettings {
                     subscription_update_interval_secs: secs,
+                    ..self.daemon_settings
                 };
                 self.status = Some(StatusMessage::info(t(
                     lang,
@@ -2535,9 +2827,22 @@ impl AppState {
             Action::SaveConfigOverrides => {
                 self.request_save_config_overrides(&mut effects);
             }
+            Action::OpenProviderEditor(template) => {
+                self.modal = Some(ModalState::EditOverridesYaml {
+                    providers_only: true,
+                    content: if template {
+                        "rule-providers:\n  ".into()
+                    } else {
+                        String::new()
+                    },
+                    scroll: 0,
+                    error: None,
+                });
+            }
             Action::OpenOverridesYamlModal => {
                 let content = self.tools.config_overrides.raw_yaml.clone();
                 self.modal = Some(ModalState::EditOverridesYaml {
+                    providers_only: false,
                     content,
                     scroll: 0,
                     error: None,
@@ -2555,8 +2860,77 @@ impl AppState {
             effects.push(Effect::LoadTrafficReport {
                 range: self.traffic_view.range,
                 period_offset: self.traffic_view.period_offset,
+                bucket_index: self.traffic_view.selected_bucket,
             });
         }
+    }
+
+    /// 返回全量流量排行榜经关键词过滤后的条目列表（优先使用 `all_*` 全量榜单，缺省回退 `top_*`）。
+    pub fn filtered_traffic_rank_items(
+        &self,
+        dimension: TrafficRankDimension,
+        query: &str,
+    ) -> Vec<&cordtui_domain::TrafficRankItem> {
+        let Some(report) = self
+            .persisted_traffic_report
+            .as_ref()
+            .filter(|r| r.range == self.traffic_view.range)
+        else {
+            return vec![];
+        };
+        let source: &[cordtui_domain::TrafficRankItem] = match dimension {
+            TrafficRankDimension::Apps => {
+                if !report.all_apps.is_empty() {
+                    &report.all_apps
+                } else {
+                    &report.top_apps
+                }
+            }
+            TrafficRankDimension::Domains => {
+                if !report.all_domains.is_empty() {
+                    &report.all_domains
+                } else {
+                    &report.top_domains
+                }
+            }
+            TrafficRankDimension::Nodes => {
+                if !report.all_nodes.is_empty() {
+                    &report.all_nodes
+                } else {
+                    &report.top_nodes
+                }
+            }
+        };
+        let q = query.trim().to_ascii_lowercase();
+        if q.is_empty() {
+            return source.iter().collect();
+        }
+        source
+            .iter()
+            .filter(|item| item.name.to_ascii_lowercase().contains(&q))
+            .collect()
+    }
+
+    fn preview_selected_provider(&mut self, effects: &mut Vec<Effect>) {
+        let lang = self.language;
+        let rows = self.tools.provider_rows();
+        let Some(row) = rows.get(self.tools.provider_selected) else {
+            return;
+        };
+        if row.kind != ProviderKind::Rule {
+            self.status = Some(StatusMessage::warning(t(
+                lang,
+                "仅规则集支持内容预览",
+                "Preview is only available for rule providers",
+            )));
+            return;
+        }
+        let name = row.item.name.clone();
+        self.status = Some(StatusMessage::info(match lang {
+            UiLanguage::ZhCn => format!("正在加载规则集 '{name}' 预览..."),
+            UiLanguage::EnUs => format!("Loading rule provider '{name}' preview..."),
+        }));
+        effects.push(Effect::PreviewRuleProvider { name });
     }
 
     fn tailnet_peer_at_display_index(
@@ -2946,6 +3320,8 @@ impl AppState {
         });
         match subpage {
             ToolsSubpage::Resources => {
+                effects.push(Effect::LoadGeoStatus);
+                effects.push(Effect::LoadDaemonSettings);
                 effects.push(Effect::RefreshTab(Tab::Tools));
             }
             ToolsSubpage::Network => {
@@ -3700,6 +4076,88 @@ impl AppState {
                     }));
                 }
             },
+            BackendEvent::GeoStatusLoaded(result) => match result {
+                Ok(status) => {
+                    self.tools.geo_status = status;
+                }
+                Err(err) => {
+                    if self.active_tab == Tab::Tools
+                        && self.tools.subpage == ToolsSubpage::Resources
+                        && self.tools.resources_tab == ResourcesTab::Geo
+                    {
+                        self.status = Some(StatusMessage::error(match lang {
+                            UiLanguage::ZhCn => format!("加载 Geo 状态失败：{err}"),
+                            UiLanguage::EnUs => format!("Failed to load Geo status: {err}"),
+                        }));
+                    }
+                }
+            },
+            BackendEvent::GeoItemUpdated { kind, result } => match result {
+                Ok(()) => {
+                    self.status = Some(StatusMessage::success(match lang {
+                        UiLanguage::ZhCn => format!("Geo {} 已更新", kind.as_ipc_type()),
+                        UiLanguage::EnUs => format!("Geo {} updated", kind.as_ipc_type()),
+                    }));
+                }
+                Err(err) => {
+                    self.status = Some(StatusMessage::error(match lang {
+                        UiLanguage::ZhCn => format!("Geo {} 更新失败：{err}", kind.as_ipc_type()),
+                        UiLanguage::EnUs => {
+                            format!("Geo {} update failed: {err}", kind.as_ipc_type())
+                        }
+                    }));
+                }
+            },
+            BackendEvent::GeoUrlUpdated { kind, result } => match result {
+                Ok(status) => {
+                    self.tools.geo_status = status;
+                    self.status = Some(StatusMessage::success(match lang {
+                        UiLanguage::ZhCn => format!("{} URL 覆写已更新", kind.as_ipc_type()),
+                        UiLanguage::EnUs => format!("{} URL override updated", kind.as_ipc_type()),
+                    }));
+                }
+                Err(err) => {
+                    self.status = Some(StatusMessage::error(match lang {
+                        UiLanguage::ZhCn => {
+                            format!("{} URL 覆写保存失败：{err}", kind.as_ipc_type())
+                        }
+                        UiLanguage::EnUs => {
+                            format!("Failed to save {} URL override: {err}", kind.as_ipc_type())
+                        }
+                    }));
+                }
+            },
+            BackendEvent::RuleSetPreviewLoaded(result) => match result {
+                Ok(preview) => {
+                    if self.active_tab == Tab::Tools
+                        && self.tools.subpage == ToolsSubpage::Resources
+                        && self.tools.resources_tab == ResourcesTab::Providers
+                        && self.modal.is_none()
+                    {
+                        self.modal = Some(ModalState::RuleSetPreview { preview, scroll: 0 });
+                    }
+                }
+                Err(err) => {
+                    self.status = Some(StatusMessage::error(match lang {
+                        UiLanguage::ZhCn => format!("规则集预览失败：{err}"),
+                        UiLanguage::EnUs => format!("Rule set preview failed: {err}"),
+                    }));
+                }
+            },
+            BackendEvent::LogsExported(result) => match result {
+                Ok(path) => {
+                    self.status = Some(StatusMessage::success(match lang {
+                        UiLanguage::ZhCn => format!("日志已导出至 {path} (0600)"),
+                        UiLanguage::EnUs => format!("Logs exported to {path} (0600)"),
+                    }));
+                }
+                Err(err) => {
+                    self.status = Some(StatusMessage::error(match lang {
+                        UiLanguage::ZhCn => format!("导出日志失败：{err}"),
+                        UiLanguage::EnUs => format!("Failed to export logs: {err}"),
+                    }));
+                }
+            },
             BackendEvent::ExitIpProbed(result) => {
                 self.overview.exit_ip_probing = false;
                 match result {
@@ -4020,13 +4478,44 @@ impl AppState {
             BackendEvent::TrafficReportLoaded {
                 range,
                 period_offset,
+                bucket_index,
                 result,
             } => {
                 if range == self.traffic_view.range
                     && period_offset == self.traffic_view.period_offset
+                    && bucket_index == self.traffic_view.selected_bucket
                 {
                     if let Ok(report) = result {
                         self.persisted_traffic_report = Some(report);
+                    }
+                }
+            }
+            BackendEvent::TrafficItemDetailLoaded {
+                dimension,
+                name,
+                result,
+            } => {
+                if let Some(ModalState::TrafficItemDetail {
+                    dimension: cur_dim,
+                    name: cur_name,
+                    detail,
+                    loading,
+                    ..
+                }) = &mut self.modal
+                {
+                    if cur_dim.to_domain() == dimension && cur_name == &name {
+                        *loading = false;
+                        match result {
+                            Ok(report) => *detail = Some(report),
+                            Err(err) => {
+                                self.status = Some(StatusMessage::error(match lang {
+                                    UiLanguage::ZhCn => format!("加载流量明细失败：{err}"),
+                                    UiLanguage::EnUs => {
+                                        format!("Failed to load traffic detail: {err}")
+                                    }
+                                }));
+                            }
+                        }
                     }
                 }
             }
@@ -4424,41 +4913,29 @@ impl AppState {
             },
             BackendEvent::DaemonSettingsLoaded(Ok(settings)) => {
                 self.daemon_settings = settings;
+                self.tools.geo_status.auto_update = settings.geo_auto_update;
+                self.tools.geo_status.update_interval_hours = settings.geo_update_interval_hours;
             }
             BackendEvent::DaemonSettingsLoaded(Err(_)) => {}
             BackendEvent::DaemonSettingsSaved { settings, result } => match result {
                 Ok(()) => {
                     self.daemon_settings = settings;
-                    self.status = Some(StatusMessage::success(match lang {
-                        UiLanguage::ZhCn => {
-                            if settings.subscription_update_interval_secs == 0 {
-                                "已关闭订阅自动更新".to_owned()
-                            } else {
-                                format!(
-                                    "订阅自动更新间隔已保存：每 {} 小时",
-                                    settings.subscription_update_interval_secs / 3600
-                                )
-                            }
-                        }
-                        UiLanguage::EnUs => {
-                            if settings.subscription_update_interval_secs == 0 {
-                                "Subscription auto-update disabled".to_owned()
-                            } else {
-                                format!(
-                                    "Auto-update interval saved: every {}h",
-                                    settings.subscription_update_interval_secs / 3600
-                                )
-                            }
-                        }
-                    }));
+                    self.status = Some(StatusMessage::success(t(
+                        lang,
+                        "自动更新设置已保存",
+                        "Auto-update settings saved",
+                    )));
                 }
                 Err(err) => {
-                    self.status = Some(StatusMessage::error(match lang {
-                        UiLanguage::ZhCn => format!("保存订阅自动更新间隔失败：{err}"),
-                        UiLanguage::EnUs => {
-                            format!("Failed to save auto-update interval: {err}")
-                        }
-                    }));
+                    effects.push(Effect::LoadDaemonSettings);
+                    self.status = Some(StatusMessage::error(format!(
+                        "{}: {err}",
+                        t(
+                            lang,
+                            "保存自动更新设置失败",
+                            "Failed to save auto-update settings"
+                        )
+                    )));
                 }
             },
             BackendEvent::BackupExported(result) => match result {
@@ -5003,6 +5480,30 @@ impl AppState {
                     path.push(ch);
                     *error = None;
                 }
+                ModalState::GeoUrlEdit { input, error, .. } => {
+                    if !ch.is_whitespace() && !ch.is_control() {
+                        input.push(ch);
+                        *error = None;
+                    }
+                }
+                ModalState::LogExport { path, error } => {
+                    if !ch.is_control() {
+                        path.push(ch);
+                        *error = None;
+                    }
+                }
+                ModalState::TrafficRankDetail {
+                    query,
+                    selected,
+                    scroll,
+                    ..
+                } => {
+                    if !ch.is_control() {
+                        query.push(ch);
+                        *selected = 0;
+                        *scroll = 0;
+                    }
+                }
                 ModalState::TailnetEditField {
                     field,
                     value,
@@ -5145,6 +5646,24 @@ impl AppState {
                     path.pop();
                     *error = None;
                 }
+                ModalState::GeoUrlEdit { input, error, .. } => {
+                    input.pop();
+                    *error = None;
+                }
+                ModalState::LogExport { path, error } => {
+                    path.pop();
+                    *error = None;
+                }
+                ModalState::TrafficRankDetail {
+                    query,
+                    selected,
+                    scroll,
+                    ..
+                } => {
+                    query.pop();
+                    *selected = 0;
+                    *scroll = 0;
+                }
                 _ => {}
             }
             return;
@@ -5187,7 +5706,23 @@ impl AppState {
                         DnsQueryField::RecordType => record_type.clear(),
                     }
                 }
-                ModalState::EditPort { value, error }
+                ModalState::TrafficRankDetail {
+                    query,
+                    scroll,
+                    selected,
+                    ..
+                } => {
+                    query.clear();
+                    *scroll = 0;
+                    *selected = 0;
+                }
+                ModalState::GeoUrlEdit {
+                    input: value,
+                    error,
+                    ..
+                }
+                | ModalState::LogExport { path: value, error }
+                | ModalState::EditPort { value, error }
                 | ModalState::EditUpdateInterval { value, error }
                 | ModalState::MitmExportCa { path: value, error }
                 | ModalState::MitmEditHostname { value, error, .. }
@@ -5278,11 +5813,35 @@ impl AppState {
                     shift_index(selected, count, delta);
                 }
                 ModalState::Help { scroll }
-                | ModalState::TrafficRankDetail { scroll, .. }
                 | ModalState::MemoryDetail { scroll }
                 | ModalState::ProfileDetail { scroll }
                 | ModalState::ServiceStatusDetail { scroll } => {
                     *scroll = shift_scroll(*scroll, 64, delta);
+                }
+                ModalState::TrafficItemDetail { scroll, .. }
+                | ModalState::LogDetail { scroll, .. }
+                | ModalState::RuleSetPreview { scroll, .. } => {
+                    *scroll = shift_scroll(*scroll, usize::from(u16::MAX), delta);
+                }
+                ModalState::TrafficRankDetail {
+                    dimension, query, ..
+                } => {
+                    let dim = *dimension;
+                    let q = query.clone();
+                    let count = self.filtered_traffic_rank_items(dim, &q).len();
+                    if let Some(ModalState::TrafficRankDetail {
+                        selected: sel,
+                        scroll: scr,
+                        ..
+                    }) = &mut self.modal
+                    {
+                        shift_index(sel, count, delta);
+                        if *sel < *scr {
+                            *scr = *sel;
+                        } else if *sel >= scr.saturating_add(14) {
+                            *scr = sel.saturating_sub(13);
+                        }
+                    }
                 }
                 ModalState::ValidationWarnings {
                     warnings, scroll, ..
@@ -5332,6 +5891,8 @@ impl AppState {
                 | ModalState::TailnetEditField { .. }
                 | ModalState::TailnetPeerDetail { .. }
                 | ModalState::TailnetLoginUrl { .. }
+                | ModalState::GeoUrlEdit { .. }
+                | ModalState::LogExport { .. }
                 | ModalState::EditConfigOverride { .. } => {}
                 ModalState::EditOverridesYaml {
                     content, scroll, ..
@@ -5424,14 +5985,17 @@ impl AppState {
                         let len = self.tools.provider_rows().len();
                         shift_index(&mut self.tools.provider_selected, len, delta);
                     }
+                    ResourcesTab::Geo => {
+                        shift_index(&mut self.tools.geo_selected, GeoAssetKind::ALL.len(), delta);
+                    }
                 },
                 ToolsSubpage::Logs => {
                     let len = self.logs.filtered_entries().len();
                     if delta < 0 {
                         self.logs.follow_tail = false;
                     }
-                    self.logs.scroll = shift_scroll(self.logs.scroll, len, delta);
-                    if len > 0 && self.logs.scroll + 1 >= len {
+                    shift_index(&mut self.logs.selected, len, delta);
+                    if len > 0 && self.logs.selected + 1 >= len {
                         self.logs.follow_tail = true;
                     }
                 }
@@ -5526,11 +6090,29 @@ impl AppState {
                     *selected = if top || count == 0 { 0 } else { count - 1 };
                 }
                 ModalState::Help { scroll }
-                | ModalState::TrafficRankDetail { scroll, .. }
                 | ModalState::MemoryDetail { scroll }
                 | ModalState::ProfileDetail { scroll }
                 | ModalState::ServiceStatusDetail { scroll } => {
                     *scroll = if top { 0 } else { 64 };
+                }
+                ModalState::TrafficItemDetail { scroll, .. }
+                | ModalState::LogDetail { scroll, .. }
+                | ModalState::RuleSetPreview { scroll, .. } => {
+                    *scroll = if top { 0 } else { usize::from(u16::MAX) - 1 };
+                }
+                ModalState::TrafficRankDetail {
+                    dimension, query, ..
+                } => {
+                    let dim = *dimension;
+                    let q = query.clone();
+                    let count = self.filtered_traffic_rank_items(dim, &q).len();
+                    if let Some(ModalState::TrafficRankDetail {
+                        selected, scroll, ..
+                    }) = &mut self.modal
+                    {
+                        *selected = if top || count == 0 { 0 } else { count - 1 };
+                        *scroll = if top { 0 } else { selected.saturating_sub(13) };
+                    }
                 }
                 ModalState::ValidationWarnings {
                     warnings, scroll, ..
@@ -5606,14 +6188,19 @@ impl AppState {
                         let len = self.tools.provider_rows().len();
                         self.tools.provider_selected = if top || len == 0 { 0 } else { len - 1 };
                     }
+                    ResourcesTab::Geo => {
+                        self.tools.geo_selected = if top { 0 } else { GeoAssetKind::ALL.len() - 1 };
+                    }
                 },
                 ToolsSubpage::Logs => {
                     let len = self.logs.filtered_entries().len();
                     if top {
                         self.logs.follow_tail = false;
+                        self.logs.selected = 0;
                         self.logs.scroll = 0;
                     } else {
                         self.logs.follow_tail = true;
+                        self.logs.selected = len.saturating_sub(1);
                         self.logs.scroll = len.saturating_sub(1);
                     }
                 }
@@ -5691,7 +6278,8 @@ impl AppState {
                 }
             }
             Tab::Tools if self.tools.subpage == ToolsSubpage::Resources => {
-                self.tools.resources_tab = self.tools.resources_tab.toggle();
+                let tab = self.tools.resources_tab.toggle();
+                self.tools.resources_tab = if left { tab.toggle() } else { tab };
                 self.tools.rule_searching = false;
             }
             Tab::Tools if self.tools.subpage == ToolsSubpage::Backup => {
@@ -5711,6 +6299,7 @@ impl AppState {
                 )));
                 effects.push(Effect::SetDaemonSettings(DaemonSettings {
                     subscription_update_interval_secs: secs,
+                    ..self.daemon_settings
                 }));
             }
             _ => {}
@@ -5802,13 +6391,16 @@ impl AppState {
                 let len = self.tools.provider_rows().len();
                 shift_index(&mut self.tools.provider_selected, len, delta);
             }
+            ScrollRegion::ToolsGeo => {
+                shift_index(&mut self.tools.geo_selected, GeoAssetKind::ALL.len(), delta);
+            }
             ScrollRegion::ToolsLogs => {
                 let len = self.logs.filtered_entries().len();
                 if delta < 0 {
                     self.logs.follow_tail = false;
                 }
-                self.logs.scroll = shift_scroll(self.logs.scroll, len, delta);
-                if len > 0 && self.logs.scroll + 1 >= len {
+                shift_index(&mut self.logs.selected, len, delta);
+                if len > 0 && self.logs.selected + 1 >= len {
                     self.logs.follow_tail = true;
                 }
             }
@@ -5887,7 +6479,23 @@ impl AppState {
                 ToolsSubpage::Resources => match self.tools.resources_tab {
                     ResourcesTab::Rules => self.toggle_selected_rule(effects),
                     ResourcesTab::Providers => self.update_selected_provider(effects),
+                    ResourcesTab::Geo => {
+                        let kind = GeoAssetKind::ALL
+                            .get(self.tools.geo_selected)
+                            .copied()
+                            .unwrap_or(GeoAssetKind::Mmdb);
+                        effects.push(Effect::UpdateGeoItem(kind));
+                    }
                 },
+                ToolsSubpage::Logs => {
+                    let filtered = self.logs.filtered_entries();
+                    if let Some(entry) = filtered.get(self.logs.selected) {
+                        self.modal = Some(ModalState::LogDetail {
+                            entry: (*entry).clone(),
+                            scroll: 0,
+                        });
+                    }
+                }
                 ToolsSubpage::Tailscale => match self.tools.tailnet_tab {
                     TailnetTab::Peers => {
                         if let Some(peer) =
@@ -6298,15 +6906,102 @@ impl AppState {
         };
         match modal {
             ModalState::Help { .. }
-            | ModalState::TrafficRankDetail { .. }
+            | ModalState::TrafficItemDetail { .. }
             | ModalState::ValidationWarnings { .. }
             | ModalState::ProfilePreview { .. }
+            | ModalState::RuleSetPreview { .. }
+            | ModalState::LogDetail { .. }
             | ModalState::TailnetPeerDetail { .. }
             | ModalState::TailnetLoginUrl { .. }
             | ModalState::MemoryDetail { .. }
             | ModalState::ProfileDetail { .. }
             | ModalState::ServiceStatusDetail { .. } => {
                 self.modal = None;
+            }
+            ModalState::TrafficRankDetail {
+                dimension,
+                query,
+                selected,
+                ..
+            } => {
+                let items = self.filtered_traffic_rank_items(dimension, &query);
+                if let Some(item) = items.get(selected) {
+                    let name = item.name.clone();
+                    self.modal = Some(ModalState::TrafficItemDetail {
+                        dimension,
+                        name: name.clone(),
+                        detail: None,
+                        loading: true,
+                        scroll: 0,
+                    });
+                    effects.push(Effect::LoadTrafficItemDetail {
+                        dimension: dimension.to_domain(),
+                        name,
+                        range: self.traffic_view.range,
+                        period_offset: self.traffic_view.period_offset,
+                        bucket_index: self.traffic_view.selected_bucket,
+                    });
+                } else {
+                    self.modal = None;
+                }
+            }
+            ModalState::GeoUrlEdit { kind, input, .. } => {
+                let trimmed = input.trim();
+                let url = if trimmed.is_empty() {
+                    None
+                } else if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+                    Some(trimmed.to_owned())
+                } else {
+                    if let Some(ModalState::GeoUrlEdit { error, .. }) = &mut self.modal {
+                        *error = Some(
+                            t(
+                                lang,
+                                "URL 必须以 http:// 或 https:// 开头（留空重置默认）",
+                                "URL must start with http:// or https:// (empty to reset)",
+                            )
+                            .into(),
+                        );
+                    }
+                    return;
+                };
+                self.modal = None;
+                self.status = Some(StatusMessage::info(match lang {
+                    UiLanguage::ZhCn => format!("正在保存 {} URL 覆写...", kind.as_ipc_type()),
+                    UiLanguage::EnUs => format!("Saving {} URL override...", kind.as_ipc_type()),
+                }));
+                effects.push(Effect::SetGeoUrlOverride { kind, url });
+            }
+            ModalState::LogExport { path, .. } => {
+                let trimmed = path.trim();
+                if trimmed.is_empty()
+                    || std::path::Path::new(trimmed)
+                        .components()
+                        .any(|c| matches!(c, std::path::Component::ParentDir))
+                {
+                    if let Some(ModalState::LogExport { error, .. }) = &mut self.modal {
+                        *error = Some(
+                            t(
+                                lang,
+                                "路径不能为空且禁止包含 '..' 目录穿越",
+                                "Path must be non-empty and must not contain '..'",
+                            )
+                            .into(),
+                        );
+                    }
+                    return;
+                }
+                let entries: Vec<LogEntry> =
+                    self.logs.filtered_entries().into_iter().cloned().collect();
+                self.modal = None;
+                self.status = Some(StatusMessage::info(t(
+                    lang,
+                    "正在导出日志到本地文件...",
+                    "Exporting logs to local file...",
+                )));
+                effects.push(Effect::ExportLogs {
+                    path: trimmed.to_owned(),
+                    entries,
+                });
             }
             ModalState::ProxyGroupPicker { selected, .. } => {
                 if selected < self.proxies.catalog.groups.len() {
@@ -6506,14 +7201,25 @@ impl AppState {
                     }
                 }
             }
-            ModalState::EditOverridesYaml { content, .. } => {
+            ModalState::EditOverridesYaml {
+                content,
+                providers_only,
+                ..
+            } => {
+                if self.tools.config_overrides_saving {
+                    return;
+                }
                 self.tools.config_overrides_saving = true;
                 self.status = Some(StatusMessage::info(t(
                     lang,
                     "正在校验并保存 overrides.yaml...",
                     "Validating and saving overrides.yaml...",
                 )));
-                effects.push(Effect::SaveRawOverridesYaml(content));
+                effects.push(if providers_only {
+                    Effect::ImportProviderYaml(content)
+                } else {
+                    Effect::SaveRawOverridesYaml(content)
+                });
             }
             ModalState::TailnetEditField { field, value, .. } => {
                 let trimmed = value.trim();
@@ -6647,6 +7353,7 @@ impl AppState {
                         )));
                         effects.push(Effect::SetDaemonSettings(DaemonSettings {
                             subscription_update_interval_secs: secs,
+                            ..self.daemon_settings
                         }));
                     }
                     _ => {

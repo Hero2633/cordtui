@@ -409,9 +409,34 @@ async fn handle_unary(
         CtlRequest::TrafficReport {
             range,
             period_offset,
+            bucket_index,
         } => to_resp(
-            backend.traffic_report(range, period_offset).await,
+            backend
+                .traffic_report_bucket(range, period_offset, bucket_index)
+                .await,
             CtlResponse::TrafficReport,
+        ),
+        CtlRequest::TrafficItemDetail {
+            dimension,
+            name,
+            range,
+            period_offset,
+            bucket_index,
+        } => to_resp(
+            backend
+                .traffic_item_detail(dimension, &name, range, period_offset, bucket_index)
+                .await,
+            CtlResponse::TrafficItemDetail,
+        ),
+        CtlRequest::GeoStatus => to_resp(backend.geo_status().await, CtlResponse::GeoStatus),
+        CtlRequest::UpdateGeoItem { kind } => to_ack(backend.update_geo_item(kind).await),
+        CtlRequest::SetGeoUrlOverride { kind, url } => to_resp(
+            backend.set_geo_url_override(kind, url).await,
+            CtlResponse::GeoStatus,
+        ),
+        CtlRequest::PreviewRuleProvider { name } => to_resp(
+            backend.preview_rule_provider(&name).await,
+            CtlResponse::RuleSetPreview,
         ),
         CtlRequest::TailnetStatus => {
             to_resp(backend.tailnet_status().await, CtlResponse::TailnetStatus)
@@ -541,6 +566,11 @@ async fn handle_unary(
                 CtlResponse::ConfigOverrideSaved(Box::new(v))
             })
         }
+        CtlRequest::ImportProviderYaml { raw_yaml } => {
+            to_resp(backend.import_provider_yaml(raw_yaml).await, |v| {
+                CtlResponse::ConfigOverrideSaved(Box::new(v))
+            })
+        }
         CtlRequest::SaveRawOverridesYaml { raw_yaml } => {
             to_resp(backend.save_raw_overrides_yaml(raw_yaml).await, |v| {
                 CtlResponse::ConfigOverrideSaved(Box::new(v))
@@ -605,6 +635,7 @@ async fn unary_rpc_capabilities_errors_and_profile_store_proxy() -> Result<(), B
     assert_eq!(initial_settings.subscription_update_interval_secs, 0);
     let updated_settings = DaemonSettings {
         subscription_update_interval_secs: 21_600,
+        ..DaemonSettings::default()
     };
     backend.set_daemon_settings(updated_settings).await?;
     assert_eq!(backend.daemon_settings().await?, updated_settings);

@@ -602,6 +602,123 @@ fn render_right_text(
 }
 
 /// 二级子页 1：资源（规则列表 + 代理集 & 规则集）
+fn button(
+    frame: &mut Frame<'_>,
+    hits: &mut HitMap,
+    x: &mut u16,
+    row: Rect,
+    label: &str,
+    target: MouseTarget,
+    active: bool,
+) {
+    let width = (theme::display_width(label) as u16).min(row.right().saturating_sub(*x));
+    if width == 0 || row.height == 0 {
+        return;
+    }
+    let rect = Rect::new(*x, row.y, width, 1);
+    frame.render_widget(
+        Paragraph::new(label).style(if active {
+            theme::pill_accent_style()
+        } else {
+            theme::pill_subtle_style()
+        }),
+        rect,
+    );
+    hits.register(rect, target);
+    *x = x.saturating_add(width + 1);
+}
+fn render_geo(frame: &mut Frame<'_>, area: Rect, state: &AppState, hits: &mut HitMap) {
+    let lang = state.language;
+    let status = &state.tools.geo_status;
+    let mut x = area.x;
+    button(
+        frame,
+        hits,
+        &mut x,
+        area,
+        &format!(
+            "[a {} {}]",
+            t(lang, "自动更新", "Auto"),
+            if status.auto_update { "ON" } else { "OFF" }
+        ),
+        MouseTarget::ToolsGeoToggleAutoUpdate,
+        status.auto_update,
+    );
+    button(
+        frame,
+        hits,
+        &mut x,
+        area,
+        &format!("[i {}h]", status.update_interval_hours),
+        MouseTarget::ToolsGeoCycleInterval,
+        false,
+    );
+    hits.register(area, MouseTarget::ScrollArea(ScrollRegion::ToolsGeo));
+    for (i, k) in cordtui_domain::GeoAssetKind::ALL.into_iter().enumerate() {
+        let y = area.y + 2 + 3 * i as u16;
+        if y >= area.bottom() {
+            break;
+        }
+        let row = Rect::new(area.x, y, area.width, 1);
+        hits.register(row, MouseTarget::ToolsGeoRow(i));
+        let mut x = row.x;
+        button(
+            frame,
+            hits,
+            &mut x,
+            row,
+            &format!(" {:8}", k.as_ipc_type()),
+            MouseTarget::ToolsGeoRow(i),
+            i == state.tools.geo_selected,
+        );
+        button(
+            frame,
+            hits,
+            &mut x,
+            row,
+            t(lang, "[更新]", "[Update]"),
+            MouseTarget::ToolsGeoUpdate(k),
+            false,
+        );
+        button(
+            frame,
+            hits,
+            &mut x,
+            row,
+            "[e URL]",
+            MouseTarget::ToolsGeoEditUrl(k),
+            false,
+        );
+        button(
+            frame,
+            hits,
+            &mut x,
+            row,
+            t(lang, "[重置]", "[Reset]"),
+            MouseTarget::ToolsGeoResetUrl(k),
+            false,
+        );
+        if y + 1 < area.bottom()
+            && let Some(a) = status.assets.iter().find(|a| a.kind == k)
+        {
+            let text = format!(
+                " {}  {}  {}  {}",
+                a.file_name.as_deref().unwrap_or("-"),
+                a.size_bytes.map(theme::format_bytes).unwrap_or_default(),
+                a.updated_at_rfc3339.as_deref().unwrap_or("-"),
+                if a.custom_url.is_some() {
+                    t(lang, "自定义 URL", "Custom URL")
+                } else {
+                    t(lang, "默认 URL", "Default URL")
+                }
+            );
+            frame.render_widget(
+                Paragraph::new(text).style(theme::secondary_text_style()),
+                Rect::new(row.x, y + 1, row.width, 1),
+            );
+        }
+    }
+}
 fn render_resources(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map: &mut HitMap) {
     let lang = state.language;
     let chunks = Layout::default()
@@ -628,6 +745,7 @@ fn render_resources(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit
     for (tab, lbl) in [
         (ResourcesTab::Rules, rules_lbl),
         (ResourcesTab::Providers, prov_lbl),
+        (ResourcesTab::Geo, "[ Geo ]".into()),
     ] {
         let w = (theme::display_width(&lbl) as u16).min(max_x.saturating_sub(x));
         if w == 0 {
@@ -644,7 +762,17 @@ fn render_resources(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit
         x = x.saturating_add(w).saturating_add(1);
     }
 
+    button(
+        frame,
+        hit_map,
+        &mut x,
+        chunks[0],
+        t(lang, "[U 全部更新]", "[U Update all]"),
+        MouseTarget::ToolsUpdateAllResourcesButton,
+        false,
+    );
     match state.tools.resources_tab {
+        ResourcesTab::Geo => render_geo(frame, chunks[1], state, hit_map),
         ResourcesTab::Rules => render_rules_list(frame, chunks[1], state, hit_map),
         ResourcesTab::Providers => render_providers_list(frame, chunks[1], state, hit_map),
     }
@@ -761,6 +889,31 @@ fn render_providers_list(
     hit_map: &mut HitMap,
 ) {
     let lang = state.language;
+    let mut x = area.x;
+    button(
+        frame,
+        hit_map,
+        &mut x,
+        area,
+        t(lang, "[a 新建]", "[a New]"),
+        MouseTarget::ToolsProviderEditor(true),
+        false,
+    );
+    button(
+        frame,
+        hit_map,
+        &mut x,
+        area,
+        t(lang, "[i 导入 YAML]", "[i Import YAML]"),
+        MouseTarget::ToolsProviderEditor(false),
+        false,
+    );
+    let area = Rect::new(
+        area.x,
+        area.y + 1,
+        area.width,
+        area.height.saturating_sub(1),
+    );
     let rows = state.tools.provider_rows();
     let total = rows.len();
     let block = theme::card_block();
@@ -816,11 +969,17 @@ fn render_providers_list(
         let row_rect = Rect::new(inner.x, inner.y + row_idx as u16, inner.width, 1);
         let is_sel = abs_idx == selected;
         let upd_lbl = format!("[ {} ]", t(lang, "更新", "Upd"));
-        let chk_lbl = format!("[ {} ]", t(lang, "检查", "Check"));
+        let chk_lbl = format!(
+            "[ {} ]",
+            if kind == ProviderKind::Proxy {
+                t(lang, "检查", "Check")
+            } else {
+                t(lang, "预览", "Preview")
+            }
+        );
         let uw = theme::display_width(&upd_lbl) as u16;
         let cw = theme::display_width(&chk_lbl) as u16;
-        let has_chk = kind == ProviderKind::Proxy;
-        let btns_w = if has_chk { uw + cw + 1 } else { uw };
+        let btns_w = uw + cw + 1;
         let show_btns = inner.width > btns_w + 10;
         let text_budget = if show_btns {
             usize::from(inner.width.saturating_sub(btns_w + 4))
@@ -851,14 +1010,21 @@ fn render_providers_list(
 
         if show_btns {
             let mut rx = row_rect.x + row_rect.width;
-            if has_chk {
+            {
                 rx = rx.saturating_sub(cw);
                 let chk_rect = Rect::new(rx, row_rect.y, cw, 1);
                 frame.render_widget(
                     Paragraph::new(Span::styled(chk_lbl, theme::pill_subtle_style())),
                     chk_rect,
                 );
-                hit_map.register(chk_rect, MouseTarget::ToolsProviderHealthcheck(abs_idx));
+                hit_map.register(
+                    chk_rect,
+                    if kind == ProviderKind::Proxy {
+                        MouseTarget::ToolsProviderHealthcheck(abs_idx)
+                    } else {
+                        MouseTarget::ToolsProviderPreview(abs_idx)
+                    },
+                );
                 rx = rx.saturating_sub(1);
             }
             rx = rx.saturating_sub(uw);
@@ -1299,8 +1465,12 @@ fn render_logs(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map:
     let lang = state.language;
     let chunks = Layout::default()
         .direction(Direction::Vertical)
-        .spacing(1)
-        .constraints([Constraint::Length(1), Constraint::Min(2)])
+        .spacing(0)
+        .constraints([
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Min(2),
+        ])
         .split(area);
 
     // 级别过滤胶囊
@@ -1358,12 +1528,49 @@ fn render_logs(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map:
         );
     }
 
+    let mut x = chunks[1].x;
+    for level in std::iter::once(None).chain(LOG_FILTER_LEVELS.map(Some)) {
+        let label = level
+            .map(i18n::log_level_label)
+            .unwrap_or(t(lang, "全部", "All"));
+        button(
+            frame,
+            hit_map,
+            &mut x,
+            chunks[1],
+            &format!("[={label}]"),
+            MouseTarget::LogExactLevelFilter(level),
+            state.logs.exact_level == level,
+        );
+    }
+    button(
+        frame,
+        hit_map,
+        &mut x,
+        chunks[1],
+        &format!(
+            "[L {} {}]",
+            t(lang, "内核", "Core"),
+            i18n::log_level_label(state.general.log_level)
+        ),
+        MouseTarget::LogsCoreLevelButton,
+        false,
+    );
+    button(
+        frame,
+        hit_map,
+        &mut x,
+        chunks[1],
+        t(lang, "[e 导出]", "[e Export]"),
+        MouseTarget::LogsExportButton,
+        false,
+    );
     let filtered = state.logs.filtered_entries();
     let total = filtered.len();
 
     let block = theme::card_block();
-    let inner = block.inner(chunks[1]);
-    frame.render_widget(block, chunks[1]);
+    let inner = block.inner(chunks[2]);
+    frame.render_widget(block, chunks[2]);
     hit_map.register(inner, MouseTarget::ScrollArea(ScrollRegion::ToolsLogs));
 
     let height = usize::from(inner.height);
@@ -1383,17 +1590,26 @@ fn render_logs(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map:
     }
 
     let max_scroll = total.saturating_sub(height);
-    let start = if state.logs.follow_tail && !state.logs.paused {
-        max_scroll
+    let selected = if state.logs.follow_tail && !state.logs.paused {
+        total - 1
     } else {
-        state.logs.scroll.min(max_scroll)
+        state.logs.selected.min(total - 1)
     };
+    let start = compute_scroll_offset(selected, state.logs.scroll, height, total).min(max_scroll);
     let lines: Vec<Line<'static>> = filtered
         .into_iter()
         .skip(start)
         .take(height)
-        .map(|entry| {
-            let mut spans = Vec::with_capacity(4);
+        .enumerate()
+        .map(|(i, entry)| {
+            hit_map.register(
+                Rect::new(inner.x, inner.y + i as u16, inner.width, 1),
+                MouseTarget::LogEntryRow(start + i),
+            );
+            let mut spans = vec![Span::styled(
+                if start + i == selected { "> " } else { "  " },
+                Style::default().fg(theme::ACCENT),
+            )];
             if let Some(ts) = &entry.timestamp_rfc3339 {
                 let short_ts = ts.chars().take(19).collect::<String>();
                 spans.push(Span::styled(format!("{short_ts} "), theme::muted_style()));
@@ -1406,11 +1622,16 @@ fn render_logs(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map:
             spans.push(Span::raw(" "));
             spans.push(Span::styled(
                 entry.message.clone(),
-                theme::primary_text_style(),
+                if entry.is_route_log() {
+                    Style::default().fg(theme::INFO)
+                } else {
+                    theme::primary_text_style()
+                },
             ));
             Line::from(spans)
         })
         .collect();
+    state.logs.selected = selected;
     state.logs.scroll = start;
 
     frame.render_widget(Paragraph::new(lines).style(theme::card_style()), inner);

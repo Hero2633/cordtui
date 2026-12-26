@@ -29,7 +29,7 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map: 
         .constraints([Constraint::Percentage(52), Constraint::Percentage(48)])
         .split(area);
 
-    render_top_overview_and_chart(frame, rows[0], state, &report);
+    render_top_overview_and_chart(frame, rows[0], state, &report, hit_map);
     render_bottom_rankings(frame, rows[1], state, &report, hit_map);
 }
 
@@ -39,6 +39,7 @@ fn render_top_overview_and_chart(
     area: Rect,
     state: &AppState,
     report: &TrafficStatsReport,
+    hit_map: &mut HitMap,
 ) {
     let block = theme::card_block();
     let inner = block.inner(area);
@@ -62,7 +63,7 @@ fn render_top_overview_and_chart(
     };
 
     render_period_summary(frame, cols[0], state, report);
-    render_stacked_bar_chart(frame, cols[1], state, &report.buckets);
+    render_stacked_bar_chart(frame, cols[1], state, &report.buckets, hit_map);
 }
 
 fn render_period_summary(
@@ -242,6 +243,7 @@ fn render_stacked_bar_chart(
     area: Rect,
     state: &AppState,
     buckets: &[TrafficBucket],
+    hit_map: &mut HitMap,
 ) {
     let lang = state.language;
     if area.height < 3 || area.width < 8 {
@@ -304,12 +306,40 @@ fn render_stacked_bar_chart(
     let bar_w = if slot_w >= 3 { slot_w - 1 } else { 1 };
     let visible_buckets = (avail_w / slot_w).min(count);
 
+    for i in 0..visible_buckets {
+        hit_map.register(
+            Rect::new(
+                area.x + (i * slot_w) as u16,
+                plot_y,
+                slot_w as u16,
+                plot_h + 1,
+            ),
+            MouseTarget::TrafficBucketBar(i),
+        );
+    }
+    if let Some(bucket) = state
+        .traffic_view
+        .selected_bucket
+        .and_then(|i| buckets.get(i))
+    {
+        let rect = Rect::new(area.x, area.y, area.width, 1);
+        frame.render_widget(
+            Paragraph::new(format!(
+                "[ x ] {}  {}",
+                bucket.label,
+                theme::format_bytes(bucket.total_bytes())
+            ))
+            .style(theme::pill_accent_style()),
+            rect,
+        );
+        hit_map.register(rect, MouseTarget::TrafficClearBucketButton);
+    }
     for row in 0..plot_h {
         // 自底向上高度索引：bottom=1 .. top=plot_h
         let level_from_bottom = usize::from(plot_h - row);
         let mut spans: Vec<Span<'static>> = Vec::with_capacity(visible_buckets * 2);
 
-        for bucket in buckets.iter().take(visible_buckets) {
+        for (i, bucket) in buckets.iter().take(visible_buckets).enumerate() {
             let total = bucket.total_bytes();
             let (total_rows, direct_rows) = if max_bucket == 0 || total == 0 {
                 (0usize, 0usize)
@@ -327,7 +357,10 @@ fn render_stacked_bar_chart(
                 (h_tot, h_dir)
             };
 
-            let cell_bg = if level_from_bottom <= direct_rows {
+            let cell_bg = if state.traffic_view.selected_bucket == Some(i) && level_from_bottom == 1
+            {
+                theme::SUCCESS
+            } else if level_from_bottom <= direct_rows {
                 theme::INFO
             } else if level_from_bottom <= total_rows {
                 theme::ACCENT
@@ -504,6 +537,13 @@ fn render_rank_card(
             if y >= inner.y + 1 + list_h {
                 break;
             }
+            hit_map.register(
+                Rect::new(inner.x, y, inner.width, item_h),
+                MouseTarget::TrafficRankItemRow {
+                    dimension,
+                    name: item.name.clone(),
+                },
+            );
             let val = theme::format_bytes_compact(item.total_bytes);
             let vw = theme::display_width(&val);
 

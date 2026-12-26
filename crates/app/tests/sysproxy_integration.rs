@@ -183,6 +183,7 @@ fn bash_hook_idempotent_install_live_sync_and_uninstall() {
     // 开启代理（7890）-> 在真实 bash 中 source .bashrc 后模拟提示符触发
     sysproxy::apply_enabled(&ctx, true, 7890).expect("enable 7890");
     let out_on = Command::new("bash")
+        .env_remove("PROMPT_COMMAND")
         .args([
             "-c",
             &format!(
@@ -212,6 +213,7 @@ printf 'OFF:%s|%s\\n' \"${{http_proxy:-EMPTY}}\" \"${{CORDTUI_PROXY_ACTIVE:-EMPT
         env = shell_quote(&ctx.user_env_file().expect("user env").to_string_lossy()),
     );
     let out_cycle = Command::new("bash")
+        .env_remove("PROMPT_COMMAND")
         .args(["-c", &script])
         .output()
         .expect("run bash full cycle");

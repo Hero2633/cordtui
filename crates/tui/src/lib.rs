@@ -21,7 +21,10 @@ use cordtui_domain::{
     default_service_probes,
 };
 use crossterm::cursor::{Hide, Show};
-use crossterm::event::{DisableMouseCapture, EnableMouseCapture, Event, EventStream};
+use crossterm::event::{
+    DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event,
+    EventStream,
+};
 use crossterm::execute;
 use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
@@ -100,7 +103,7 @@ pub fn restore_terminal_if_active() {
     if mouse {
         let _ = execute!(stdout, DisableMouseCapture);
     }
-    let _ = execute!(stdout, LeaveAlternateScreen, Show);
+    let _ = execute!(stdout, DisableBracketedPaste, LeaveAlternateScreen, Show);
     let _ = disable_raw_mode();
 }
 
@@ -140,7 +143,7 @@ impl TerminalGuard {
         TERMINAL_ACTIVE.store(true, Ordering::SeqCst);
 
         let mut stdout = io::stdout();
-        if let Err(err) = execute!(stdout, EnterAlternateScreen, Hide) {
+        if let Err(err) = execute!(stdout, EnterAlternateScreen, EnableBracketedPaste, Hide) {
             restore_terminal_if_active();
             return Err(TuiError::Io(err));
         }
@@ -269,6 +272,7 @@ where
                     Some(Ok(event)) => {
                         let action = match event {
                             Event::Key(key) => map_key_event(&state, key),
+                            Event::Paste(text) if state.is_text_input_active() => Action::Paste(text),
                             Event::Mouse(mouse) if config.mouse_enabled => {
                                 map_mouse_event(&hit_map, &mut double_click, mouse, Instant::now())
                             }

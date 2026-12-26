@@ -441,6 +441,8 @@ pub fn providers_from_ipc(list: &ipc::ProviderList) -> ProviderCatalog {
             count: usize::try_from(p.count).unwrap_or(usize::MAX),
             updated_at_rfc3339: p.updated_at.map(unix_millis_to_rfc3339),
             behavior: p.behavior.clone(),
+            format: p.format.clone(),
+            path: (!p.path.is_empty()).then(|| p.path.clone()),
             subscription_info: p
                 .subscription_info
                 .as_ref()

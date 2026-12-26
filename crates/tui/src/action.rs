@@ -7,12 +7,13 @@ use cordtui_domain::{
     BackupRestoreReport, BackupRestoreRequest, BackupScope, CaptureOverview,
     ConfigOverrideSaveResult, ConfigOverrides, ConfigReloadSource, ConnectionSnapshot,
     CoreMemoryDetail, CoreRuntimeInfo, CoreVersion, DaemonSettings, DnsQueryRecord, DnsQueryResult,
-    ExitIpInfo, GeneralConfig, GeneralPatch, LogEntry, LogLevel, MemorySample, MitmBodyPreview,
-    MitmCaInfo, MitmConfig, MitmExchangeDetail, MitmModuleStatus, MitmScriptRunResult, MitmStatus,
-    MitmTrustCheck, MitmValidationIssue, ProfileEntry, ProfileExportResult, ProfilePatch,
-    ProfilePreview, ProfileValidationReport, ProviderCatalog, ProxyCatalog, RestoreStrategy,
-    RuleItem, ServiceProbeResult, ServiceProbeTarget, StreamEvent, SystemProxyStatus,
-    TailnetConfig, TailnetConfigUpdate, TailnetPingResult, TailnetStatus, TrafficRange,
+    ExitIpInfo, GeneralConfig, GeneralPatch, GeoAssetKind, GeoStatus, LogEntry, LogLevel,
+    MemorySample, MitmBodyPreview, MitmCaInfo, MitmConfig, MitmExchangeDetail, MitmModuleStatus,
+    MitmScriptRunResult, MitmStatus, MitmTrustCheck, MitmValidationIssue, ProfileEntry,
+    ProfileExportResult, ProfilePatch, ProfilePreview, ProfileValidationReport, ProviderCatalog,
+    ProxyCatalog, RestoreStrategy, RuleItem, RuleSetPreview, ServiceProbeResult,
+    ServiceProbeTarget, StreamEvent, SystemProxyStatus, TailnetConfig, TailnetConfigUpdate,
+    TailnetPingResult, TailnetStatus, TrafficDetailReport, TrafficDimension, TrafficRange,
     TrafficSample, TrafficStatsReport, TunnelMode, UiLanguage, ValidationWarning,
 };
 
@@ -294,19 +295,21 @@ pub enum OverrideField {
     NtpWriteToSystem,
 }
 
-/// Tools -> 资源二级页内的子切换（规则列表 / 代理集 & 规则集）。
+/// Tools -> 资源二级页内的子切换（规则列表 / 代理集 & 规则集 / Geo 数据库）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum ResourcesTab {
     #[default]
     Rules,
     Providers,
+    Geo,
 }
 
 impl ResourcesTab {
     pub fn toggle(self) -> Self {
         match self {
             Self::Rules => Self::Providers,
-            Self::Providers => Self::Rules,
+            Self::Providers => Self::Geo,
+            Self::Geo => Self::Rules,
         }
     }
 }
@@ -470,6 +473,16 @@ pub enum TrafficRankDimension {
     Nodes,
 }
 
+impl TrafficRankDimension {
+    pub fn to_domain(self) -> TrafficDimension {
+        match self {
+            Self::Apps => TrafficDimension::Apps,
+            Self::Domains => TrafficDimension::Domains,
+            Self::Nodes => TrafficDimension::Nodes,
+        }
+    }
+}
+
 /// 弹窗覆盖层状态（任一时刻最多激活一个弹窗）。
 /// Proxies 页面视图模式（对齐 FlClash `ProxiesType`）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -627,6 +640,38 @@ pub enum ModalState {
     TrafficRankDetail {
         dimension: TrafficRankDimension,
         scroll: usize,
+        query: String,
+
+        selected: usize,
+    },
+    /// 流量单项交叉维度下钻弹窗（`UsageDetailSheet`）。
+    TrafficItemDetail {
+        dimension: TrafficRankDimension,
+        name: String,
+        detail: Option<TrafficDetailReport>,
+        loading: bool,
+        scroll: usize,
+    },
+    /// Geo 自定义 URL 覆写编辑弹窗。
+    GeoUrlEdit {
+        kind: GeoAssetKind,
+        input: String,
+        error: Option<String>,
+    },
+    /// 规则集（含 `.mrs` 反编译）文本预览弹窗。
+    RuleSetPreview {
+        preview: RuleSetPreview,
+        scroll: usize,
+    },
+    /// 单条运行日志详情弹窗。
+    LogDetail {
+        entry: LogEntry,
+        scroll: usize,
+    },
+    /// 运行日志导出到本地路径输入弹窗。
+    LogExport {
+        path: String,
+        error: Option<String>,
     },
     ValidationWarnings {
         profile_name: String,
@@ -660,6 +705,7 @@ pub enum ModalState {
     },
     /// `overrides.yaml` 原始 YAML 多行快速编辑与校验弹窗。
     EditOverridesYaml {
+        providers_only: bool,
         content: String,
         scroll: usize,
         error: Option<String>,
@@ -923,6 +969,7 @@ pub enum Action {
 
     // 文本输入（用于搜索框或弹窗输入框）
     InputChar(char),
+    Paste(String),
     InputBackspace,
     InputClear,
     ModalSwitchField,
@@ -1029,7 +1076,18 @@ pub enum Action {
     CycleTrafficRange,
     TrafficPeriodPrev,
     TrafficPeriodNext,
+    ToggleTrafficBucket(usize),
+    StepTrafficBucket(i32),
+    ClearTrafficBucket,
     OpenTrafficRankDetail(TrafficRankDimension),
+    OpenTrafficItemDetail {
+        dimension: TrafficRankDimension,
+        name: String,
+    },
+    SelectTrafficRankModalRow {
+        index: usize,
+        activate: bool,
+    },
 
     // Tools 分组菜单与二级子页
     OpenToolsSubpage(ToolsSubpage),
@@ -1052,6 +1110,15 @@ pub enum Action {
     },
     UpdateProviderByIndex(usize),
     HealthcheckProviderByIndex(usize),
+    PreviewProviderByIndex(usize),
+    PreviewSelectedProvider,
+    UpdateAllResources,
+    SelectGeoRow(usize),
+    UpdateGeoItem(GeoAssetKind),
+    ToggleGeoAutoUpdate,
+    CycleGeoUpdateInterval,
+    OpenGeoUrlEdit(GeoAssetKind),
+    ResetGeoUrl(GeoAssetKind),
     ToggleCurrentToolItem,
     UpdateSelectedProvider,
     HealthcheckSelectedProvider,
@@ -1064,6 +1131,14 @@ pub enum Action {
     ToggleLogsPause,
     CycleLogMinLevel,
     SetLogMinLevel(LogLevel),
+    SetLogExactLevel(Option<LogLevel>),
+    CycleCoreLogLevel,
+    SelectLogRow {
+        index: usize,
+        open_detail: bool,
+    },
+    OpenSelectedLogDetail,
+    OpenLogExportModal,
     ClearLogs,
 
     // Tools -> Tailscale 专属
@@ -1135,6 +1210,7 @@ pub enum Action {
     },
     ResetSelectedOverride,
     SaveConfigOverrides,
+    OpenProviderEditor(bool),
     OpenOverridesYamlModal,
 
     // 通用滚动与终端事件
@@ -1232,6 +1308,17 @@ pub enum BackendEvent {
         result: Result<(), BackendError>,
     },
     GeoUpdated(Result<(), BackendError>),
+    GeoStatusLoaded(Result<GeoStatus, BackendError>),
+    GeoItemUpdated {
+        kind: GeoAssetKind,
+        result: Result<(), BackendError>,
+    },
+    GeoUrlUpdated {
+        kind: GeoAssetKind,
+        result: Result<GeoStatus, BackendError>,
+    },
+    RuleSetPreviewLoaded(Result<RuleSetPreview, BackendError>),
+    LogsExported(Result<String, String>),
     ExitIpProbed(Result<ExitIpInfo, BackendError>),
     IntranetIpLoaded(Option<String>),
     ServiceProbeUpdated(ServiceProbeResult),
@@ -1257,7 +1344,13 @@ pub enum BackendEvent {
     TrafficReportLoaded {
         range: TrafficRange,
         period_offset: i32,
+        bucket_index: Option<usize>,
         result: Result<TrafficStatsReport, BackendError>,
+    },
+    TrafficItemDetailLoaded {
+        dimension: TrafficDimension,
+        name: String,
+        result: Result<TrafficDetailReport, BackendError>,
     },
     TailnetStatusLoaded(Result<TailnetStatus, BackendError>),
     TailnetExitNodeUpdated {
@@ -1394,10 +1487,23 @@ pub enum Effect {
     UpdateRuleProvider {
         name: String,
     },
+    PreviewRuleProvider {
+        name: String,
+    },
     FlushDnsCache,
     FlushFakeipCache,
     FlushAllCaches,
     UpdateGeo,
+    LoadGeoStatus,
+    UpdateGeoItem(GeoAssetKind),
+    SetGeoUrlOverride {
+        kind: GeoAssetKind,
+        url: Option<String>,
+    },
+    ExportLogs {
+        path: String,
+        entries: Vec<LogEntry>,
+    },
     LoadRuntimeInfo,
     SetEngineRunning {
         enable: bool,
@@ -1409,6 +1515,14 @@ pub enum Effect {
     LoadTrafficReport {
         range: TrafficRange,
         period_offset: i32,
+        bucket_index: Option<usize>,
+    },
+    LoadTrafficItemDetail {
+        dimension: TrafficDimension,
+        name: String,
+        range: TrafficRange,
+        period_offset: i32,
+        bucket_index: Option<usize>,
     },
     LoadTailnetStatus,
     SetTailnetExitNode(Option<String>),
@@ -1460,5 +1574,6 @@ pub enum Effect {
     },
     LoadConfigOverrides,
     SaveConfigOverrides(Box<ConfigOverrides>),
+    ImportProviderYaml(String),
     SaveRawOverridesYaml(String),
 }

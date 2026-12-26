@@ -181,6 +181,78 @@ pub fn write_raw_overrides_yaml_file(
     Ok(parsed)
 }
 
+/// 仅合并新增集合，不允许一次导入替换已有覆写或修改其他配置。
+pub fn import_provider_yaml(
+    config_dir: &Path,
+    raw: &str,
+) -> Result<ConfigOverrides, ProfileStoreError> {
+    let invalid = |message: &str| ProfileStoreError::InvalidInput {
+        message: message.into(),
+    };
+    if raw.len() > 65536 {
+        return Err(invalid("provider YAML exceeds 64 KiB"));
+    }
+    let incoming = parse_root_mapping(Some(raw))?;
+    if incoming.is_empty() {
+        return Err(invalid("empty provider YAML"));
+    }
+    let existing = read_optional_string_no_symlink(config_dir, &config_dir.join("overrides.yaml"))?;
+    let mut root = parse_root_mapping(existing.as_deref())?;
+    for (key, entries) in incoming {
+        let rules = match key.as_str() {
+            Some("rule-providers") => true,
+            Some("proxy-providers") => false,
+            _ => return Err(invalid("expected proxy-providers or rule-providers")),
+        };
+        let entries = entries
+            .as_mapping()
+            .filter(|m| !m.is_empty())
+            .ok_or_else(|| invalid("expected named providers"))?;
+        let dst = root
+            .entry(key)
+            .or_insert_with(|| Value::Mapping(Mapping::new()))
+            .as_mapping_mut()
+            .ok_or_else(|| invalid("existing provider section is not a mapping"))?;
+        for (name, def) in entries {
+            if name.as_str().is_none_or(|s| s.trim().is_empty()) || dst.contains_key(name) {
+                return Err(invalid("missing or duplicate provider name"));
+            }
+            if rules
+                && !matches!(
+                    def["behavior"].as_str(),
+                    Some("domain" | "ipcidr" | "classical")
+                )
+            {
+                return Err(invalid("invalid rule provider behavior"));
+            }
+            if let Some(path) = def["path"].as_str()
+                && (path.is_empty()
+                    || Path::new(path)
+                        .components()
+                        .any(|c| !matches!(c, std::path::Component::Normal(_))))
+            {
+                return Err(invalid("expected relative provider path"));
+            }
+            match def["type"].as_str() {
+                Some("http") => {
+                    crate::geo_override::validate_geo_url(def["url"].as_str().unwrap_or_default())?;
+                }
+                Some("file") if def["path"].is_string() => {}
+                Some("inline") if def["payload"].as_sequence().is_some_and(|v| !v.is_empty()) => {}
+                _ => {
+                    return Err(invalid(
+                        "expected http + url, file + path or inline + payload",
+                    ));
+                }
+            }
+            dst.insert(name.clone(), def.clone());
+        }
+    }
+    let yaml =
+        serde_yaml_ng::to_string(&root).map_err(|_| invalid("cannot serialize providers"))?;
+    write_raw_overrides_yaml_file(config_dir, &yaml)
+}
+
 fn parse_root_mapping(raw_override: Option<&str>) -> Result<Mapping, ProfileStoreError> {
     let Some(raw) = raw_override else {
         return Ok(Mapping::new());

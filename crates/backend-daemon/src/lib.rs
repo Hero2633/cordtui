@@ -19,11 +19,12 @@ use cordtui_domain::{
     ConfigOverrideSaveResult, ConfigOverrides, ConfigReloadSource, ConnectionSnapshot, CoreBackend,
     CoreMemoryDetail, CoreRuntimeInfo, CoreVersion, CtlRequest, CtlResponse, CtlStreamFrame,
     CtlStreamKind, DaemonSettings, DnsQueryRecord, DnsQueryResult, ExitIpInfo, GeneralConfig,
-    GeneralPatch, LogEntry, LogLevel, MemorySample, MitmBodyPreview, MitmCaInfo, MitmConfig,
-    MitmExchangeDetail, MitmModuleStatus, MitmScriptRunResult, MitmStatus, MitmTrustCheck,
-    MitmValidationIssue, ProviderCatalog, ProxyCatalog, RuleItem, ServiceProbeResult,
-    ServiceProbeTarget, StreamSubscription, TailnetConfig, TailnetConfigUpdate, TailnetPingResult,
-    TailnetStatus, TrafficRange, TrafficSample, TrafficStatsReport,
+    GeneralPatch, GeoAssetKind, GeoStatus, LogEntry, LogLevel, MemorySample, MitmBodyPreview,
+    MitmCaInfo, MitmConfig, MitmExchangeDetail, MitmModuleStatus, MitmScriptRunResult, MitmStatus,
+    MitmTrustCheck, MitmValidationIssue, ProviderCatalog, ProxyCatalog, RuleItem, RuleSetPreview,
+    ServiceProbeResult, ServiceProbeTarget, StreamSubscription, TailnetConfig, TailnetConfigUpdate,
+    TailnetPingResult, TailnetStatus, TrafficDetailReport, TrafficDimension, TrafficRange,
+    TrafficSample, TrafficStatsReport,
 };
 use tracing::warn;
 
@@ -320,6 +321,43 @@ impl CoreBackend for DaemonBackend {
         self.call_slow_ack(CtlRequest::UpdateGeo).await
     }
 
+    async fn geo_status(&self) -> Result<GeoStatus, BackendError> {
+        match self.call(CtlRequest::GeoStatus).await? {
+            CtlResponse::GeoStatus(status) => Ok(status),
+            other => Err(frame::unexpected_response("GeoStatus", &other)),
+        }
+    }
+
+    async fn update_geo_item(&self, kind: GeoAssetKind) -> Result<(), BackendError> {
+        self.call_slow_ack(CtlRequest::UpdateGeoItem { kind }).await
+    }
+
+    async fn set_geo_url_override(
+        &self,
+        kind: GeoAssetKind,
+        url: Option<String>,
+    ) -> Result<GeoStatus, BackendError> {
+        match self
+            .call_slow(CtlRequest::SetGeoUrlOverride { kind, url })
+            .await?
+        {
+            CtlResponse::GeoStatus(status) => Ok(status),
+            other => Err(frame::unexpected_response("GeoStatus", &other)),
+        }
+    }
+
+    async fn preview_rule_provider(&self, name: &str) -> Result<RuleSetPreview, BackendError> {
+        match self
+            .call(CtlRequest::PreviewRuleProvider {
+                name: name.to_owned(),
+            })
+            .await?
+        {
+            CtlResponse::RuleSetPreview(preview) => Ok(preview),
+            other => Err(frame::unexpected_response("RuleSetPreview", &other)),
+        }
+    }
+
     async fn dns_query(
         &self,
         name: &str,
@@ -496,15 +534,48 @@ impl CoreBackend for DaemonBackend {
         range: TrafficRange,
         period_offset: i32,
     ) -> Result<TrafficStatsReport, BackendError> {
+        self.traffic_report_bucket(range, period_offset, None).await
+    }
+
+    async fn traffic_report_bucket(
+        &self,
+        range: TrafficRange,
+        period_offset: i32,
+        bucket_index: Option<usize>,
+    ) -> Result<TrafficStatsReport, BackendError> {
         match self
             .call(CtlRequest::TrafficReport {
                 range,
                 period_offset,
+                bucket_index,
             })
             .await?
         {
             CtlResponse::TrafficReport(report) => Ok(report),
             other => Err(frame::unexpected_response("TrafficReport", &other)),
+        }
+    }
+
+    async fn traffic_item_detail(
+        &self,
+        dimension: TrafficDimension,
+        name: &str,
+        range: TrafficRange,
+        period_offset: i32,
+        bucket_index: Option<usize>,
+    ) -> Result<TrafficDetailReport, BackendError> {
+        match self
+            .call(CtlRequest::TrafficItemDetail {
+                dimension,
+                name: name.to_owned(),
+                range,
+                period_offset,
+                bucket_index,
+            })
+            .await?
+        {
+            CtlResponse::TrafficItemDetail(detail) => Ok(detail),
+            other => Err(frame::unexpected_response("TrafficItemDetail", &other)),
         }
     }
 
@@ -781,6 +852,18 @@ impl CoreBackend for DaemonBackend {
         }
     }
 
+    async fn import_provider_yaml(
+        &self,
+        raw_yaml: String,
+    ) -> Result<ConfigOverrideSaveResult, BackendError> {
+        match self
+            .call_slow(CtlRequest::ImportProviderYaml { raw_yaml })
+            .await?
+        {
+            CtlResponse::ConfigOverrideSaved(result) => Ok(*result),
+            other => Err(frame::unexpected_response("ConfigOverrideSaved", &other)),
+        }
+    }
     async fn save_raw_overrides_yaml(
         &self,
         raw_yaml: String,

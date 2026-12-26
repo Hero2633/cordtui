@@ -13,8 +13,9 @@ use crate::types::{
     MitmFetchModuleParams, MitmModuleStatusList, MitmQueryAnswer, MitmQueryParams,
     MitmScriptParams, MitmScriptResult, MitmValidateParams, MitmValidateResult, OutboundIp,
     OutboundIpParams, ProviderList, ProviderNameParams, ProxyDelta, ProxyGroups, ProxySelectParams,
-    ProxySelectResult, ProxyStates, ProxyStatesParams, ProxyWatchParams, RuleList, ServiceList,
-    ServicesParams, Traffic, TrafficWatchParams, TunStartParams, WarningList,
+    ProxySelectResult, ProxyStates, ProxyStatesParams, ProxyWatchParams, RuleList,
+    RuleSetDumpParams, ServiceList, ServicesParams, TextResult, Traffic, TrafficWatchParams,
+    TunStartParams, WarningList,
 };
 
 /// 供契约测试自动核对的方法元数据描述。
@@ -154,6 +155,11 @@ pub const SUPPORTED_METHODS: &[MethodDescriptor] = &[
     },
     MethodDescriptor {
         name: "rule.list",
+        kind: "unary",
+        policy: None,
+    },
+    MethodDescriptor {
+        name: "ruleSet.dump",
         kind: "unary",
         policy: None,
     },
@@ -461,6 +467,10 @@ impl IpcClient {
 
     pub async fn rule_list(&self) -> Result<RuleList, IpcError> {
         self.call("rule.list", &Empty {}).await
+    }
+
+    pub async fn rule_set_dump(&self, params: &RuleSetDumpParams) -> Result<TextResult, IpcError> {
+        self.call("ruleSet.dump", params).await
     }
 
     pub async fn geo_update(&self, geo_type: impl Into<String>) -> Result<(), IpcError> {

@@ -12,7 +12,9 @@ use crate::backup::{
 use crate::config_override::{ConfigOverrideSaveResult, ConfigOverrides};
 use crate::error::BackendError;
 use crate::model::*;
-use crate::stats::{DnsQueryRecord, TrafficRange, TrafficStatsReport};
+use crate::stats::{
+    DnsQueryRecord, TrafficDetailReport, TrafficDimension, TrafficRange, TrafficStatsReport,
+};
 
 /// 标识当前后端实现所支持的能力边界，供 UI 动态启用/隐藏功能。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -207,6 +209,49 @@ pub trait CoreBackend: Send + Sync {
         Err(BackendError::Unsupported("persistent traffic report"))
     }
 
+    async fn traffic_report_bucket(
+        &self,
+        range: TrafficRange,
+        period_offset: i32,
+        bucket_index: Option<usize>,
+    ) -> Result<TrafficStatsReport, BackendError> {
+        if bucket_index.is_none() {
+            return self.traffic_report(range, period_offset).await;
+        }
+        Err(BackendError::Unsupported("persistent traffic report"))
+    }
+
+    async fn traffic_item_detail(
+        &self,
+        _dimension: TrafficDimension,
+        _name: &str,
+        _range: TrafficRange,
+        _period_offset: i32,
+        _bucket_index: Option<usize>,
+    ) -> Result<TrafficDetailReport, BackendError> {
+        Err(BackendError::Unsupported("traffic detail report"))
+    }
+
+    async fn geo_status(&self) -> Result<GeoStatus, BackendError> {
+        Err(BackendError::Unsupported("geo status"))
+    }
+
+    async fn update_geo_item(&self, _kind: GeoAssetKind) -> Result<(), BackendError> {
+        Err(BackendError::Unsupported("geo update item"))
+    }
+
+    async fn set_geo_url_override(
+        &self,
+        _kind: GeoAssetKind,
+        _url: Option<String>,
+    ) -> Result<GeoStatus, BackendError> {
+        Err(BackendError::Unsupported("geo url override"))
+    }
+
+    async fn preview_rule_provider(&self, _name: &str) -> Result<RuleSetPreview, BackendError> {
+        Err(BackendError::Unsupported("rule provider preview"))
+    }
+
     async fn tailnet_status(&self) -> Result<TailnetStatus, BackendError> {
         Err(BackendError::Unsupported("tailnet"))
     }
@@ -364,6 +409,12 @@ pub trait CoreBackend: Send + Sync {
         Err(BackendError::Unsupported("config overrides"))
     }
 
+    async fn import_provider_yaml(
+        &self,
+        _raw_yaml: String,
+    ) -> Result<ConfigOverrideSaveResult, BackendError> {
+        Err(BackendError::Unsupported("config overrides"))
+    }
     async fn save_raw_overrides_yaml(
         &self,
         _raw_yaml: String,

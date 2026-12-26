@@ -461,6 +461,10 @@ pub struct ProviderItem {
     #[serde(default)]
     pub behavior: Option<String>,
     #[serde(default)]
+    pub format: Option<String>,
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
     pub subscription_info: Option<SubscriptionUserInfo>,
     pub name: String,
     pub vehicle_type: String,
@@ -772,6 +776,49 @@ impl LogEntry {
     pub fn matches(&self, min_level: LogLevel, query: &str) -> bool {
         self.level.matches_min_level(min_level) && contains_query(query, [self.message.as_str()])
     }
+
+    /// 精确级别筛选：`exact_level == None` 表示 `All`（匹配所有非 Silent 日志），
+    /// `Some(level)` 仅匹配与该级别完全一致的日志条目。
+    pub fn matches_exact(&self, exact_level: Option<LogLevel>, query: &str) -> bool {
+        let level_ok = match exact_level {
+            None => self.level != LogLevel::Silent,
+            Some(target) => self.level == target,
+        };
+        level_ok && contains_query(query, [self.message.as_str()])
+    }
+
+    /// 从日志正文开头的 `[TAG]` 前缀中提取来源标识（如 `TCP`、`UDP`、`DNS`、`MITM`、`TUN`）。
+    pub fn extract_source(&self) -> Option<&str> {
+        let trimmed = self.message.trim_start();
+        let rest = trimmed.strip_prefix('[')?;
+        let end = rest.find(']')?;
+        let tag = rest[..end].trim();
+        if tag.is_empty() || tag.len() > 24 || tag.contains('\n') {
+            return None;
+        }
+        Some(tag)
+    }
+
+    /// 去除开头 `[TAG]` 前缀后的日志正文，用于独立 `source` 列展示时避免重复。
+    pub fn message_without_source(&self) -> &str {
+        let trimmed = self.message.trim_start();
+        if let Some(rest) = trimmed.strip_prefix('[') {
+            if let Some(end) = rest.find(']') {
+                let tag = rest[..end].trim();
+                if !tag.is_empty() && tag.len() <= 24 && !tag.contains('\n') {
+                    return rest[end + 1..].trim_start();
+                }
+            }
+        }
+        trimmed
+    }
+
+    /// 判断是否为典型代理路由日志（例如 `[TCP] 127.0.0.1:51234 --> example.com:443 match DomainSuffix(...) using PROXY`）。
+    pub fn is_route_log(&self) -> bool {
+        let msg = self.message.as_str();
+        (msg.contains("-->") && msg.contains("match "))
+            || (msg.contains("match ") && msg.contains(" using "))
+    }
 }
 
 impl RuleItem {
@@ -960,12 +1007,125 @@ pub struct CoreRuntimeInfo {
     pub has_active_profile: bool,
 }
 
-/// 持久化于 `cordd` 的运行设置（当前包含后台自动更新远端订阅间隔）。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// Geo 数据库默认自动更新间隔（小时）。
+pub const DEFAULT_GEO_UPDATE_INTERVAL_HOURS: u32 = 24;
+
+fn default_geo_update_interval_hours() -> u32 {
+    DEFAULT_GEO_UPDATE_INTERVAL_HOURS
+}
+
+/// 持久化于 `cordd` 的运行设置（包含远端订阅与 Geo 数据库定时更新策略）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DaemonSettings {
     /// 定时更新所有远端订阅的间隔秒数；`0` 表示关闭自动更新。
     #[serde(default)]
     pub subscription_update_interval_secs: u64,
+    /// 是否由 `cordd` 后台按周期自动更新 Geo 数据库（MMDB / ASN / GEOSITE）。
+    #[serde(default)]
+    pub geo_auto_update: bool,
+    /// Geo 数据库自动更新间隔（小时，默认 24，范围 1..=720）。
+    #[serde(default = "default_geo_update_interval_hours")]
+    pub geo_update_interval_hours: u32,
+}
+
+impl Default for DaemonSettings {
+    fn default() -> Self {
+        Self {
+            subscription_update_interval_secs: 0,
+            geo_auto_update: false,
+            geo_update_interval_hours: DEFAULT_GEO_UPDATE_INTERVAL_HOURS,
+        }
+    }
+}
+
+/// Geo 数据库分项枚举（严格对齐 Concord `geo.update` 与 `geox-url` 覆写键）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GeoAssetKind {
+    Mmdb,
+    Asn,
+    Geosite,
+}
+
+impl GeoAssetKind {
+    pub const ALL: [Self; 3] = [Self::Mmdb, Self::Asn, Self::Geosite];
+
+    /// 上游 `concord` `geo.update` 接受的 `type` 参数。
+    pub fn as_ipc_type(self) -> &'static str {
+        match self {
+            Self::Mmdb => "MMDB",
+            Self::Asn => "ASN",
+            Self::Geosite => "GEOSITE",
+        }
+    }
+
+    /// `overrides.yaml` 中 `geox-url` 子映射对应的键名。
+    pub fn override_key(self) -> &'static str {
+        match self {
+            Self::Mmdb => "mmdb",
+            Self::Asn => "asn",
+            Self::Geosite => "geosite",
+        }
+    }
+
+    /// `<state_dir>` 内可能存在的本地 Geo 文件候选名（按优先级顺序探测）。
+    pub fn candidate_filenames(self) -> &'static [&'static str] {
+        match self {
+            Self::Mmdb => &["Country.mmdb", "geoip.db", "geoip.metadb", "GEOIP.metadb"],
+            Self::Asn => &["ASN.mmdb"],
+            Self::Geosite => &["GeoSite.dat", "GEOSITE.dat"],
+        }
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Mmdb => "MMDB (GeoIP)",
+            Self::Asn => "ASN (GeoLite2)",
+            Self::Geosite => "GEOSITE",
+        }
+    }
+}
+
+/// 单个 Geo 数据库资产的本地元数据与自定义 URL 覆写状态。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GeoAssetInfo {
+    pub kind: GeoAssetKind,
+    #[serde(default)]
+    pub file_name: Option<String>,
+    #[serde(default)]
+    pub size_bytes: Option<u64>,
+    #[serde(default)]
+    pub updated_at_rfc3339: Option<String>,
+    #[serde(default)]
+    pub custom_url: Option<String>,
+}
+
+/// `Resources -> Geo` 完整状态快照（本地元数据 + 自动更新策略）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GeoStatus {
+    #[serde(default)]
+    pub auto_update: bool,
+    #[serde(default = "default_geo_update_interval_hours")]
+    pub update_interval_hours: u32,
+    #[serde(default)]
+    pub assets: Vec<GeoAssetInfo>,
+}
+
+/// 规则集（含 `.mrs` 二进制规则集反编译）文本预览结果。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuleSetPreview {
+    #[serde(default)]
+    pub provider_name: String,
+    #[serde(default)]
+    pub format: Option<String>,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub truncated: bool,
+    #[serde(default)]
+    pub total_lines: usize,
 }
 
 /// 「请求」页抓包概览聚合统计（由增量连接流与 MITM 能力填充）。

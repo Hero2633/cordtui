@@ -14,7 +14,7 @@ use crate::i18n::{self, t};
 use crate::state::AppState;
 use crate::theme::{self, icons};
 
-pub fn render(frame: &mut Frame<'_>, full_area: Rect, state: &AppState, hit_map: &mut HitMap) {
+pub fn render(frame: &mut Frame<'_>, full_area: Rect, state: &mut AppState, hit_map: &mut HitMap) {
     hit_map.register(full_area, MouseTarget::ModalBackdrop);
 
     let Some(modal) = &state.modal else {
@@ -23,6 +23,7 @@ pub fn render(frame: &mut Frame<'_>, full_area: Rect, state: &AppState, hit_map:
     dim_backdrop(frame, full_area);
     let lang = state.language;
 
+    let mut detail_offset = None;
     match modal {
         ModalState::CommandPalette { query, selected } => {
             render_command_palette(frame, full_area, query, *selected, lang, hit_map);
@@ -261,7 +262,133 @@ pub fn render(frame: &mut Frame<'_>, full_area: Rect, state: &AppState, hit_map:
                 hit_map,
             );
         }
-        ModalState::TrafficRankDetail { dimension, scroll } => {
+        ModalState::GeoUrlEdit { kind, input, error } => render_simple_input_modal(
+            frame,
+            full_area,
+            &format!("{} URL", kind.as_ipc_type()),
+            t(lang, "留空恢复默认", "Leave blank to reset"),
+            input,
+            error.as_deref(),
+            lang,
+            hit_map,
+        ),
+        ModalState::LogExport { path, error } => render_simple_input_modal(
+            frame,
+            full_area,
+            t(lang, "导出筛选日志", "Export filtered logs"),
+            t(lang, "新文件路径", "New file path"),
+            path,
+            error.as_deref(),
+            lang,
+            hit_map,
+        ),
+        ModalState::LogDetail { entry, scroll } => {
+            detail_offset = Some(render_text_detail(
+                frame,
+                full_area,
+                i18n::log_level_label(entry.level),
+                &format!(
+                    "{}\n{}",
+                    entry.timestamp_rfc3339.as_deref().unwrap_or_default(),
+                    entry.message
+                ),
+                *scroll,
+                hit_map,
+            ));
+        }
+        ModalState::RuleSetPreview { preview, scroll } => {
+            let suffix = if preview.truncated {
+                t(lang, " (截断)", " (truncated)")
+            } else {
+                ""
+            };
+            detail_offset = Some(render_text_detail(
+                frame,
+                full_area,
+                &format!(
+                    "{}  {}{}",
+                    preview.provider_name, preview.total_lines, suffix
+                ),
+                &preview.text,
+                *scroll,
+                hit_map,
+            ));
+        }
+        ModalState::TrafficItemDetail {
+            dimension,
+            name,
+            detail,
+            loading,
+            scroll,
+        } => {
+            let mut body = String::from(if *loading {
+                t(lang, "加载中...", "Loading...")
+            } else {
+                t(lang, "暂无数据", "No data")
+            });
+            if let Some(d) = detail {
+                body = format!(
+                    "{}  {}\n{} {}  {} {}\n",
+                    d.period_label,
+                    theme::format_bytes(d.total_bytes),
+                    t(lang, "代理", "Proxy"),
+                    theme::format_bytes(d.proxy_bytes),
+                    t(lang, "直连", "Direct"),
+                    theme::format_bytes(d.direct_bytes)
+                );
+                if d.unclassified_bytes > 0 {
+                    body.push_str(&format!(
+                        "{} {}\n",
+                        t(lang, "无交叉记录", "Unclassified"),
+                        theme::format_bytes(d.unclassified_bytes)
+                    ));
+                }
+                let peak = d
+                    .buckets
+                    .iter()
+                    .map(|b| b.total_bytes())
+                    .max()
+                    .unwrap_or_default()
+                    .max(1);
+                for b in &d.buckets {
+                    if b.total_bytes() == 0 {
+                        continue;
+                    }
+                    let width =
+                        (u128::from(b.total_bytes()) * 20 / u128::from(peak)).max(1) as usize;
+                    body.push_str(&format!(
+                        "{:>5} {:<20} {}\n",
+                        b.label,
+                        "#".repeat(width),
+                        theme::format_bytes(b.total_bytes())
+                    ));
+                }
+                let apps = t(lang, "应用", "Apps");
+                let domains = t(lang, "域名", "Domains");
+                let nodes = t(lang, "节点", "Nodes");
+                let (a, b) = match dimension {
+                    TrafficRankDimension::Apps => (domains, nodes),
+                    TrafficRankDimension::Domains => (apps, nodes),
+                    TrafficRankDimension::Nodes => (apps, domains),
+                };
+                for (label, items) in [(a, &d.related_primary), (b, &d.related_secondary)] {
+                    body.push_str(&format!("\n{label} ({})\n", items.len()));
+                    for item in items {
+                        body.push_str(&format!(
+                            "{}  {}\n",
+                            theme::format_bytes(item.total_bytes),
+                            item.name
+                        ));
+                    }
+                }
+            }
+            detail_offset = Some(render_text_detail(
+                frame, full_area, name, &body, *scroll, hit_map,
+            ));
+        }
+        ModalState::TrafficRankDetail {
+            dimension, scroll, ..
+        } => {
             render_traffic_rank_detail_modal(frame, full_area, state, *dimension, *scroll, hit_map);
         }
         ModalState::ValidationWarnings {
@@ -319,12 +446,14 @@ pub fn render(frame: &mut Frame<'_>, full_area: Rect, state: &AppState, hit_map:
             );
         }
         ModalState::EditOverridesYaml {
+            providers_only,
             content,
             scroll,
             error,
         } => {
             crate::views::config_overrides::render_edit_yaml_modal(
                 frame,
+                *providers_only,
                 full_area,
                 content,
                 *scroll,
@@ -333,6 +462,17 @@ pub fn render(frame: &mut Frame<'_>, full_area: Rect, state: &AppState, hit_map:
                 hit_map,
             );
         }
+    }
+    if let (
+        Some(offset),
+        Some(
+            ModalState::LogDetail { scroll, .. }
+            | ModalState::TrafficItemDetail { scroll, .. }
+            | ModalState::RuleSetPreview { scroll, .. },
+        ),
+    ) = (detail_offset, &mut state.modal)
+    {
+        *scroll = offset;
     }
 }
 
@@ -1143,6 +1283,34 @@ fn render_warnings_modal(
     hit_map.register(btn_rect, MouseTarget::ModalCancel);
 }
 
+fn render_text_detail(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    title: &str,
+    body: &str,
+    scroll: usize,
+    hit_map: &mut HitMap,
+) -> usize {
+    let inner = render_modal_shell(
+        frame,
+        centered_rect(area, 84, 24),
+        title,
+        theme::ACCENT,
+        hit_map,
+    );
+    hit_map.register(inner, MouseTarget::ModalScrollable);
+    let text = Paragraph::new(body)
+        .wrap(Wrap { trim: false })
+        .style(theme::modal_style());
+    let max = text
+        .line_count(inner.width)
+        .saturating_sub(inner.height as usize);
+    frame.render_widget(
+        text.scroll((scroll.min(max).min(u16::MAX as usize) as u16, 0)),
+        inner,
+    );
+    scroll.min(max)
+}
 fn render_traffic_rank_detail_modal(
     frame: &mut Frame<'_>,
     full_area: Rect,
@@ -1153,27 +1321,31 @@ fn render_traffic_rank_detail_modal(
 ) {
     let lang = state.language;
     let report = state.active_traffic_report();
-    let (dim_title, items, total_count, accent) = match dimension {
+    let Some(ModalState::TrafficRankDetail {
+        query, selected, ..
+    }) = &state.modal
+    else {
+        return;
+    };
+    let items = state.filtered_traffic_rank_items(dimension, query);
+    let (dim_title, total_count, accent) = match dimension {
         TrafficRankDimension::Apps => (
             t(lang, "应用流量排行明细", "App Traffic Ranking"),
-            &report.top_apps,
             report.total_app_count,
             theme::ACCENT,
         ),
         TrafficRankDimension::Domains => (
             t(lang, "域名流量排行明细", "Domain Traffic Ranking"),
-            &report.top_domains,
             report.total_domain_count,
             theme::INFO,
         ),
         TrafficRankDimension::Nodes => (
             t(lang, "节点流量排行明细", "Node Traffic Ranking"),
-            &report.top_nodes,
             report.total_node_count,
             theme::SUCCESS,
         ),
     };
-    let title = format!("{dim_title} ({} / {total_count})", items.len());
+    let title = format!("{dim_title} ({} / {total_count})   /{query}_", items.len());
     let popup = centered_rect(full_area, 72, 21);
     let inner = render_modal_shell(frame, popup, &title, accent, hit_map);
     if inner.height < 3 || inner.width < 12 {
@@ -1227,7 +1399,10 @@ fn render_traffic_rank_detail_modal(
         let w = usize::from(chunks[1].width);
         let height = usize::from(chunks[1].height);
         let max_scroll = items.len().saturating_sub(height);
-        let start = scroll.min(max_scroll);
+        let start = scroll
+            .min(*selected)
+            .max((selected + 1).saturating_sub(height))
+            .min(max_scroll);
 
         for (row_idx, (abs_idx, item)) in items
             .iter()
@@ -1250,18 +1425,19 @@ fn render_traffic_rank_detail_modal(
                 chunks[1].width,
                 1,
             );
+            hit_map.register(row_rect, MouseTarget::TrafficRankModalRow(abs_idx));
             let line = Line::from(vec![
                 Span::styled(rank, theme::muted_style()),
                 Span::styled(
                     name,
                     Style::default()
-                        .fg(if abs_idx == 0 {
+                        .fg(if abs_idx == *selected {
                             accent
                         } else {
                             theme::TEXT_PRIMARY
                         })
                         .bg(theme::BG_MODAL)
-                        .add_modifier(if abs_idx == 0 {
+                        .add_modifier(if abs_idx == *selected {
                             Modifier::BOLD
                         } else {
                             Modifier::empty()

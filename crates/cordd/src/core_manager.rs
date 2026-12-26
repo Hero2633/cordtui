@@ -308,10 +308,69 @@ async fn run_scheduled_subscription_update(
     }
 }
 
+/// 判断 Geo 数据库是否满足自动更新条件。
+pub fn is_geo_update_due(
+    latest_mtime_unix: Option<u64>,
+    auto_update: bool,
+    interval_hours: u32,
+    now_unix: u64,
+) -> bool {
+    if !auto_update || interval_hours == 0 {
+        return false;
+    }
+    let interval_secs = u64::from(interval_hours).saturating_mul(3600);
+    match latest_mtime_unix {
+        Some(mtime) => now_unix.saturating_sub(mtime) >= interval_secs,
+        None => true,
+    }
+}
+
+/// 后台 Geo 数据库定时更新调度器：监听 `DaemonSettings` 变更并按小时级间隔自动触发更新。
+pub fn spawn_geo_updater(
+    hub: Arc<DaemonHub>,
+    mut settings_rx: tokio::sync::watch::Receiver<cordtui_domain::DaemonSettings>,
+    shutdown: CancellationToken,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(Duration::from_secs(600));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        // 跳过启动瞬间，待首个周期后再检查，避免阻塞冷启动。
+        ticker.tick().await;
+
+        loop {
+            tokio::select! {
+                biased;
+                () = shutdown.cancelled() => return,
+                res = settings_rx.changed() => {
+                    if res.is_err() { return; }
+                }
+                _ = ticker.tick() => {
+                    let settings = *settings_rx.borrow_and_update();
+                    if settings.geo_auto_update {
+                        tokio::select! {
+                            () = shutdown.cancelled() => return,
+                            () = hub.run_scheduled_geo_update() => {}
+                        }
+                    }
+                }
+            }
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use cordtui_domain::ProfileEntry;
+
+    #[test]
+    fn geo_schedule_respects_disabled_missing_and_expiry() {
+        assert!(!is_geo_update_due(None, false, 24, 3600));
+        assert!(is_geo_update_due(None, true, 24, 3600));
+        assert!(!is_geo_update_due(Some(1), true, 1, 3600));
+        assert!(is_geo_update_due(Some(1), true, 1, 3601));
+        assert!(!is_geo_update_due(Some(3602), true, 1, 3601));
+    }
 
     fn sample_entry(
         source_url: Option<&str>,

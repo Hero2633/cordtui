@@ -94,7 +94,10 @@ pub fn map_key_event(state: &AppState, key: KeyEvent) -> Action {
 
 fn map_modal_key(modal: &ModalState, key: KeyEvent) -> Action {
     match modal {
-        ModalState::CommandPalette { .. } => {
+        ModalState::TrafficRankDetail { .. }
+        | ModalState::GeoUrlEdit { .. }
+        | ModalState::LogExport { .. }
+        | ModalState::CommandPalette { .. } => {
             if key.modifiers.contains(KeyModifiers::CONTROL) {
                 return match key.code {
                     KeyCode::Char('u') => Action::InputClear,
@@ -258,7 +261,9 @@ fn map_modal_key(modal: &ModalState, key: KeyEvent) -> Action {
             _ => Action::Noop,
         },
         ModalState::Help { .. }
-        | ModalState::TrafficRankDetail { .. }
+        | ModalState::TrafficItemDetail { .. }
+        | ModalState::LogDetail { .. }
+        | ModalState::RuleSetPreview { .. }
         | ModalState::MemoryDetail { .. }
         | ModalState::ProfileDetail { .. }
         | ModalState::ServiceStatusDetail { .. } => match key.code {
@@ -397,6 +402,18 @@ fn map_page_specific_key(state: &AppState, key: KeyEvent) -> Action {
             _ => Action::Noop,
         },
         Tab::Traffic => match key.code {
+            KeyCode::Left => Action::StepTrafficBucket(-1),
+            KeyCode::Right => Action::StepTrafficBucket(1),
+            KeyCode::Backspace => Action::ClearTrafficBucket,
+            KeyCode::Char('a') => {
+                Action::OpenTrafficRankDetail(crate::action::TrafficRankDimension::Apps)
+            }
+            KeyCode::Char('d') => {
+                Action::OpenTrafficRankDetail(crate::action::TrafficRankDimension::Domains)
+            }
+            KeyCode::Char('n') => {
+                Action::OpenTrafficRankDetail(crate::action::TrafficRankDimension::Nodes)
+            }
             KeyCode::Char('v') => Action::CycleTrafficRange,
             KeyCode::Char('[') => Action::TrafficPeriodPrev,
             KeyCode::Char(']') => Action::TrafficPeriodNext,
@@ -404,6 +421,8 @@ fn map_page_specific_key(state: &AppState, key: KeyEvent) -> Action {
         },
         Tab::Tools => match state.tools.subpage {
             ToolsSubpage::Logs => match key.code {
+                KeyCode::Char('e') => Action::OpenLogExportModal,
+                KeyCode::Char('L') => Action::CycleCoreLogLevel,
                 KeyCode::Char(' ') => Action::ToggleLogsPause,
                 KeyCode::Char('f') => Action::CycleLogMinLevel,
                 KeyCode::Char('c') => Action::ClearLogs,
@@ -423,6 +442,26 @@ fn map_page_specific_key(state: &AppState, key: KeyEvent) -> Action {
                 _ => Action::Noop,
             },
             ToolsSubpage::Resources => match key.code {
+                KeyCode::Char(c @ ('a' | 'i'))
+                    if state.tools.resources_tab == ResourcesTab::Providers =>
+                {
+                    Action::OpenProviderEditor(c == 'a')
+                }
+                KeyCode::Char('U') => Action::UpdateAllResources,
+                KeyCode::Char('p') if state.tools.resources_tab == ResourcesTab::Providers => {
+                    Action::PreviewSelectedProvider
+                }
+                KeyCode::Char('a') if state.tools.resources_tab == ResourcesTab::Geo => {
+                    Action::ToggleGeoAutoUpdate
+                }
+                KeyCode::Char('i') if state.tools.resources_tab == ResourcesTab::Geo => {
+                    Action::CycleGeoUpdateInterval
+                }
+                KeyCode::Char('e') if state.tools.resources_tab == ResourcesTab::Geo => {
+                    Action::OpenGeoUrlEdit(
+                        cordtui_domain::GeoAssetKind::ALL[state.tools.geo_selected],
+                    )
+                }
                 KeyCode::Char(' ') => Action::ToggleCurrentToolItem,
                 KeyCode::Char('g') => Action::UpdateGeo,
                 KeyCode::Char('u') if state.tools.resources_tab == ResourcesTab::Providers => {
@@ -547,6 +586,34 @@ pub fn map_mouse_event(
                 return Action::Noop;
             };
             match target {
+                MouseTarget::TrafficBucketBar(i) => Action::ToggleTrafficBucket(*i),
+                MouseTarget::TrafficClearBucketButton => Action::ClearTrafficBucket,
+                MouseTarget::TrafficRankItemRow { dimension, name } => {
+                    Action::OpenTrafficItemDetail {
+                        dimension: *dimension,
+                        name: name.clone(),
+                    }
+                }
+                MouseTarget::TrafficRankModalRow(i) => Action::SelectTrafficRankModalRow {
+                    index: *i,
+                    activate: true,
+                },
+                MouseTarget::ToolsProviderEditor(template) => Action::OpenProviderEditor(*template),
+                MouseTarget::ToolsProviderPreview(i) => Action::PreviewProviderByIndex(*i),
+                MouseTarget::ToolsUpdateAllResourcesButton => Action::UpdateAllResources,
+                MouseTarget::ToolsGeoRow(i) => Action::SelectGeoRow(*i),
+                MouseTarget::ToolsGeoUpdate(k) => Action::UpdateGeoItem(*k),
+                MouseTarget::ToolsGeoEditUrl(k) => Action::OpenGeoUrlEdit(*k),
+                MouseTarget::ToolsGeoResetUrl(k) => Action::ResetGeoUrl(*k),
+                MouseTarget::ToolsGeoToggleAutoUpdate => Action::ToggleGeoAutoUpdate,
+                MouseTarget::ToolsGeoCycleInterval => Action::CycleGeoUpdateInterval,
+                MouseTarget::LogExactLevelFilter(l) => Action::SetLogExactLevel(*l),
+                MouseTarget::LogsCoreLevelButton => Action::CycleCoreLogLevel,
+                MouseTarget::LogsExportButton => Action::OpenLogExportModal,
+                MouseTarget::LogEntryRow(i) => Action::SelectLogRow {
+                    index: *i,
+                    open_detail: true,
+                },
                 MouseTarget::ModalBackdrop => Action::DismissOverlay,
                 MouseTarget::ModalBody | MouseTarget::ModalScrollable => Action::Noop,
                 MouseTarget::ModalConfirm => Action::ModalConfirm,

@@ -16,6 +16,9 @@ const RETENTION_HOURS: u64 = 31 * 24;
 /// 单小时内各维度排行映射的软上限，防止高基数域名/进程持续堆积。
 const MAX_DIMENSION_ENTRIES_PER_HOUR: usize = 2048;
 
+/// 单小时内交叉维度三元组（app/domain/node）软上限，支撑 `UsageDetailSheet` 交叉下钻。
+const MAX_FLOW_ENTRIES_PER_HOUR: usize = 1024;
+
 /// `/connections` 快照采集后抑制 `/traffic` 补录的时间窗口（秒），避免双重计数。
 const SNAPSHOT_SUPPRESS_SECS: u64 = 3;
 
@@ -109,11 +112,22 @@ pub struct TrafficRankItem {
     pub total_bytes: u64,
 }
 
+/// 流量统计维度标识（应用 / 域名 / 节点）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TrafficDimension {
+    Apps,
+    Domains,
+    Nodes,
+}
+
 /// 面向「流量统计」页面的完整聚合报表。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrafficStatsReport {
     pub range: TrafficRange,
     pub period_label: String,
+    #[serde(default)]
+    pub selected_bucket: Option<usize>,
     pub total_bytes: u64,
     pub download_bytes: u64,
     pub upload_bytes: u64,
@@ -124,9 +138,35 @@ pub struct TrafficStatsReport {
     pub top_apps: Vec<TrafficRankItem>,
     pub top_domains: Vec<TrafficRankItem>,
     pub top_nodes: Vec<TrafficRankItem>,
+    #[serde(default)]
+    pub all_apps: Vec<TrafficRankItem>,
+    #[serde(default)]
+    pub all_domains: Vec<TrafficRankItem>,
+    #[serde(default)]
+    pub all_nodes: Vec<TrafficRankItem>,
     pub total_app_count: usize,
     pub total_domain_count: usize,
     pub total_node_count: usize,
+}
+
+/// 单个应用/域名/节点的交叉维度下钻报表（`UsageDetailSheet`）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrafficDetailReport {
+    pub dimension: Option<TrafficDimension>,
+    pub name: String,
+    pub range: TrafficRange,
+    pub period_label: String,
+    #[serde(default)]
+    pub selected_bucket: Option<usize>,
+    pub total_bytes: u64,
+    pub proxy_bytes: u64,
+    pub direct_bytes: u64,
+    pub proxy_ratio_percent: u8,
+    pub buckets: Vec<TrafficBucket>,
+    #[serde(default)]
+    pub unclassified_bytes: u64,
+    pub related_primary: Vec<TrafficRankItem>,
+    pub related_secondary: Vec<TrafficRankItem>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -287,6 +327,32 @@ struct TrackedConnection {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct FlowRecord {
+    #[serde(default)]
+    proxy_bytes: u64,
+    #[serde(default)]
+    direct_bytes: u64,
+}
+
+impl FlowRecord {
+    fn total_bytes(&self) -> u64 {
+        self.proxy_bytes.saturating_add(self.direct_bytes)
+    }
+}
+
+fn encode_flow_key(app: &str, domain: &str, node: &str) -> String {
+    format!("{app}\u{1f}{domain}\u{1f}{node}")
+}
+
+fn decode_flow_key(key: &str) -> Option<(&str, &str, &str)> {
+    let mut parts = key.split('\u{1f}');
+    let app = parts.next()?;
+    let domain = parts.next()?;
+    let node = parts.next()?;
+    Some((app, domain, node))
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct HourlyRecord {
     upload_bytes: u64,
     download_bytes: u64,
@@ -298,6 +364,8 @@ struct HourlyRecord {
     domains: BTreeMap<String, u64>,
     #[serde(default)]
     nodes: BTreeMap<String, u64>,
+    #[serde(default)]
+    flows: BTreeMap<String, FlowRecord>,
 }
 
 impl HourlyRecord {
@@ -320,6 +388,47 @@ impl HourlyRecord {
             }
         }
         map.insert(key, delta);
+    }
+
+    fn add_flow(&mut self, app: &str, domain: &str, node: &str, delta: u64, is_direct: bool) {
+        let key = encode_flow_key(app, domain, node);
+        if let Some(flow) = self.flows.get_mut(&key) {
+            if is_direct {
+                flow.direct_bytes = flow.direct_bytes.saturating_add(delta);
+            } else {
+                flow.proxy_bytes = flow.proxy_bytes.saturating_add(delta);
+            }
+            return;
+        }
+        if self.flows.len() >= MAX_FLOW_ENTRIES_PER_HOUR {
+            if let Some(min_key) = self
+                .flows
+                .iter()
+                .min_by(|(ka, va), (kb, vb)| {
+                    va.total_bytes()
+                        .cmp(&vb.total_bytes())
+                        .then_with(|| kb.cmp(ka))
+                })
+                .filter(|(_, v)| v.total_bytes() < delta)
+                .map(|(k, _)| k.clone())
+            {
+                self.flows.remove(&min_key);
+            } else {
+                return;
+            }
+        }
+        let rec = if is_direct {
+            FlowRecord {
+                proxy_bytes: 0,
+                direct_bytes: delta,
+            }
+        } else {
+            FlowRecord {
+                proxy_bytes: delta,
+                direct_bytes: 0,
+            }
+        };
+        self.flows.insert(key, rec);
     }
 }
 
@@ -403,17 +512,13 @@ impl TrafficLedger {
                 record.proxy_bytes = record.proxy_bytes.saturating_add(delta_total);
             }
 
-            HourlyRecord::add_rank(&mut record.apps, normalized_process(conn), delta_total);
-            HourlyRecord::add_rank(
-                &mut record.domains,
-                normalized_domain_rank(conn),
-                delta_total,
-            );
-            HourlyRecord::add_rank(
-                &mut record.nodes,
-                connection_exit_node(conn).to_owned(),
-                delta_total,
-            );
+            let app = normalized_process(conn);
+            let domain = normalized_domain_rank(conn);
+            let node = connection_exit_node(conn).to_owned();
+            record.add_flow(&app, &domain, &node, delta_total, is_direct);
+            HourlyRecord::add_rank(&mut record.apps, app, delta_total);
+            HourlyRecord::add_rank(&mut record.domains, domain, delta_total);
+            HourlyRecord::add_rank(&mut record.nodes, node, delta_total);
         }
 
         // 清理已消失的连接并计入关闭计数。
@@ -474,8 +579,22 @@ impl TrafficLedger {
         period_offset: i32,
         now_unix_secs: u64,
     ) -> TrafficStatsReport {
-        let now_days = (now_unix_secs / 86_400) as i64;
-        let mut buckets = Vec::new();
+        self.report_for_bucket(range, period_offset, None, now_unix_secs)
+    }
+
+    /// 生成流量统计报表，并可选将总览与三榜下钻到指定柱体 `bucket_index`。
+    /// 柱状图 `buckets` 始终保留完整周期序列，以便用户继续切换或取消单柱下钻。
+    pub fn report_for_bucket(
+        &self,
+        range: TrafficRange,
+        period_offset: i32,
+        bucket_index: Option<usize>,
+        now_unix_secs: u64,
+    ) -> TrafficStatsReport {
+        let (base_label, bucket_specs) = build_period_buckets(range, period_offset, now_unix_secs);
+        let selected_bucket = bucket_index.filter(|&idx| idx < bucket_specs.len());
+
+        let mut buckets = Vec::with_capacity(bucket_specs.len());
         let mut upload_bytes = 0u64;
         let mut download_bytes = 0u64;
         let mut proxy_bytes = 0u64;
@@ -484,93 +603,46 @@ impl TrafficLedger {
         let mut domains: HashMap<String, u64> = HashMap::new();
         let mut nodes: HashMap<String, u64> = HashMap::new();
 
-        let mut accumulate_hour = |hour_epoch: i64| -> (u64, u64) {
-            let Ok(hour_key) = u64::try_from(hour_epoch) else {
-                return (0, 0);
-            };
-            let Some(rec) = self.hourly.get(&hour_key) else {
-                return (0, 0);
-            };
-            upload_bytes = upload_bytes.saturating_add(rec.upload_bytes);
-            download_bytes = download_bytes.saturating_add(rec.download_bytes);
-            proxy_bytes = proxy_bytes.saturating_add(rec.proxy_bytes);
-            direct_bytes = direct_bytes.saturating_add(rec.direct_bytes);
-            merge_rank(&mut apps, &rec.apps);
-            merge_rank(&mut domains, &rec.domains);
-            merge_rank(&mut nodes, &rec.nodes);
-            (rec.proxy_bytes, rec.direct_bytes)
-        };
+        for (idx, spec) in bucket_specs.iter().enumerate() {
+            let include_in_summary = selected_bucket.is_none_or(|sel| sel == idx);
+            let mut b_proxy = 0u64;
+            let mut b_direct = 0u64;
+            for hour_epoch in spec.start_hour..spec.end_hour {
+                let Ok(hour_key) = u64::try_from(hour_epoch) else {
+                    continue;
+                };
+                let Some(rec) = self.hourly.get(&hour_key) else {
+                    continue;
+                };
+                b_proxy = b_proxy.saturating_add(rec.proxy_bytes);
+                b_direct = b_direct.saturating_add(rec.direct_bytes);
+                if include_in_summary {
+                    upload_bytes = upload_bytes.saturating_add(rec.upload_bytes);
+                    download_bytes = download_bytes.saturating_add(rec.download_bytes);
+                    proxy_bytes = proxy_bytes.saturating_add(rec.proxy_bytes);
+                    direct_bytes = direct_bytes.saturating_add(rec.direct_bytes);
+                    merge_rank(&mut apps, &rec.apps);
+                    merge_rank(&mut domains, &rec.domains);
+                    merge_rank(&mut nodes, &rec.nodes);
+                }
+            }
+            buckets.push(TrafficBucket {
+                label: spec.label.clone(),
+                proxy_bytes: b_proxy,
+                direct_bytes: b_direct,
+            });
+        }
 
-        let period_label = match range {
-            TrafficRange::Day => {
-                let target_day = now_days.saturating_add(i64::from(period_offset));
-                let (year, month, day) = civil_from_days(target_day);
-                buckets.reserve(24);
-                for h in 0..24i64 {
-                    let (p, d) = accumulate_hour(target_day.saturating_mul(24).saturating_add(h));
-                    buckets.push(TrafficBucket {
-                        label: format!("{h:02}"),
-                        proxy_bytes: p,
-                        direct_bytes: d,
-                    });
+        let period_label = match selected_bucket {
+            Some(idx) => {
+                let b_label = &bucket_specs[idx].label;
+                match range {
+                    TrafficRange::Day => format!("{base_label} {b_label}:00"),
+                    TrafficRange::Week => format!("{base_label} ({b_label})"),
+                    TrafficRange::Month => format!("{base_label}-{b_label}"),
                 }
-                format!("{year:04}-{month:02}-{day:02}")
             }
-            TrafficRange::Week => {
-                // 1970-01-01 为周四，weekday_from_monday: Mon=0 .. Sun=6。
-                let weekday = (now_days + 3).rem_euclid(7);
-                let current_monday = now_days - weekday;
-                let start_day =
-                    current_monday.saturating_add(i64::from(period_offset).saturating_mul(7));
-                let end_day = start_day.saturating_add(6);
-                let (sy, sm, sd) = civil_from_days(start_day);
-                let (ey, em, ed) = civil_from_days(end_day);
-                buckets.reserve(7);
-                for i in 0..7i64 {
-                    let day_idx = start_day.saturating_add(i);
-                    let (_, dm, dd) = civil_from_days(day_idx);
-                    let mut day_proxy = 0u64;
-                    let mut day_direct = 0u64;
-                    for h in 0..24i64 {
-                        let (p, d) = accumulate_hour(day_idx.saturating_mul(24).saturating_add(h));
-                        day_proxy = day_proxy.saturating_add(p);
-                        day_direct = day_direct.saturating_add(d);
-                    }
-                    buckets.push(TrafficBucket {
-                        label: format!("{dm:02}-{dd:02}"),
-                        proxy_bytes: day_proxy,
-                        direct_bytes: day_direct,
-                    });
-                }
-                format!("{sy:04}-{sm:02}-{sd:02} ~ {ey:04}-{em:02}-{ed:02}")
-            }
-            TrafficRange::Month => {
-                let (cur_year, cur_month, _) = civil_from_days(now_days);
-                let total_months = cur_year
-                    .saturating_mul(12)
-                    .saturating_add(i64::from(cur_month.saturating_sub(1)))
-                    .saturating_add(i64::from(period_offset));
-                let target_year = total_months.div_euclid(12);
-                let target_month = (total_months.rem_euclid(12) + 1) as u32;
-                let days = days_in_month(target_year, target_month);
-                buckets.reserve(days as usize);
-                for day_num in 1..=days {
-                    let day_idx = days_from_civil(target_year, target_month, day_num);
-                    let mut day_proxy = 0u64;
-                    let mut day_direct = 0u64;
-                    for h in 0..24i64 {
-                        let (p, d) = accumulate_hour(day_idx.saturating_mul(24).saturating_add(h));
-                        day_proxy = day_proxy.saturating_add(p);
-                        day_direct = day_direct.saturating_add(d);
-                    }
-                    buckets.push(TrafficBucket {
-                        label: format!("{day_num:02}"),
-                        proxy_bytes: day_proxy,
-                        direct_bytes: day_direct,
-                    });
-                }
-                format!("{target_year:04}-{target_month:02}")
-            }
+            None => base_label,
         };
 
         let total_bytes = upload_bytes.saturating_add(download_bytes);
@@ -579,13 +651,17 @@ impl TrafficLedger {
             .checked_div(split_total)
             .map_or(0, |ratio| ratio.min(100) as u8);
 
-        let total_app_count = apps.len();
-        let total_domain_count = domains.len();
-        let total_node_count = nodes.len();
+        let all_apps = into_sorted_rank(apps);
+        let all_domains = into_sorted_rank(domains);
+        let all_nodes = into_sorted_rank(nodes);
+        let total_app_count = all_apps.len();
+        let total_domain_count = all_domains.len();
+        let total_node_count = all_nodes.len();
 
         TrafficStatsReport {
             range,
             period_label,
+            selected_bucket,
             total_bytes,
             download_bytes,
             upload_bytes,
@@ -593,12 +669,137 @@ impl TrafficLedger {
             direct_bytes,
             proxy_ratio_percent,
             buckets,
-            top_apps: into_top_rank(apps, DEFAULT_TOP_LIMIT),
-            top_domains: into_top_rank(domains, DEFAULT_TOP_LIMIT),
-            top_nodes: into_top_rank(nodes, DEFAULT_TOP_LIMIT),
+            top_apps: all_apps.iter().take(DEFAULT_TOP_LIMIT).cloned().collect(),
+            top_domains: all_domains
+                .iter()
+                .take(DEFAULT_TOP_LIMIT)
+                .cloned()
+                .collect(),
+            top_nodes: all_nodes.iter().take(DEFAULT_TOP_LIMIT).cloned().collect(),
+            all_apps,
+            all_domains,
+            all_nodes,
             total_app_count,
             total_domain_count,
             total_node_count,
+        }
+    }
+
+    /// 针对单个应用 / 域名 / 节点生成交叉维度下钻报表（`UsageDetailSheet`）。
+    /// - `Apps` -> `related_primary` = 关联域名，`related_secondary` = 关联节点；
+    /// - `Domains` -> `related_primary` = 关联应用，`related_secondary` = 关联节点；
+    /// - `Nodes` -> `related_primary` = 关联应用，`related_secondary` = 关联域名。
+    pub fn detail_report(
+        &self,
+        dimension: TrafficDimension,
+        name: &str,
+        range: TrafficRange,
+        period_offset: i32,
+        bucket_index: Option<usize>,
+        now_unix_secs: u64,
+    ) -> TrafficDetailReport {
+        let (base_label, bucket_specs) = build_period_buckets(range, period_offset, now_unix_secs);
+        let selected_bucket = bucket_index.filter(|&idx| idx < bucket_specs.len());
+
+        let mut buckets = Vec::with_capacity(bucket_specs.len());
+        let mut total_proxy = 0u64;
+        let mut total_direct = 0u64;
+        let mut unclassified_bytes = 0u64;
+        let mut primary_map: HashMap<String, u64> = HashMap::new();
+        let mut secondary_map: HashMap<String, u64> = HashMap::new();
+
+        for (idx, spec) in bucket_specs.iter().enumerate() {
+            let include_in_summary = selected_bucket.is_none_or(|sel| sel == idx);
+            let mut b_proxy = 0u64;
+            let mut b_direct = 0u64;
+            for hour_epoch in spec.start_hour..spec.end_hour {
+                let Ok(hour_key) = u64::try_from(hour_epoch) else {
+                    continue;
+                };
+                let Some(rec) = self.hourly.get(&hour_key) else {
+                    continue;
+                };
+                // 旧账本与高基数淘汰后可能仅剩单维总量，不能把缺失的交叉记录算作代理流量。
+                let recorded = match dimension {
+                    TrafficDimension::Apps => &rec.apps,
+                    TrafficDimension::Domains => &rec.domains,
+                    TrafficDimension::Nodes => &rec.nodes,
+                }
+                .get(name)
+                .copied()
+                .unwrap_or_default();
+                let mut classified = 0u64;
+                for (key, flow) in &rec.flows {
+                    let Some((app, domain, node)) = decode_flow_key(key) else {
+                        continue;
+                    };
+                    let (matched, rel_p, rel_s) = match dimension {
+                        TrafficDimension::Apps => (app == name, domain, node),
+                        TrafficDimension::Domains => (domain == name, app, node),
+                        TrafficDimension::Nodes => (node == name, app, domain),
+                    };
+                    if !matched {
+                        continue;
+                    }
+                    classified = classified.saturating_add(flow.total_bytes());
+                    b_proxy = b_proxy.saturating_add(flow.proxy_bytes);
+                    b_direct = b_direct.saturating_add(flow.direct_bytes);
+                    if include_in_summary {
+                        total_proxy = total_proxy.saturating_add(flow.proxy_bytes);
+                        total_direct = total_direct.saturating_add(flow.direct_bytes);
+                        let flow_tot = flow.total_bytes();
+                        if flow_tot > 0 {
+                            *primary_map.entry(rel_p.to_owned()).or_insert(0) += flow_tot;
+                            *secondary_map.entry(rel_s.to_owned()).or_insert(0) += flow_tot;
+                        }
+                    }
+                }
+                if include_in_summary {
+                    unclassified_bytes =
+                        unclassified_bytes.saturating_add(recorded.saturating_sub(classified));
+                }
+            }
+            buckets.push(TrafficBucket {
+                label: spec.label.clone(),
+                proxy_bytes: b_proxy,
+                direct_bytes: b_direct,
+            });
+        }
+
+        let period_label = match selected_bucket {
+            Some(idx) => {
+                let b_label = &bucket_specs[idx].label;
+                match range {
+                    TrafficRange::Day => format!("{base_label} {b_label}:00"),
+                    TrafficRange::Week => format!("{base_label} ({b_label})"),
+                    TrafficRange::Month => format!("{base_label}-{b_label}"),
+                }
+            }
+            None => base_label,
+        };
+
+        let total_bytes = total_proxy
+            .saturating_add(total_direct)
+            .saturating_add(unclassified_bytes);
+        let split_total = u128::from(total_proxy) + u128::from(total_direct);
+        let proxy_ratio_percent = (u128::from(total_proxy) * 100 + split_total / 2)
+            .checked_div(split_total)
+            .map_or(0, |ratio| ratio.min(100) as u8);
+
+        TrafficDetailReport {
+            dimension: Some(dimension),
+            name: name.to_owned(),
+            range,
+            period_label,
+            selected_bucket,
+            total_bytes,
+            proxy_bytes: total_proxy,
+            direct_bytes: total_direct,
+            proxy_ratio_percent,
+            buckets,
+            unclassified_bytes,
+            related_primary: into_sorted_rank(primary_map),
+            related_secondary: into_sorted_rank(secondary_map),
         }
     }
 
@@ -615,7 +816,83 @@ fn merge_rank(target: &mut HashMap<String, u64>, source: &BTreeMap<String, u64>)
     }
 }
 
-fn into_top_rank(map: HashMap<String, u64>, limit: usize) -> Vec<TrafficRankItem> {
+struct BucketSpan {
+    label: String,
+    start_hour: i64,
+    end_hour: i64,
+}
+
+fn build_period_buckets(
+    range: TrafficRange,
+    period_offset: i32,
+    now_unix_secs: u64,
+) -> (String, Vec<BucketSpan>) {
+    let now_days = (now_unix_secs / 86_400) as i64;
+    match range {
+        TrafficRange::Day => {
+            let target_day = now_days.saturating_add(i64::from(period_offset));
+            let (year, month, day) = civil_from_days(target_day);
+            let mut spans = Vec::with_capacity(24);
+            for h in 0..24i64 {
+                let start = target_day.saturating_mul(24).saturating_add(h);
+                spans.push(BucketSpan {
+                    label: format!("{h:02}"),
+                    start_hour: start,
+                    end_hour: start.saturating_add(1),
+                });
+            }
+            (format!("{year:04}-{month:02}-{day:02}"), spans)
+        }
+        TrafficRange::Week => {
+            // 1970-01-01 为周四，weekday_from_monday: Mon=0 .. Sun=6。
+            let weekday = (now_days + 3).rem_euclid(7);
+            let current_monday = now_days - weekday;
+            let start_day =
+                current_monday.saturating_add(i64::from(period_offset).saturating_mul(7));
+            let end_day = start_day.saturating_add(6);
+            let (sy, sm, sd) = civil_from_days(start_day);
+            let (ey, em, ed) = civil_from_days(end_day);
+            let mut spans = Vec::with_capacity(7);
+            for i in 0..7i64 {
+                let day_idx = start_day.saturating_add(i);
+                let (_, dm, dd) = civil_from_days(day_idx);
+                let start = day_idx.saturating_mul(24);
+                spans.push(BucketSpan {
+                    label: format!("{dm:02}-{dd:02}"),
+                    start_hour: start,
+                    end_hour: start.saturating_add(24),
+                });
+            }
+            (
+                format!("{sy:04}-{sm:02}-{sd:02} ~ {ey:04}-{em:02}-{ed:02}"),
+                spans,
+            )
+        }
+        TrafficRange::Month => {
+            let (cur_year, cur_month, _) = civil_from_days(now_days);
+            let total_months = cur_year
+                .saturating_mul(12)
+                .saturating_add(i64::from(cur_month.saturating_sub(1)))
+                .saturating_add(i64::from(period_offset));
+            let target_year = total_months.div_euclid(12);
+            let target_month = (total_months.rem_euclid(12) + 1) as u32;
+            let days = days_in_month(target_year, target_month);
+            let mut spans = Vec::with_capacity(days as usize);
+            for day_num in 1..=days {
+                let day_idx = days_from_civil(target_year, target_month, day_num);
+                let start = day_idx.saturating_mul(24);
+                spans.push(BucketSpan {
+                    label: format!("{day_num:02}"),
+                    start_hour: start,
+                    end_hour: start.saturating_add(24),
+                });
+            }
+            (format!("{target_year:04}-{target_month:02}"), spans)
+        }
+    }
+}
+
+fn into_sorted_rank(map: HashMap<String, u64>) -> Vec<TrafficRankItem> {
     let mut rows: Vec<TrafficRankItem> = map
         .into_iter()
         .map(|(name, total_bytes)| TrafficRankItem { name, total_bytes })
@@ -625,7 +902,6 @@ fn into_top_rank(map: HashMap<String, u64>, limit: usize) -> Vec<TrafficRankItem
             .cmp(&a.total_bytes)
             .then_with(|| a.name.cmp(&b.name))
     });
-    rows.truncate(limit);
     rows
 }
 

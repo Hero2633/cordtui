@@ -5,6 +5,7 @@ mod backup;
 mod config_override;
 mod error;
 mod fs_ops;
+mod geo_override;
 mod merge;
 mod mitm_override;
 mod store;
@@ -19,11 +20,16 @@ pub use backup::{
     export_backup_sync, inspect_backup_sync, restore_backup_sync,
 };
 pub use config_override::{
-    apply_config_overrides_yaml, parse_config_overrides_yaml, read_config_overrides_file,
-    sanitize_raw_overrides_yaml, write_config_overrides_file, write_raw_overrides_yaml_file,
+    apply_config_overrides_yaml, import_provider_yaml, parse_config_overrides_yaml,
+    read_config_overrides_file, sanitize_raw_overrides_yaml, write_config_overrides_file,
+    write_raw_overrides_yaml_file,
 };
 pub use error::ProfileStoreError;
 pub use fs_ops::{compute_file_sha256, compute_file_sha256_async, compute_sha256_hex};
+pub use geo_override::{
+    apply_geox_url_override_yaml, parse_geox_url_override_yaml, read_geox_url_overrides_file,
+    validate_geo_url, write_geox_url_override_file,
+};
 pub use merge::apply_tailscale_overlay;
 pub use mitm_override::{
     apply_mitm_override_yaml, parse_mitm_override_yaml, read_mitm_override_file,

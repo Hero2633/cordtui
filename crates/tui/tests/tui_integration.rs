@@ -313,6 +313,8 @@ async fn zero_forbidden_chars_across_all_six_pages_tools_subpages_and_modals() {
             },
             ModalState::TrafficRankDetail {
                 dimension: TrafficRankDimension::Apps,
+                query: String::new(),
+                selected: 0,
                 scroll: 0,
             },
             ModalState::ValidationWarnings {
@@ -1232,6 +1234,7 @@ async fn traffic_page_ranges_paging_stacked_chart_and_three_rankings() {
 
     // 切入 Traffic 页并加载 cordd 持久化报表，绝不开启常驻连接流！
     executor.dispatch(Effect::LoadTrafficReport {
+        bucket_index: None,
         range: TrafficRange::Day,
         period_offset: 0,
     });

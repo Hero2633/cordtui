@@ -20,7 +20,9 @@ use crate::profile::{
     AgeKeyPatch, ProfileEntry, ProfileExportResult, ProfilePatch, ProfilePreview, ProfileStore,
     ProfileValidationReport, ValidationWarning,
 };
-use crate::stats::{DnsQueryRecord, TrafficRange, TrafficStatsReport};
+use crate::stats::{
+    DnsQueryRecord, TrafficDetailReport, TrafficDimension, TrafficRange, TrafficStatsReport,
+};
 use crate::sysproxy::{SystemProxyController, SystemProxyStatus};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,7 +45,11 @@ pub enum MockCall {
     UpdateProxyProvider(String),
     HealthcheckProxyProvider(String),
     UpdateRuleProvider(String),
+    PreviewRuleProvider(String),
     UpdateGeo,
+    GeoStatus,
+    UpdateGeoItem(GeoAssetKind),
+    SetGeoUrlOverride(GeoAssetKind, Option<String>),
     DnsQuery(String, String),
     FlushDnsCache,
     FlushFakeipCache,
@@ -60,6 +66,8 @@ pub enum MockCall {
     RecentDnsQueries(usize),
     SubscribeProxies,
     TrafficReport(TrafficRange, i32),
+    TrafficReportBucket(TrafficRange, i32, Option<usize>),
+    TrafficItemDetail(TrafficDimension, String, TrafficRange, i32, Option<usize>),
     TailnetStatus,
     SubscribeTailnet,
     SetTailnetExitNode(Option<String>),
@@ -111,6 +119,9 @@ pub struct MockSnapshot {
     pub capture_overview: Option<CaptureOverview>,
     pub recent_dns: Vec<DnsQueryRecord>,
     pub traffic_report: Option<TrafficStatsReport>,
+    pub traffic_detail_report: Option<TrafficDetailReport>,
+    pub geo_status: Option<GeoStatus>,
+    pub rule_set_previews: HashMap<String, RuleSetPreview>,
     pub tailnet: Option<TailnetStatus>,
     pub tailnet_config: TailnetConfig,
     pub tailnet_has_auth_key: bool,
@@ -409,6 +420,8 @@ impl MockBackend {
             count,
             updated_at_rfc3339: None,
             behavior: None,
+            format: Some("mrs".into()),
+            path: Some(format!("rules/{name}.mrs")),
             subscription_info: None,
         };
         let mut selector = group("PROXY", ProxyGroupType::Selector);
@@ -510,6 +523,21 @@ impl MockBackend {
 
     pub fn set_traffic_report(&self, report: Option<TrafficStatsReport>) {
         lock(&self.state).snapshot.traffic_report = report;
+    }
+
+    pub fn set_traffic_detail_report(&self, report: Option<TrafficDetailReport>) {
+        lock(&self.state).snapshot.traffic_detail_report = report;
+    }
+
+    pub fn set_geo_status(&self, status: Option<GeoStatus>) {
+        lock(&self.state).snapshot.geo_status = status;
+    }
+
+    pub fn set_rule_set_preview(&self, name: impl Into<String>, preview: RuleSetPreview) {
+        lock(&self.state)
+            .snapshot
+            .rule_set_previews
+            .insert(name.into(), preview);
     }
 
     pub fn set_tailnet_status(&self, status: Option<TailnetStatus>) {
@@ -998,6 +1026,126 @@ impl CoreBackend for MockBackend {
         let mut report = state.snapshot.traffic_report.clone().unwrap_or_default();
         report.range = range;
         Ok(report)
+    }
+
+    async fn traffic_report_bucket(
+        &self,
+        range: TrafficRange,
+        period_offset: i32,
+        bucket_index: Option<usize>,
+    ) -> Result<TrafficStatsReport, BackendError> {
+        let state = self.begin(MockCall::TrafficReportBucket(
+            range,
+            period_offset,
+            bucket_index,
+        ))?;
+        if !state.capabilities.supports_persistent_traffic
+            && state.snapshot.traffic_report.is_none()
+        {
+            return Err(BackendError::Unsupported("persistent traffic report"));
+        }
+        let mut report = state.snapshot.traffic_report.clone().unwrap_or_default();
+        report.range = range;
+        report.selected_bucket = bucket_index;
+        Ok(report)
+    }
+
+    async fn traffic_item_detail(
+        &self,
+        dimension: TrafficDimension,
+        name: &str,
+        range: TrafficRange,
+        period_offset: i32,
+        bucket_index: Option<usize>,
+    ) -> Result<TrafficDetailReport, BackendError> {
+        let state = self.begin(MockCall::TrafficItemDetail(
+            dimension,
+            name.to_owned(),
+            range,
+            period_offset,
+            bucket_index,
+        ))?;
+        if let Some(detail) = state.snapshot.traffic_detail_report.clone() {
+            return Ok(detail);
+        }
+        Ok(TrafficDetailReport {
+            dimension: Some(dimension),
+            name: name.to_owned(),
+            range,
+            period_label: "mock".into(),
+            selected_bucket: bucket_index,
+            ..TrafficDetailReport::default()
+        })
+    }
+
+    async fn geo_status(&self) -> Result<GeoStatus, BackendError> {
+        let state = self.begin(MockCall::GeoStatus)?;
+        Ok(state
+            .snapshot
+            .geo_status
+            .clone()
+            .unwrap_or_else(|| GeoStatus {
+                auto_update: state.snapshot.daemon_settings.geo_auto_update,
+                update_interval_hours: state.snapshot.daemon_settings.geo_update_interval_hours,
+                assets: GeoAssetKind::ALL
+                    .into_iter()
+                    .map(|kind| GeoAssetInfo {
+                        kind,
+                        file_name: Some(kind.candidate_filenames()[0].to_owned()),
+                        size_bytes: Some(1024 * 1024),
+                        updated_at_rfc3339: Some("2025-01-01T00:00:00Z".into()),
+                        custom_url: None,
+                    })
+                    .collect(),
+            }))
+    }
+
+    async fn update_geo_item(&self, kind: GeoAssetKind) -> Result<(), BackendError> {
+        drop(self.begin(MockCall::UpdateGeoItem(kind))?);
+        Ok(())
+    }
+
+    async fn set_geo_url_override(
+        &self,
+        kind: GeoAssetKind,
+        url: Option<String>,
+    ) -> Result<GeoStatus, BackendError> {
+        let mut state = self.begin(MockCall::SetGeoUrlOverride(kind, url.clone()))?;
+        let auto_update = state.snapshot.daemon_settings.geo_auto_update;
+        let update_interval_hours = state.snapshot.daemon_settings.geo_update_interval_hours;
+        let status = state.snapshot.geo_status.get_or_insert_with(|| GeoStatus {
+            auto_update,
+            update_interval_hours,
+            assets: GeoAssetKind::ALL
+                .into_iter()
+                .map(|k| GeoAssetInfo {
+                    kind: k,
+                    file_name: Some(k.candidate_filenames()[0].to_owned()),
+                    size_bytes: Some(1024 * 1024),
+                    updated_at_rfc3339: Some("2025-01-01T00:00:00Z".into()),
+                    custom_url: None,
+                })
+                .collect(),
+        });
+        if let Some(asset) = status.assets.iter_mut().find(|a| a.kind == kind) {
+            asset.custom_url = url;
+        }
+        Ok(status.clone())
+    }
+
+    async fn preview_rule_provider(&self, name: &str) -> Result<RuleSetPreview, BackendError> {
+        let state = self.begin(MockCall::PreviewRuleProvider(name.to_owned()))?;
+        if let Some(preview) = state.snapshot.rule_set_previews.get(name) {
+            return Ok(preview.clone());
+        }
+        Ok(RuleSetPreview {
+            provider_name: name.to_owned(),
+            format: Some("mrs".into()),
+            path: format!("rules/{name}.mrs"),
+            text: "DOMAIN,example.com\nDOMAIN-SUFFIX,example.org".into(),
+            truncated: false,
+            total_lines: 2,
+        })
     }
 
     async fn tailnet_status(&self) -> Result<TailnetStatus, BackendError> {

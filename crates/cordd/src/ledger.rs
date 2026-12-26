@@ -7,7 +7,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
 use cordtui_domain::{
-    ConnectionSnapshot, TrafficLedger, TrafficRange, TrafficSample, TrafficStatsReport,
+    ConnectionSnapshot, TrafficDetailReport, TrafficDimension, TrafficLedger, TrafficRange,
+    TrafficSample, TrafficStatsReport,
 };
 use tokio::sync::Mutex as AsyncMutex;
 use tracing::{debug, warn};
@@ -121,7 +122,17 @@ impl PersistentLedger {
 
     /// 生成指定周期与翻页偏移的聚合统计报表。
     pub fn report(&self, range: TrafficRange, period_offset: i32) -> TrafficStatsReport {
-        self.report_at(range, period_offset, unix_now_secs())
+        self.report_for_bucket_at(range, period_offset, None, unix_now_secs())
+    }
+
+    /// 生成指定周期与可选单柱下钻的聚合统计报表。
+    pub fn report_for_bucket(
+        &self,
+        range: TrafficRange,
+        period_offset: i32,
+        bucket_index: Option<usize>,
+    ) -> TrafficStatsReport {
+        self.report_for_bucket_at(range, period_offset, bucket_index, unix_now_secs())
     }
 
     /// 以显式时间戳生成聚合报表（便于确定性单元测试）。
@@ -131,9 +142,78 @@ impl PersistentLedger {
         period_offset: i32,
         now_unix_secs: u64,
     ) -> TrafficStatsReport {
+        self.report_for_bucket_at(range, period_offset, None, now_unix_secs)
+    }
+
+    /// 以显式时间戳生成支持单柱下钻的聚合报表。
+    pub fn report_for_bucket_at(
+        &self,
+        range: TrafficRange,
+        period_offset: i32,
+        bucket_index: Option<usize>,
+        now_unix_secs: u64,
+    ) -> TrafficStatsReport {
         match self.inner.read() {
-            Ok(guard) => guard.ledger.report(range, period_offset, now_unix_secs),
-            Err(_) => TrafficLedger::new().report(range, period_offset, now_unix_secs),
+            Ok(guard) => {
+                guard
+                    .ledger
+                    .report_for_bucket(range, period_offset, bucket_index, now_unix_secs)
+            }
+            Err(_) => TrafficLedger::new().report_for_bucket(
+                range,
+                period_offset,
+                bucket_index,
+                now_unix_secs,
+            ),
+        }
+    }
+
+    /// 生成单项（应用 / 域名 / 节点）交叉维度下钻报表。
+    pub fn detail_report(
+        &self,
+        dimension: TrafficDimension,
+        name: &str,
+        range: TrafficRange,
+        period_offset: i32,
+        bucket_index: Option<usize>,
+    ) -> TrafficDetailReport {
+        self.detail_report_at(
+            dimension,
+            name,
+            range,
+            period_offset,
+            bucket_index,
+            unix_now_secs(),
+        )
+    }
+
+    /// 以显式时间戳生成交叉维度下钻报表（便于测试）。
+    pub fn detail_report_at(
+        &self,
+        dimension: TrafficDimension,
+        name: &str,
+        range: TrafficRange,
+        period_offset: i32,
+        bucket_index: Option<usize>,
+        now_unix_secs: u64,
+    ) -> TrafficDetailReport {
+        match self.inner.read() {
+            Ok(guard) => guard.ledger.detail_report(
+                dimension,
+                name,
+                range,
+                period_offset,
+                bucket_index,
+                now_unix_secs,
+            ),
+            Err(_) => TrafficLedger::new().detail_report(
+                dimension,
+                name,
+                range,
+                period_offset,
+                bucket_index,
+                now_unix_secs,
+            ),
         }
     }
 

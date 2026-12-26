@@ -94,7 +94,7 @@
 | 再次点击已固定节点自动取消固定 | `proxies/card.dart:21-24` | 交互差异 | `cordtui` 提供显式 `[ 取消固定 ]` / `u` 键（`views/mod.rs:426-430`） |
 | 测速 `queued` 排队中状态 | `proxies/card.dart:365-371` | 部分实现 | 仅有 `...` 测速中态 |
 | `picker` 选择器模式（供仪表盘抽屉复用） | `proxies/proxies.dart:14-18` | 完全缺失 | — |
-| 关联外部资源 (`providers.dart`) | `proxies/providers.dart:21-449` | 部分实现 | `cordtui` 收在 `Tools -> Resources -> Providers`，缺文本编辑、`.mrs` 规则预览（`dumpRules`）、旁加载（side-load）、订阅信息弹窗 |
+| 关联外部资源 (`providers.dart`) | `proxies/providers.dart:21-449` | 部分实现 | 支持规则集文件预览与导入，缺旁加载及文本编辑 |
 
 > **`cordtui` 独有**：节点卡片额外显示 `UDP` 标签（`views/proxies.rs:393`）与显式 `[ 取消固定 ]` 按钮。
 
@@ -143,10 +143,10 @@
 | 统计开关与未启用引导空态 | `usage/usage.dart:41-45, 221-286` | 完全缺失 | 仅顶栏显示 `24h 持久化`/`未启用` 徽章（`views/mod.rs:608-630`），无启停切换 |
 | 日/周/月切换与翻页 | `usage/usage.dart:157-204` | 已实现 | 周期未持久化记住 |
 | 周期总览卡片 | `usage/usage_summary.dart:18-681` | 已实现 | 圆环图适配为双色比例条 |
-| 双色堆叠柱状图 + 点选单柱下钻 | `usage/usage_bars.dart:120-250` | 部分实现 | 不支持点击单根柱体联动切换总览与三榜时间范围（`views/traffic.rs:240-390`） |
+| 双色堆叠柱状图 + 点选单柱下钻 | `usage/usage_bars.dart:120-250` | 已实现 | 单柱联动总览与排行，保留全周期柱图 |
 | 应用/域名/节点三榜 | `usage/usage.dart:206-518` | 已实现 | 无真实应用图标、无名记录折叠、窄屏纵排 |
-| 「全部 N ›」全量弹窗搜索 | `usage/usage_all.dart:15-158` | 部分实现 | 弹窗无关键词搜索过滤（`views/modals.rs:930-1074`） |
-| 单项交叉维度下钻 (`UsageDetailSheet`) | `usage/usage_detail.dart:14-239` | 完全缺失 | 点击排行榜/弹窗行无法下钻专属柱图与交叉维度明细（应用↔域名↔节点） |
+| 「全部 N ›」全量弹窗搜索 | `usage/usage_all.dart:15-158` | 已实现 | 在完整账本排行中输入关键词过滤 |
+| 单项交叉维度下钻 (`UsageDetailSheet`) | `usage/usage_detail.dart:14-239` | 已实现 | 显示时间分布和关联两维排行，旧账本未记录的关联流量单列 |
 
 ---
 
@@ -162,15 +162,15 @@
 
 | FlClash 文件 | 状态 | 已实现 & 缺失的关键选项 |
 | :--- | :--- | :--- |
-| `config/general.dart` + `general/overrides.dart` + `general/port_form.dart` | 部分/大量缺失 | 已实现：`allowLan`、`ipv6`、`tcpConcurrent`、`findProcessMode`（含 `off`）、`mixedPort`（位于 `Tools -> Network`）。<br>**缺失**：独立 `port`/`socksPort`/`redirPort`/`tproxyPort` + 冲突校验/重置、`testUrl`、`unifiedDelay`、`delayTestTimeout`、`authentication` 账密、`closeConnections`（切节点自动断连）、`hosts` Map、`appendSystemDns`、`globalUa`、`checkCertificate`、`trafficStatistics`/`onlyStatisticsProxy`、`openLogs` 持久化开关。<br>*(架构有意剥离外控字段；桌面启动项/Android 通知不适用)* |
-| `config/network.dart` | 部分实现 | 已实现：`TUN` 开关、`System Proxy` 开关。<br>**缺失**：`pacMode`/`pacScript`、`bypassDomain`、`interfaceNameMode`/`interfaceName`、`disableKeepAlive`/`keepAliveIdle`/`keepAliveInterval`、`routingMark`（Linux fwmark）。*(Android VPN / Windows Loopback 不适用)* |
-| `config/tun.dart`（14 项） | 完全缺失 | `mtu`、`congestionController`、`strictRoute`、`routeAddress`、`routeExcludeAddress`、`dnsHijack`、`udpTimeout`、`disableIcmpForwarding`、`includeInterface`、`excludeInterface`、`includeUid`、`excludeUid`、`excludeSrcPort`、`excludeDstPort` |
-| `config/dns.dart`（31 项） | 配置完全缺失 | `cordtui` 仅有清缓存与主动 DNS 查询/记录（`views/tools.rs:1010-1174`）。<br>**缺失全部 31 项覆写**：选项 12 项（`enable`/`listen`/`listenRoutingMark`/`useHosts`/`useSystemHosts`/`ipv6`/`ipv6Timeout`/`respectRules`/`preferH3`/`cacheAlgorithm`/`cacheMaxSize`/`enhancedMode`）、Fake-IP 5 项（`fakeIpRange`/`fakeIpRange6`/`fakeIpFilter`/`fakeIpFilterMode`/`fakeIpTtl`）、Nameserver 9 项（`defaultNameserver`/`nameserverPolicy`/`nameserver`/`fallback`/`fallbackLazyQuery`/`proxyServerNameserver`/`proxyServerNameserverPolicy`/`directNameserver`/`directNameserverFollowPolicy`）、Fallback Filter 5 项（`geoip`/`geoipCode`/`geosite`/`ipcidr`/`domain`） |
-| `config/sniffer.dart`（11 项） | 完全缺失 | `enable`、`overrideDest`、`forceDnsMapping`、`parsePureIp`、`forceDomain`、`skipDomain`、`skipSrcAddress`、`skipDstAddress`、`sniffHttp`/`sniffTls`/`sniffQuic` |
-| `config/ntp.dart`（6 项） | 完全缺失 | `enable`、`server`、`port`、`interval`、`dialerProxy`、`writeToSystem` |
-| `config/override.dart` | 完全缺失 | 按需选择性键覆写框架（增删单键 + YAML 快速编辑 + 校验问题横幅） |
+| `config/general.dart` + `general/overrides.dart` + `general/port_form.dart` | 部分实现 | 已补多端口、冲突校验、重置、认证、测速及 hosts 等覆写。统计和日志持久化开关待补 |
+| `config/network.dart` | 部分实现 | 已补接口、路由标记等覆写，桌面 PAC 配置不在本阶段范围 |
+| `config/tun.dart`（14 项） | 已实现 | 支持独立配置覆写和重置 |
+| `config/dns.dart`（31 项） | 已实现 | 支持独立配置覆写和重置 |
+| `config/sniffer.dart`（11 项） | 已实现 | 支持独立配置覆写和重置 |
+| `config/ntp.dart`（6 项） | 已实现 | 支持独立配置覆写和重置 |
+| `config/override.dart` | 已实现 | 按键覆写、重置及原始 YAML 编辑 |
 | `config/rules.dart` | 部分实现 | 已有运行态规则列表/搜索/启禁用；缺持久化的自定义规则增删改/预设/多选批删/拖拽排序 |
-| `config/providers.dart` | 部分实现 | 已有列表/单条更新/代理集健康检查；缺新建/批量 URL 或文件导入/预览 `.mrs`/`dumpRules`/改配置/删除引用检查/排序 |
+| `config/providers.dart` | 部分实现 | 支持新建、批量导入 YAML、更新、代理集健康检查与文件规则集预览（含 .mrs）。待补编辑、删除引用检查与排序 |
 | `config/scripts.dart` | 完全缺失 | 脚本新建/编辑 JS 代码、URL/文件导入、同步、改 URL、删除、排序 |
 | `config/filters.dart` | 完全缺失 | 节点正则筛选器增删改/正则校验/排序 |
 | `config/icon_sets.dart` | 不适用 | 远程图形图标包（终端使用内置单宽符号集避免错位） |
@@ -185,8 +185,8 @@
 
 | FlClash 页面 | 状态 | 说明与主要缺口 |
 | :--- | :--- | :--- |
-| `resources.dart` | 部分实现 | 缺 `geoAutoUpdate` 开关与间隔、Geo 分项（`MMDB`/`ASN`/`GEOSITE`）体积/时间/单项更新/URL 编辑与重置、跨类型「全部更新」、复制链接、脚本/MITM 模块远程同步 |
-| `logs.dart` | 部分实现 | 已实现按需订阅/暂停/搜索/清空/最小级别筛选；缺 `All` 与精确单级别 Tab、导出日志到文件、日志页内切换内核日志级别（当前在 `Tools -> Network`）、独立 `source` 列、路由日志解析着色、单条详情弹窗与复制 |
+| `resources.dart` | 部分实现 | 支持 Geo 分项、自动更新、URL 覆写与全部更新。待补链接复制及脚本和模块同步 |
+| `logs.dart` | 部分实现 | 支持精确筛选、最低订阅级别、内核级别、路由着色、详情与导出。待补来源列和复制 |
 | `backup_and_restore.dart` | 完全缺失 | `render_backup`（`views/tools.rs:2157-2301`）仅含配置状态、订阅自动更新间隔与快捷按钮；无本地归档备份/恢复、无 WebDAV 配置/连通测试/备份恢复、无恢复范围与策略选择 |
 | `theme.dart` / `theme_color.dart` / `theme_summary.dart` | 部分实现 / 完全缺失 | 仅静态展示暖碳琥珀色块（`views/tools.rs:2024-2080`）；缺亮暗/纯黑 OLED 模式、预设色板切换、自定义色/Hex、`ColorStyle`、重置。（毛玻璃/动画/悬浮底栏/动态壁纸取色不适用） |
 | `theme_preview.dart` / `theme_text_scale.dart` / `font_family.dart` / `access.dart` | 不适用 | 桌面/移动端图形缩略预览、字号缩放、字体选择、Android 分应用控制 |
@@ -231,10 +231,10 @@
   - 交付：`list` 折叠分组视图、布局密度/卡片尺寸、隐藏超时节点、策略组溢出下拉菜单、鼠标点击延迟数字单测速、测速 `queued` 排队态。
 
 ### P2 — 高级内核覆写与资源管理
-- [ ] **FC-9 — `Tools -> General` 与 `Network`/`TUN`/`DNS`/`Sniffer`/`NTP` 覆写子页**
+- [x] **FC-9 — `Tools -> General` 与 `Network`/`TUN`/`DNS`/`Sniffer`/`NTP` 覆写子页**
   - 范围：`profile-store` / `cordd` / `backend-daemon` / `tui`。
   - 交付：通用设置（多端口/冲突校验/重置、`testUrl`、`unifiedDelay`、`delayTestTimeout`、`authentication`、`closeConnections`、`hosts`、`appendSystemDns`、`globalUa`、`checkCertificate`）及基于统一覆写框架的 `TUN`（14 项）、`DNS`（31 项）、`Sniffer`（11 项）、`NTP`（6 项）和 YAML 快速编辑。
-- [ ] **FC-10 — `Resources` / `Logs` / `Traffic` 深度补齐**
+- [x] **FC-10 — `Resources` / `Logs` / `Traffic` 深度补齐**
   - 范围：`domain` / `cordd` / `backend-daemon` / `tui`。
   - 交付：Geo 分项信息与自动更新间隔/URL 编辑、Provider 新建/导入/`.mrs` 预览、日志导出/精确级别/路由着色/详情弹窗、流量页单柱点击下钻/全量搜索/`UsageDetailSheet` 交叉明细。
 - [ ] **FC-11 — `Profiles` `extend/*` 与 `custom/*` 进阶编排**

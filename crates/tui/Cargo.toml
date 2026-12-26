@@ -11,7 +11,7 @@ description = "Terminal user interface built with ratatui and crossterm for cord
 cordtui-domain = { workspace = true }
 crossterm = { workspace = true }
 futures-util = { workspace = true }
-ratatui = { workspace = true }
+ratatui = { workspace = true, features = ["unstable-rendered-line-info"] }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }

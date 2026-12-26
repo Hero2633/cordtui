@@ -7,7 +7,7 @@
 - **项目名称**：`cordtui`（独立开源项目，`GPL-3.0-or-later`，与 Concord 及 FlClash 官方无隶属关系）。
 - **目标场景**：无头 Linux Server 终端代理客户端（Rust + `ratatui` + `crossterm` + `tokio`），驱动上游 Concord 内核，提供键盘快捷键 + 鼠标点击/滚轮 + 命令面板体验。
 - **单一架构**：`systemd` 托管 `cordd` 守护进程，经 Concord 原生 IPC / JSON-RPC 2.0 驱动受托管 `concord` 子进程，并通过 `/run/cordtui/ctl.sock` Unix Socket 向 `cordtui` 终端客户端提供控制面（零配置开箱即用、内置订阅定时更新、24h 持久化流量账本、实时 DNS 流、精确内核运行时长、引擎热启停、原生探针、MITM 与 Tailnet）。
-- **当前阶段**：**Phase 4 P0/P1（`FC-1` ~ `FC-8`）已完成并合入 `main`**（基于单一 `cordd` 守护进程架构的 7-crate Workspace，已补齐 MITM 5 子页、本地备份恢复、Tailscale 运维与 Ping、慢 RPC 超时分离、Requests HTTP 页签与详情面板、Profiles 编辑/预览/排序/导出、Dashboard 详情弹窗与释放内存、Proxies 列表视图与交互增强）。后续推进 `FC-9` ~ `FC-12` 请核对 [docs/flclash-parity-gaps.md](docs/flclash-parity-gaps.md)、[docs/roadmap.md](docs/roadmap.md) 与 [docs/concord-protocol.md](docs/concord-protocol.md)。
+- **当前阶段**：Phase 4 的 FC-1 至 FC-9 已合入 `main`。FC-10 已完成资源管理、日志与流量下钻，下一步为 FC-11 配置编排和 FC-12 个性化。详见 [差距矩阵](docs/flclash-parity-gaps.md)、[路线图](docs/roadmap.md) 与 [协议](docs/concord-protocol.md)。
 
 ## 2. 新 Agent 按需阅读路径
 

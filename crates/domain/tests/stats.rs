@@ -352,6 +352,32 @@ fn ledger_deduplicates_increments_tracks_closed_and_ranks_dimensions() {
     assert_eq!(report.direct_bytes, 200);
     assert_eq!(report.proxy_ratio_percent, 80);
 
+    let bucket = ledger.report_for_bucket(TrafficRange::Day, 0, Some(14), t2);
+    assert_eq!(bucket.buckets, report.buckets);
+    assert_eq!(bucket.total_bytes, 800);
+    assert_eq!(bucket.all_apps.len(), 2);
+    let detail = ledger.detail_report(
+        TrafficDimension::Apps,
+        "curl",
+        TrafficRange::Day,
+        0,
+        Some(14),
+        t2,
+    );
+    assert_eq!(detail.total_bytes, 600);
+    assert_eq!(detail.related_primary[0].name, "api.example.com");
+    assert_eq!(detail.related_secondary[0].name, "HK-01");
+    let other = ledger.detail_report(
+        TrafficDimension::Apps,
+        "curl",
+        TrafficRange::Day,
+        0,
+        Some(15),
+        t2,
+    );
+    assert_eq!(other.total_bytes, 0);
+    assert!(other.related_primary.is_empty());
+
     // 三榜校验
     assert_eq!(report.total_app_count, 3);
     assert_eq!(

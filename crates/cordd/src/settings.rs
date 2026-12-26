@@ -17,6 +17,12 @@ pub struct PersistentSettings {
     path: PathBuf,
     inner: Arc<RwLock<DaemonSettings>>,
     interval_tx: Arc<watch::Sender<u64>>,
+    settings_tx: Arc<watch::Sender<DaemonSettings>>,
+}
+
+fn sanitize_settings(mut settings: DaemonSettings) -> DaemonSettings {
+    settings.geo_update_interval_hours = settings.geo_update_interval_hours.clamp(1, 720);
+    settings
 }
 
 impl PersistentSettings {
@@ -25,6 +31,7 @@ impl PersistentSettings {
     pub fn load_or_default(path: PathBuf, default_update_interval_secs: u64) -> Self {
         let fallback = DaemonSettings {
             subscription_update_interval_secs: default_update_interval_secs,
+            ..DaemonSettings::default()
         };
         let loaded = match std::fs::symlink_metadata(&path) {
             Ok(meta) if meta.file_type().is_symlink() || meta.is_dir() => {
@@ -72,11 +79,14 @@ impl PersistentSettings {
             }
         };
 
+        let loaded = sanitize_settings(loaded);
         let (interval_tx, _) = watch::channel(loaded.subscription_update_interval_secs);
+        let (settings_tx, _) = watch::channel(loaded);
         Self {
             path,
             inner: Arc::new(RwLock::new(loaded)),
             interval_tx: Arc::new(interval_tx),
+            settings_tx: Arc::new(settings_tx),
         }
     }
 
@@ -96,8 +106,14 @@ impl PersistentSettings {
         self.interval_tx.subscribe()
     }
 
+    /// 订阅完整守护进程设置变更（含 Geo 自动更新开关与间隔）。
+    pub fn subscribe_settings(&self) -> watch::Receiver<DaemonSettings> {
+        self.settings_tx.subscribe()
+    }
+
     /// 原子落盘并刷新内存状态与调度器通知。
     pub async fn set(&self, settings: DaemonSettings) -> std::io::Result<()> {
+        let settings = sanitize_settings(settings);
         let payload = serde_json::to_vec_pretty(&settings)
             .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
         let path = self.path.clone();
@@ -111,6 +127,7 @@ impl PersistentSettings {
         let _ = self
             .interval_tx
             .send(settings.subscription_update_interval_secs);
+        let _ = self.settings_tx.send(settings);
         Ok(())
     }
 
@@ -135,12 +152,14 @@ impl PersistentSettings {
         .await
         .map_err(std::io::Error::other)??;
 
+        let parsed = sanitize_settings(parsed);
         if let Ok(mut guard) = self.inner.write() {
             *guard = parsed;
         }
         let _ = self
             .interval_tx
             .send(parsed.subscription_update_interval_secs);
+        let _ = self.settings_tx.send(parsed);
         Ok(parsed)
     }
 }

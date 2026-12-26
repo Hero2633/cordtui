@@ -827,6 +827,7 @@ async fn end_to_end_handshake_bootstrap_resync_multiclient_streams_and_ledger_pe
         CtlRequest::TrafficReport {
             range: TrafficRange::Day,
             period_offset: 0,
+            bucket_index: None,
         },
     )
     .await
@@ -1104,6 +1105,7 @@ async fn corrupted_ledger_falls_back_cleanly_and_cli_paths_resolve_system_layout
     settings_store
         .set(DaemonSettings {
             subscription_update_interval_secs: 21_600,
+            ..DaemonSettings::default()
         })
         .await
         .expect("persist settings");
@@ -1235,6 +1237,7 @@ async fn daemon_hub_backup_export_inspect_restore_syncs_settings_watch() {
         .handle_request(CtlRequest::SetDaemonSettings {
             settings: cordtui_domain::DaemonSettings {
                 subscription_update_interval_secs: 21_600,
+                ..cordtui_domain::DaemonSettings::default()
             },
         })
         .await
@@ -1266,6 +1269,7 @@ async fn daemon_hub_backup_export_inspect_restore_syncs_settings_watch() {
         .handle_request(CtlRequest::SetDaemonSettings {
             settings: cordtui_domain::DaemonSettings {
                 subscription_update_interval_secs: 86_400,
+                ..cordtui_domain::DaemonSettings::default()
             },
         })
         .await
@@ -1404,5 +1408,35 @@ async fn config_overrides_rpc_persists_losslessly_and_returns_reload_warning_wit
     assert!(!raw_saved.overrides.raw_yaml.contains("external-controller"));
     assert!(!raw_saved.overrides.raw_yaml.contains("s3cr3t"));
 
+    let fragment =
+        "rule-providers:\n  sample: {type: inline, behavior: domain, payload: [example.com]}";
+    let CtlResponse::ConfigOverrideSaved(saved) = hub
+        .handle_request(CtlRequest::ImportProviderYaml {
+            raw_yaml: fragment.into(),
+        })
+        .await
+    else {
+        panic!("provider import failed")
+    };
+    assert_eq!(saved.overrides.general.mixed_port, Some(7891));
+    assert!(saved.overrides.raw_yaml.contains("sample"));
+    for invalid in [
+        fragment,
+        "mixed-port: 8080",
+        "proxy-providers: {bad: {type: file, path: ../file}}",
+        "rule-providers: {empty: {}}",
+    ] {
+        assert!(matches!(
+            hub.handle_request(CtlRequest::ImportProviderYaml {
+                raw_yaml: invalid.into()
+            })
+            .await,
+            CtlResponse::Error(_)
+        ));
+    }
+    assert_eq!(
+        std::fs::read_to_string(config_dir.join("overrides.yaml")).unwrap(),
+        saved.overrides.raw_yaml
+    );
     let _ = std::fs::remove_dir_all(&base_dir);
 }

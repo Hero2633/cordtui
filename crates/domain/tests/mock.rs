@@ -421,6 +421,7 @@ async fn daemon_mock_methods_and_streams() -> Result<(), BackendError> {
 
     let settings = DaemonSettings {
         subscription_update_interval_secs: 21_600,
+        ..DaemonSettings::default()
     };
     daemon.set_daemon_settings(settings).await?;
     assert_eq!(daemon.daemon_settings().await?, settings);

@@ -157,7 +157,7 @@ impl EffectExecutor {
                     self.spawn_recent_dns_load(crate::state::MAX_DNS_RECORDS);
                 }
                 if caps.supports_persistent_traffic {
-                    self.spawn_traffic_report_load(TrafficRange::Day, 0);
+                    self.spawn_traffic_report_load(TrafficRange::Day, 0, None);
                 }
                 if caps.supports_tailnet {
                     self.spawn_tailnet_status_load();
@@ -549,12 +549,62 @@ impl EffectExecutor {
                         .await;
                 });
             }
+            Effect::PreviewRuleProvider { name } => {
+                let backend = Arc::clone(&self.backend);
+                let tx = self.event_tx.clone();
+                tokio::spawn(async move {
+                    let result = backend.preview_rule_provider(&name).await;
+                    let _ = tx.send(BackendEvent::RuleSetPreviewLoaded(result)).await;
+                });
+            }
             Effect::UpdateGeo => {
                 let backend = Arc::clone(&self.backend);
                 let tx = self.event_tx.clone();
                 tokio::spawn(async move {
                     let result = backend.update_geo().await;
                     let _ = tx.send(BackendEvent::GeoUpdated(result)).await;
+                    if let Ok(status) = backend.geo_status().await {
+                        let _ = tx.send(BackendEvent::GeoStatusLoaded(Ok(status))).await;
+                    }
+                });
+            }
+            Effect::LoadGeoStatus => {
+                let backend = Arc::clone(&self.backend);
+                let tx = self.event_tx.clone();
+                tokio::spawn(async move {
+                    let result = backend.geo_status().await;
+                    let _ = tx.send(BackendEvent::GeoStatusLoaded(result)).await;
+                });
+            }
+            Effect::UpdateGeoItem(kind) => {
+                let backend = Arc::clone(&self.backend);
+                let tx = self.event_tx.clone();
+                tokio::spawn(async move {
+                    let result = backend.update_geo_item(kind).await;
+                    let _ = tx.send(BackendEvent::GeoItemUpdated { kind, result }).await;
+                    if let Ok(status) = backend.geo_status().await {
+                        let _ = tx.send(BackendEvent::GeoStatusLoaded(Ok(status))).await;
+                    }
+                });
+            }
+            Effect::SetGeoUrlOverride { kind, url } => {
+                let backend = Arc::clone(&self.backend);
+                let tx = self.event_tx.clone();
+                tokio::spawn(async move {
+                    let result = backend.set_geo_url_override(kind, url).await;
+                    let _ = tx.send(BackendEvent::GeoUrlUpdated { kind, result }).await;
+                });
+            }
+            Effect::ExportLogs { path, entries } => {
+                let tx = self.event_tx.clone();
+                tokio::spawn(async move {
+                    let result = tokio::task::spawn_blocking(move || {
+                        export_logs_to_file_safe(std::path::Path::new(&path), &entries)
+                            .map(|()| path)
+                    })
+                    .await
+                    .unwrap_or_else(|err| Err(format!("export task failed: {err}")));
+                    let _ = tx.send(BackendEvent::LogsExported(result)).await;
                 });
             }
             Effect::LoadRuntimeInfo => {
@@ -586,8 +636,31 @@ impl EffectExecutor {
             Effect::LoadTrafficReport {
                 range,
                 period_offset,
+                bucket_index,
             } => {
-                self.spawn_traffic_report_load(range, period_offset);
+                self.spawn_traffic_report_load(range, period_offset, bucket_index);
+            }
+            Effect::LoadTrafficItemDetail {
+                dimension,
+                name,
+                range,
+                period_offset,
+                bucket_index,
+            } => {
+                let backend = Arc::clone(&self.backend);
+                let tx = self.event_tx.clone();
+                tokio::spawn(async move {
+                    let result = backend
+                        .traffic_item_detail(dimension, &name, range, period_offset, bucket_index)
+                        .await;
+                    let _ = tx
+                        .send(BackendEvent::TrafficItemDetailLoaded {
+                            dimension,
+                            name,
+                            result,
+                        })
+                        .await;
+                });
             }
             Effect::LoadTailnetStatus => {
                 self.spawn_tailnet_status_load();
@@ -860,6 +933,14 @@ impl EffectExecutor {
                         .save_config_overrides(*overrides)
                         .await
                         .map(Box::new);
+                    let _ = tx.send(BackendEvent::ConfigOverridesSaved(result)).await;
+                });
+            }
+            Effect::ImportProviderYaml(raw_yaml) => {
+                let backend = Arc::clone(&self.backend);
+                let tx = self.event_tx.clone();
+                tokio::spawn(async move {
+                    let result = backend.import_provider_yaml(raw_yaml).await.map(Box::new);
                     let _ = tx.send(BackendEvent::ConfigOverridesSaved(result)).await;
                 });
             }
@@ -1283,15 +1364,27 @@ impl EffectExecutor {
         });
     }
 
-    fn spawn_traffic_report_load(&self, range: TrafficRange, period_offset: i32) {
+    fn spawn_traffic_report_load(
+        &self,
+        range: TrafficRange,
+        period_offset: i32,
+        bucket_index: Option<usize>,
+    ) {
         let backend = Arc::clone(&self.backend);
         let tx = self.event_tx.clone();
         tokio::spawn(async move {
-            let result = backend.traffic_report(range, period_offset).await;
+            let result = if bucket_index.is_some() {
+                backend
+                    .traffic_report_bucket(range, period_offset, bucket_index)
+                    .await
+            } else {
+                backend.traffic_report(range, period_offset).await
+            };
             let _ = tx
                 .send(BackendEvent::TrafficReportLoaded {
                     range,
                     period_offset,
+                    bucket_index,
                     result,
                 })
                 .await;
@@ -1542,4 +1635,104 @@ async fn forward_stream<T, F>(
             }
         }
     }
+}
+
+/// 将筛选后的运行日志安全导出到本地文件：
+/// - 严禁 `..` 目录穿越组件；
+/// - 拒绝父目录或目标路径为符号链接 / 目录；
+/// - Unix 平台以 `0600` 权限落盘，保护日志中的主机与连接上下文隐私。
+pub fn export_logs_to_file_safe(
+    path: &std::path::Path,
+    entries: &[cordtui_domain::LogEntry],
+) -> Result<(), String> {
+    use std::io::Write;
+    #[cfg(unix)]
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+    if path.as_os_str().is_empty() {
+        return Err("export path must not be empty".to_owned());
+    }
+    if path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err("export path must not contain '..' parent directory components".to_owned());
+    }
+
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        match std::fs::symlink_metadata(parent) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.is_dir() {
+                    return Err("refusing symlink or non-directory export parent".to_owned());
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("failed to create export directory: {e}"))?;
+            }
+            Err(err) => return Err(format!("failed to stat export directory: {err}")),
+        }
+    }
+
+    if path.try_exists().map_err(|err| err.to_string())? {
+        return Err("export target exists".into());
+    }
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| "invalid export file name".to_owned())?;
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let tmp_path = parent.join(format!(".{file_name}.{}.{nonce}.tmp", std::process::id()));
+
+    let mut content = String::new();
+    for entry in entries {
+        if let Some(ts) = &entry.timestamp_rfc3339 {
+            content.push_str(ts);
+            content.push(' ');
+        }
+        content.push('[');
+        content.push_str(entry.level.as_str().to_ascii_uppercase().as_str());
+        content.push_str("] ");
+        content.push_str(&entry.message);
+        content.push('\n');
+    }
+
+    let write_res = (|| -> Result<(), String> {
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            opts.mode(0o600);
+        }
+        let mut file = opts
+            .open(&tmp_path)
+            .map_err(|err| format!("failed to create temp export file: {err}"))?;
+        #[cfg(unix)]
+        {
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))
+                .map_err(|err| format!("failed to set 0600 permissions: {err}"))?;
+        }
+        file.write_all(content.as_bytes())
+            .map_err(|err| format!("failed to write exported logs: {err}"))?;
+        file.sync_all()
+            .map_err(|err| format!("failed to sync exported logs: {err}"))?;
+        Ok(())
+    })();
+
+    if let Err(err) = write_res {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+
+    // 创建目标时不能覆盖并发创建的文件或用户已有的日志。
+    let result =
+        std::fs::hard_link(&tmp_path, path).map_err(|err| format!("failed to publish logs: {err}"));
+    let _ = std::fs::remove_file(&tmp_path);
+    result
 }

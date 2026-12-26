@@ -17,7 +17,9 @@ use crate::model::*;
 use crate::profile::{
     ProfileEntry, ProfileExportResult, ProfilePatch, ProfilePreview, ProfileValidationReport,
 };
-use crate::stats::{DnsQueryRecord, TrafficRange, TrafficStatsReport};
+use crate::stats::{
+    DnsQueryRecord, TrafficDetailReport, TrafficDimension, TrafficRange, TrafficStatsReport,
+};
 
 /// 控制面协议版本号（随破坏性变更递增）。
 pub const CTL_PROTOCOL_VERSION: u32 = 1;
@@ -90,6 +92,11 @@ fn static_capability_label(capability: &str) -> &'static str {
         "recent dns queries" => "recent dns queries",
         "proxy watch" => "proxy watch",
         "persistent traffic report" => "persistent traffic report",
+        "traffic detail report" => "traffic detail report",
+        "geo status" => "geo status",
+        "geo update item" => "geo update item",
+        "geo url override" => "geo url override",
+        "rule provider preview" => "rule provider preview",
         "tailnet" => "tailnet",
         "tailnet watch" => "tailnet watch",
         "tailnet exit node" => "tailnet exit node",
@@ -272,7 +279,18 @@ pub enum CtlRequest {
     UpdateRuleProvider {
         name: String,
     },
+    PreviewRuleProvider {
+        name: String,
+    },
     UpdateGeo,
+    GeoStatus,
+    UpdateGeoItem {
+        kind: GeoAssetKind,
+    },
+    SetGeoUrlOverride {
+        kind: GeoAssetKind,
+        url: Option<String>,
+    },
     DnsQuery {
         name: String,
         record_type: String,
@@ -294,6 +312,16 @@ pub enum CtlRequest {
     TrafficReport {
         range: TrafficRange,
         period_offset: i32,
+        #[serde(default)]
+        bucket_index: Option<usize>,
+    },
+    TrafficItemDetail {
+        dimension: TrafficDimension,
+        name: String,
+        range: TrafficRange,
+        period_offset: i32,
+        #[serde(default)]
+        bucket_index: Option<usize>,
     },
     TailnetStatus,
     SetTailnetExitNode {
@@ -361,6 +389,9 @@ pub enum CtlRequest {
     GetConfigOverrides,
     SaveConfigOverrides {
         overrides: Box<ConfigOverrides>,
+    },
+    ImportProviderYaml {
+        raw_yaml: String,
     },
     SaveRawOverridesYaml {
         raw_yaml: String,
@@ -431,6 +462,8 @@ pub enum CtlResponse {
     Connections(ConnectionSnapshot),
     Rules(Vec<RuleItem>),
     Providers(ProviderCatalog),
+    GeoStatus(GeoStatus),
+    RuleSetPreview(RuleSetPreview),
     DnsQuery(DnsQueryResult),
     ExitIp(ExitIpInfo),
     ServiceProbe(ServiceProbeResult),
@@ -440,6 +473,7 @@ pub enum CtlResponse {
     CaptureOverview(CaptureOverview),
     RecentDnsQueries(Vec<DnsQueryRecord>),
     TrafficReport(TrafficStatsReport),
+    TrafficItemDetail(TrafficDetailReport),
     TailnetStatus(TailnetStatus),
     TailnetConfig(TailnetConfig),
     TailnetPing(TailnetPingResult),
@@ -603,6 +637,25 @@ mod tests {
             CtlRequest::TrafficReport {
                 range: TrafficRange::Week,
                 period_offset: -1,
+                bucket_index: Some(2),
+            },
+            CtlRequest::TrafficItemDetail {
+                dimension: TrafficDimension::Apps,
+                name: "curl".into(),
+                range: TrafficRange::Day,
+                period_offset: 0,
+                bucket_index: None,
+            },
+            CtlRequest::GeoStatus,
+            CtlRequest::UpdateGeoItem {
+                kind: GeoAssetKind::Mmdb,
+            },
+            CtlRequest::SetGeoUrlOverride {
+                kind: GeoAssetKind::Geosite,
+                url: Some("https://example.com/geosite.dat".into()),
+            },
+            CtlRequest::PreviewRuleProvider {
+                name: "direct-rules".into(),
             },
             CtlRequest::SetTailnetExitNode {
                 node: Some("exit-node-1".into()),
@@ -643,6 +696,8 @@ mod tests {
             CtlRequest::SetDaemonSettings {
                 settings: DaemonSettings {
                     subscription_update_interval_secs: 21_600,
+                    geo_auto_update: true,
+                    geo_update_interval_hours: 12,
                 },
             },
             CtlRequest::CoreMemoryDetail,
@@ -724,6 +779,8 @@ mod tests {
             }),
             CtlResponse::DaemonSettings(DaemonSettings {
                 subscription_update_interval_secs: 43_200,
+                geo_auto_update: false,
+                geo_update_interval_hours: 24,
             }),
             CtlResponse::CoreMemoryDetail(Box::new(CoreMemoryDetail {
                 rss_bytes: 64 * 1024 * 1024,

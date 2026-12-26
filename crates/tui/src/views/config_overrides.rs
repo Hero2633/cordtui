@@ -1779,8 +1779,10 @@ pub fn render_edit_override_modal(
 }
 
 /// 渲染 `overrides.yaml` 原始 YAML 多行快速编辑与校验弹窗。
+#[allow(clippy::too_many_arguments)]
 pub fn render_edit_yaml_modal(
     frame: &mut Frame<'_>,
+    providers_only: bool,
     full_area: Rect,
     content: &str,
     scroll: usize,
@@ -1802,11 +1804,19 @@ pub fn render_edit_yaml_modal(
 
     frame.render_widget(
         Paragraph::new(Span::styled(
-            t(
-                lang,
-                "overrides.yaml 快速编辑（外部控制器键将自动剥离）",
-                "overrides.yaml Quick Editor (controller keys auto-stripped)",
-            ),
+            if providers_only {
+                t(
+                    lang,
+                    "新增集合 YAML (proxy-providers / rule-providers)",
+                    "Add providers (proxy-providers / rule-providers)",
+                )
+            } else {
+                t(
+                    lang,
+                    "overrides.yaml 快速编辑（外部控制器键将自动剥离）",
+                    "overrides.yaml Quick Editor (controller keys auto-stripped)",
+                )
+            },
             theme::heading_style(),
         ))
         .style(theme::modal_style()),

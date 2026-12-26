@@ -1,7 +1,9 @@
 use anyhow::{Context, Result};
 use clap::Parser;
 use cordtui_cordd::cli::{Cli, CorddPaths};
-use cordtui_cordd::core_manager::{CoreManager, spawn_ledger_flusher, spawn_subscription_updater};
+use cordtui_cordd::core_manager::{
+    CoreManager, spawn_geo_updater, spawn_ledger_flusher, spawn_subscription_updater,
+};
 use cordtui_cordd::hub::DaemonHub;
 use cordtui_cordd::server::CtlServer;
 use tokio_util::sync::CancellationToken;
@@ -43,6 +45,7 @@ async fn main() -> Result<()> {
         hub.subscribe_update_interval(),
         shutdown.clone(),
     );
+    let geo_updater = spawn_geo_updater(hub.clone(), hub.subscribe_settings(), shutdown.clone());
 
     let core_manager = CoreManager::new(cli.concord_bin.clone(), hub.clone(), shutdown.clone());
     let core_task = tokio::spawn(core_manager.run());
@@ -62,6 +65,7 @@ async fn main() -> Result<()> {
     let _ = core_task.await;
     let _ = flusher.await;
     let _ = updater.await;
+    let _ = geo_updater.await;
 
     // 3. 兜底再落一次账本，避免收尾瞬间流样本丢失
     if let Err(err) = hub.ledger().flush_if_dirty().await {

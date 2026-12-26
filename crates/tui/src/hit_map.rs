@@ -3,7 +3,9 @@
 
 use std::time::{Duration, Instant};
 
-use cordtui_domain::{LogLevel, RestoreStrategy, TrafficRange, TunnelMode, UiLanguage};
+use cordtui_domain::{
+    GeoAssetKind, LogLevel, RestoreStrategy, TrafficRange, TunnelMode, UiLanguage,
+};
 use ratatui::layout::Rect;
 
 use crate::action::{
@@ -29,6 +31,7 @@ pub enum ScrollRegion {
     ToolsNetwork,
     ToolsRules,
     ToolsProviders,
+    ToolsGeo,
     ToolsLogs,
     ToolsTailnetPeers,
     ToolsTailnetSettings,
@@ -162,11 +165,18 @@ pub enum MouseTarget {
     ConnectionRow(usize),
     DnsRecordRow(usize),
 
-    /// Traffic 页面周期分段胶囊、翻页按钮与排行明细入口。
+    /// Traffic 页面周期分段胶囊、翻页按钮、单柱下钻与排行明细入口。
     TrafficRangeOption(TrafficRange),
     TrafficPeriodPrev,
     TrafficPeriodNext,
+    TrafficBucketBar(usize),
+    TrafficClearBucketButton,
     TrafficRankDetailButton(TrafficRankDimension),
+    TrafficRankItemRow {
+        dimension: TrafficRankDimension,
+        name: String,
+    },
+    TrafficRankModalRow(usize),
 
     /// Tools 分组主菜单与二级子页交互目标。
     ToolsBackButton,
@@ -179,6 +189,15 @@ pub enum MouseTarget {
     ToolsProviderRow(usize),
     ToolsProviderUpdate(usize),
     ToolsProviderHealthcheck(usize),
+    ToolsProviderEditor(bool),
+    ToolsProviderPreview(usize),
+    ToolsUpdateAllResourcesButton,
+    ToolsGeoRow(usize),
+    ToolsGeoUpdate(GeoAssetKind),
+    ToolsGeoEditUrl(GeoAssetKind),
+    ToolsGeoResetUrl(GeoAssetKind),
+    ToolsGeoToggleAutoUpdate,
+    ToolsGeoCycleInterval,
     ToolsFlushCacheButton,
     ToolsFlushDnsButton,
     ToolsFlushFakeipButton,
@@ -188,6 +207,10 @@ pub enum MouseTarget {
 
     /// Tools -> Logs 页面级别直选胶囊与操作按钮。
     LogLevelFilter(LogLevel),
+    LogExactLevelFilter(Option<LogLevel>),
+    LogsCoreLevelButton,
+    LogsExportButton,
+    LogEntryRow(usize),
     LogsPauseButton,
     LogsSearchButton,
     LogsClearButton,
@@ -333,8 +356,18 @@ impl HitMap {
                 MouseTarget::ToolsRuleRow(_) => return Some(ScrollRegion::ToolsRules),
                 MouseTarget::ToolsProviderRow(_)
                 | MouseTarget::ToolsProviderUpdate(_)
-                | MouseTarget::ToolsProviderHealthcheck(_) => {
+                | MouseTarget::ToolsProviderHealthcheck(_)
+                | MouseTarget::ToolsProviderPreview(_) => {
                     return Some(ScrollRegion::ToolsProviders);
+                }
+                MouseTarget::ToolsGeoRow(_)
+                | MouseTarget::ToolsGeoUpdate(_)
+                | MouseTarget::ToolsGeoEditUrl(_)
+                | MouseTarget::ToolsGeoResetUrl(_) => {
+                    return Some(ScrollRegion::ToolsGeo);
+                }
+                MouseTarget::LogEntryRow(_) => {
+                    return Some(ScrollRegion::ToolsLogs);
                 }
                 MouseTarget::ToolsTailnetPeerRow(_) => {
                     return Some(ScrollRegion::ToolsTailnetPeers);

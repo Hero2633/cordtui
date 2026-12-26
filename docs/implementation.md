@@ -26,7 +26,7 @@
 - `auth.rs`：`concord-ipc/1` 双向 HMAC-SHA256 握手（`handshake_initiator` / `handshake_responder`、`HANDSHAKE_TIMEOUT = 5s`、32-hex `SessionToken` 生成与校验、常量时间比对）。
 - `frame.rs`：4 字节小端 `u32` 长度前缀帧读写（`MAX_MESSAGE = 64 MiB`、`MAX_REPLY = 1 GiB`、`WRITE_TIMEOUT = 10s`）。
 - `client.rs`：JSON-RPC 2.0 并发多路复用客户端（`MAX_INFLIGHT = 200`、`DEFAULT_CREDIT = 4`、`DEFAULT_BATCH_MS = 16`、`MAX_BATCH_BYTES = 51_200`）、`$/cancel` 请求与流取消、`$/credit` 背压流（`IpcStream<T>` / `IpcStreamItem<T>`）。
-- `types.rs` & `api.rs`：面向双版本兼容（`v0.1.1+3` 与上游 `main`）的 44 个核心方法强类型 DTO 与方法封装（`SUPPORTED_METHODS`）。
+- `types.rs` & `api.rs`：面向双版本兼容（`v0.1.1+3` 与上游 `main`）的核心方法强类型 DTO 与方法封装（`SUPPORTED_METHODS`）。
 - `process.rs`：`ConcordProcess` 子进程启动与生命周期托管（`0700` 私有目录监听 `0600` Socket、向 `stdin` 写入 `<token>\n` 后关闭 `stdin`、优雅停机与清理超时保护）。
 - `error.rs`：结构化 `IpcError` 与 JSON-RPC 错误码常量（`ERR_CANCELLED`、`ERR_CONFLICT`、`ERR_REJECTED`、`ERR_TIMEOUT`、`ERR_UNAVAILABLE` 等）。
 
