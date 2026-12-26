@@ -1,5 +1,4 @@
-//! 页面 6：工具（Tools — 1:1 复刻 FlClash 分组纯色块菜单 + 二级子页架构）。
-//! - 分组标题（`核心`、`MITM`、`设置`）独立写在纯色块卡片外上方；
+//! 工具中心。分组标题随列表滚动，设置与常规选项优先。
 //! - 单击菜单行或按 `Enter` 进入对应二级子页，`Esc` 或点击顶部 `[ ‹ 返回工具 ]` 返回主菜单；
 //! - `核心 -> 运行日志` 严格按需订阅 `/logs`，进入开启、返回菜单或切离页面立即取消释放。
 
@@ -61,290 +60,193 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map: 
     }
 }
 
-enum MenuVisualLine {
-    GroupHeader(&'static str),
-    Spacer,
-    Divider,
-    MenuItem {
-        index: usize,
-        title: &'static str,
-        subtitle: &'static str,
-    },
-}
-
-/// FlClash 1:1 分组主菜单（顶组资源 + 核心 + MITM + 设置），分组标题写在卡片外上方。
-/// 高度 >= 33 时自动在同组相邻行之间插入 `BG_DIVIDER` 微暗色分隔带，矮屏切回紧凑模式。
 fn render_menu(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map: &mut HitMap) {
+    use crate::state::TOOL_ORDER;
     let lang = state.language;
     hit_map.register(area, MouseTarget::ScrollArea(ScrollRegion::ToolsMenu));
-    let expanded = area.height >= 33;
-
-    let mut lines_spec: Vec<MenuVisualLine> = Vec::with_capacity(32);
-    let push_group = |out: &mut Vec<MenuVisualLine>,
-                      header: &'static str,
-                      items: &[(usize, &'static str, &'static str)]| {
-        out.push(MenuVisualLine::Spacer);
-        out.push(MenuVisualLine::GroupHeader(header));
-        for (pos, &(index, title, subtitle)) in items.iter().enumerate() {
-            if expanded && pos > 0 {
-                out.push(MenuVisualLine::Divider);
-            }
-            out.push(MenuVisualLine::MenuItem {
-                index,
-                title,
-                subtitle,
-            });
-        }
-    };
-
-    // 顶组卡片：资源
-    lines_spec.push(MenuVisualLine::MenuItem {
-        index: 0,
-        title: t(lang, "资源", "Resources"),
-        subtitle: t(
-            lang,
-            "代理集 / 规则集 / 规则管理与 Geo 更新",
-            "Proxy & rule providers, rules, Geo update",
+    let items = [
+        (
+            t(lang, "资源", "Resources"),
+            t(
+                lang,
+                "代理集 / 规则集 / 规则管理与 Geo 更新",
+                "Proxy and rule providers, rules and Geo",
+            ),
         ),
-    });
-
-    // 核心组
-    push_group(
-        &mut lines_spec,
-        t(lang, "核心", "Core"),
-        &[
-            (
-                1,
-                t(lang, "网络", "Network"),
-                t(
-                    lang,
-                    "端口、系统代理、Allow LAN、IPv6、TCP 并发、TUN",
-                    "Ports, System Proxy, Allow LAN, IPv6, TUN",
-                ),
+        (
+            t(lang, "网络", "Network"),
+            t(
+                lang,
+                "端口、系统代理、Allow LAN、IPv6、TCP 并发、TUN",
+                "Ports, System Proxy, Allow LAN, IPv6, TUN",
             ),
-            (
-                2,
-                "DNS",
-                t(
-                    lang,
-                    "清空 DNS / Fake-IP 缓存 + 快捷实时 DNS 查询",
-                    "Flush DNS / Fake-IP cache & live DNS lookup",
-                ),
+        ),
+        (
+            "DNS",
+            t(
+                lang,
+                "清空 DNS / Fake-IP 缓存 + 快捷实时 DNS 查询",
+                "Flush DNS / Fake-IP cache & live DNS lookup",
             ),
-            (
-                3,
-                t(lang, "运行日志", "Logs"),
-                t(
-                    lang,
-                    "实时彩色日志流（按需订阅，离开自动释放）",
-                    "Live colored log stream (on-demand subscription)",
-                ),
+        ),
+        (
+            t(lang, "运行日志", "Logs"),
+            t(
+                lang,
+                "实时彩色日志流（按需订阅，离开自动释放）",
+                "Live colored log stream (on-demand subscription)",
             ),
-            (
-                4,
-                "Tailscale",
-                t(
-                    lang,
-                    "虚拟组网状态与对端节点（取决于内核能力）",
-                    "Mesh network status (depends on core support)",
-                ),
+        ),
+        (
+            "Tailscale",
+            t(
+                lang,
+                "虚拟组网状态与对端节点（取决于内核能力）",
+                "Mesh network status (depends on core support)",
             ),
-        ],
-    );
-
-    // MITM 组（严格 5 项）
-    push_group(
-        &mut lines_spec,
-        "MITM",
-        &[
-            (
-                5,
-                t(lang, "HTTPS 解密", "HTTPS Decrypt"),
-                t(
-                    lang,
-                    "应用层 HTTPS 抓包与报文解密",
-                    "Application-layer HTTPS inspection",
-                ),
+        ),
+        (
+            t(lang, "HTTPS 解密", "HTTPS Decrypt"),
+            t(
+                lang,
+                "应用层 HTTPS 抓包与报文解密",
+                "Application-layer HTTPS inspection",
             ),
-            (
-                6,
-                t(lang, "证书", "Certificate"),
-                t(
-                    lang,
-                    "根 CA 证书状态与信任指引",
-                    "Root CA certificate status",
-                ),
+        ),
+        (
+            t(lang, "证书", "Certificate"),
+            t(
+                lang,
+                "根 CA 证书状态与信任指引",
+                "Root CA certificate status",
             ),
-            (
-                7,
-                t(lang, "模块", "Modules"),
-                t(lang, "抓包脚本与重写模块", "Capture rewrite modules"),
+        ),
+        (
+            t(lang, "模块", "Modules"),
+            t(lang, "抓包脚本与重写模块", "Capture rewrite modules"),
+        ),
+        (
+            t(lang, "主机名", "Hostnames"),
+            t(lang, "MITM 目标主机名白名单", "MITM target hostnames"),
+        ),
+        (
+            t(lang, "选项", "Options"),
+            t(
+                lang,
+                "抓包缓存与过滤策略",
+                "Capture buffer and filter options",
             ),
-            (
-                8,
-                t(lang, "主机名", "Hostnames"),
-                t(lang, "MITM 目标主机名白名单", "MITM target hostnames"),
+        ),
+        (
+            t(lang, "语言", "Language"),
+            t(
+                lang,
+                "即时热切换简体中文 / English",
+                "Switch Chinese / English live",
             ),
-            (
-                9,
-                t(lang, "选项", "Options"),
-                t(
-                    lang,
-                    "抓包缓存与过滤策略",
-                    "Capture buffer and filter options",
-                ),
+        ),
+        (
+            t(lang, "主题", "Theme"),
+            t(
+                lang,
+                "切换色板、OLED 纯黑与今日流量卡片",
+                "Palette, OLED and daily usage card",
             ),
-        ],
-    );
-
-    // 设置组
-    push_group(
-        &mut lines_spec,
-        t(lang, "设置", "Settings"),
-        &[
-            (
-                10,
-                t(lang, "语言", "Language"),
-                t(
-                    lang,
-                    "即时热切换简体中文 / English",
-                    "Switch Chinese / English live",
-                ),
+        ),
+        (
+            t(lang, "快捷键管理", "Keybindings"),
+            t(
+                lang,
+                "设置功能键与 Alt 快捷键",
+                "Configure function keys and Alt shortcuts",
             ),
-            (
-                11,
-                t(lang, "主题", "Theme"),
-                t(
-                    lang,
-                    "切换色板、OLED 纯黑与今日流量卡片",
-                    "Palette, OLED and daily usage card",
-                ),
+        ),
+        (
+            t(lang, "备份与恢复", "Backup & Restore"),
+            t(
+                lang,
+                "订阅自动更新间隔、配置重载与批量更新",
+                "Auto-update interval, reload & batch update",
             ),
-            (
-                12,
-                t(lang, "快捷键管理", "Keybindings"),
-                t(
-                    lang,
-                    "设置功能键与 Alt 快捷键",
-                    "Configure function keys and Alt shortcuts",
-                ),
+        ),
+        (
+            t(lang, "常规", "General"),
+            t(
+                lang,
+                "多端口、统一延迟、鉴权、Hosts、UA 与测速参数",
+                "Ports, unified-delay, auth, hosts, UA & test",
             ),
-            (
-                13,
-                t(lang, "备份与恢复", "Backup & Restore"),
-                t(
-                    lang,
-                    "订阅自动更新间隔、配置重载与批量更新",
-                    "Auto-update interval, reload & batch update",
-                ),
+        ),
+        (
+            "TUN",
+            t(
+                lang,
+                "MTU、拥塞控制、严格路由、UID/网卡/端口（19 项）",
+                "MTU, congestion, strict route, UID/NIC/port filters",
             ),
-            (
-                14,
-                t(lang, "常规", "General"),
-                t(
-                    lang,
-                    "多端口、统一延迟、鉴权、Hosts、UA 与测速参数",
-                    "Ports, unified-delay, auth, hosts, UA & test",
-                ),
+        ),
+        (
+            "Sniffer",
+            t(
+                lang,
+                "域名嗅探、目标覆写、HTTP/TLS/QUIC 端口（11 项）",
+                "Domain sniffer, override-dest, HTTP/TLS/QUIC ports",
             ),
-        ],
-    );
-
-    // 核心覆写组（索引 15..=17，保持 0..=13 原有菜单索引不变）
-    push_group(
-        &mut lines_spec,
-        t(lang, "配置覆写", "Overrides"),
-        &[
-            (
-                15,
-                "TUN",
-                t(
-                    lang,
-                    "MTU、拥塞控制、严格路由、UID/网卡/端口排除（14 项）",
-                    "MTU, congestion, strict route, UID/NIC/port filters",
-                ),
+        ),
+        (
+            "NTP",
+            t(
+                lang,
+                "NTP 服务器、端口、同步间隔与系统时钟写入（6 项）",
+                "NTP server, port, interval & system clock sync",
             ),
-            (
-                16,
-                "Sniffer",
-                t(
-                    lang,
-                    "域名嗅探、目标覆写、HTTP/TLS/QUIC 端口（11 项）",
-                    "Domain sniffer, override-dest, HTTP/TLS/QUIC ports",
-                ),
-            ),
-            (
-                17,
-                "NTP",
-                t(
-                    lang,
-                    "NTP 服务器、端口、同步间隔与系统时钟写入（6 项）",
-                    "NTP server, port, interval & system clock sync",
-                ),
-            ),
-        ],
-    );
-
-    push_group(
-        &mut lines_spec,
-        t(lang, "信息", "Info"),
-        &[(
-            18,
+        ),
+        (
             t(lang, "关于", "About"),
             t(
                 lang,
                 "版本、检查更新与环境变量",
                 "Versions, updates and copyEnv",
             ),
-        )],
-    );
-    // 定位当前选中菜单项对应的可视化行号，保证矮屏滚动时选中项始终在视口内。
-    let selected_visual_row = lines_spec
-        .iter()
-        .position(|item| matches!(item, MenuVisualLine::MenuItem { index, .. } if *index == state.tools.menu_selected))
-        .unwrap_or(0);
-    let viewport_h = usize::from(area.height);
-    let scroll = compute_scroll_offset(
-        selected_visual_row,
-        state.tools.menu_scroll,
-        viewport_h,
-        lines_spec.len(),
-    );
+        ),
+    ];
+    let pos = state.tools.menu_position();
+    let viewport = usize::from(area.height);
+    let scroll = compute_scroll_offset(pos, state.tools.menu_scroll, viewport, items.len());
     state.tools.menu_scroll = scroll;
-
-    for (vis_idx, entry) in lines_spec.iter().skip(scroll).take(viewport_h).enumerate() {
-        let row_rect = Rect::new(area.x, area.y + vis_idx as u16, area.width, 1);
-        match entry {
-            MenuVisualLine::Spacer => {
-                frame.render_widget(Block::default().style(theme::canvas_style()), row_rect);
-            }
-            MenuVisualLine::Divider => {
-                frame.render_widget(Block::default().style(theme::divider_style()), row_rect);
-            }
-            MenuVisualLine::GroupHeader(title) => {
-                frame.render_widget(
-                    Paragraph::new(Span::styled(
-                        format!(" {title}"),
-                        Style::default()
-                            .fg(theme::TEXT_SECONDARY)
-                            .bg(theme::BG_CANVAS)
-                            .add_modifier(Modifier::BOLD),
-                    ))
-                    .style(theme::canvas_style()),
-                    row_rect,
-                );
-            }
-            MenuVisualLine::MenuItem {
-                index,
-                title,
-                subtitle,
-            } => {
-                render_menu_item_row(frame, row_rect, state, *index, title, subtitle, hit_map);
-            }
+    let heading: u16 = if area.width >= 70 { 13 } else { 0 };
+    let mut y = area.y;
+    for (offset, &index) in TOOL_ORDER.iter().enumerate().skip(scroll).take(viewport) {
+        let group = match offset {
+            0..=4 => t(lang, "设置", "Settings"),
+            5..=9 => t(lang, "核心", "Core"),
+            10..=12 => t(lang, "配置覆写", "Overrides"),
+            13..=17 => "MITM",
+            _ => t(lang, "信息", "Info"),
+        };
+        let start = matches!(offset, 0 | 5 | 10 | 13 | 18);
+        if start && viewport >= 24 {
+            y += 1;
         }
+        if start || offset == scroll {
+            frame.render_widget(
+                Paragraph::new(group).style(theme::muted_style()),
+                Rect::new(area.x + 1, y, heading.saturating_sub(1), 1),
+            );
+        }
+        let (title, subtitle) = items[index];
+        render_menu_item_row(
+            frame,
+            Rect::new(area.x + heading, y, area.width - heading, 1),
+            state,
+            index,
+            title,
+            subtitle,
+            hit_map,
+        );
+        y += 1;
     }
 }
-
 fn render_menu_item_row(
     frame: &mut Frame<'_>,
     row_rect: Rect,
@@ -357,11 +259,11 @@ fn render_menu_item_row(
     let lang = state.language;
     let is_sel = index == state.tools.menu_selected;
     let bg = if is_sel {
-        theme::BG_ACTIVE_TINT
+        theme::colors().bg_active_tint
     } else {
-        theme::BG_CARD
+        theme::colors().bg_card
     };
-    let row_style = Style::default().fg(theme::TEXT_PRIMARY).bg(bg);
+    let row_style = Style::default().fg(theme::colors().text_primary).bg(bg);
     frame.render_widget(Block::default().style(row_style), row_rect);
     hit_map.register(row_rect, MouseTarget::ToolsMenuRow(index));
 
@@ -371,7 +273,7 @@ fn render_menu_item_row(
         left_spans.push(theme::accent_bar_span());
         left_spans.push(Span::styled(
             format!(" {} ", icons::ARROW_RIGHT),
-            Style::default().fg(theme::ACCENT).bg(bg),
+            Style::default().fg(theme::colors().accent).bg(bg),
         ));
     } else {
         left_spans.push(Span::styled("    ", row_style));
@@ -384,20 +286,25 @@ fn render_menu_item_row(
         short_title,
         Style::default()
             .fg(if is_sel {
-                theme::ACCENT
+                theme::colors().accent
             } else {
-                theme::TEXT_PRIMARY
+                theme::colors().text_primary
             })
             .bg(bg)
             .add_modifier(Modifier::BOLD),
     ));
     left_spans.push(Span::styled(" ".repeat(pad_t + 1), row_style));
 
-    let desc_budget = usize::from(row_rect.width).saturating_sub(title_w + 30);
-    if desc_budget >= 6 {
+    let reserve = match index {
+        10 => 32,
+        4 | 5 | 6 | 11 => 24,
+        _ => 11,
+    };
+    let desc_budget = usize::from(row_rect.width).saturating_sub(title_w + reserve);
+    if desc_budget >= 16 {
         left_spans.push(Span::styled(
             theme::truncate_display(subtitle, desc_budget),
-            Style::default().fg(theme::TEXT_MUTED).bg(bg),
+            Style::default().fg(theme::colors().text_muted).bg(bg),
         ));
     }
     frame.render_widget(
@@ -416,22 +323,24 @@ fn render_menu_item_row(
                     let peers = status.peers.len();
                     let label = format!("{st_label} ({peers}) {}", icons::CHEVRON_RIGHT);
                     let color = match status.state {
-                        TailnetState::Running => theme::SUCCESS,
-                        TailnetState::NeedsLogin | TailnetState::NeedsApproval => theme::WARNING,
-                        TailnetState::Failed => theme::DANGER,
-                        _ => theme::TEXT_SECONDARY,
+                        TailnetState::Running => theme::colors().success,
+                        TailnetState::NeedsLogin | TailnetState::NeedsApproval => {
+                            theme::colors().warning
+                        }
+                        TailnetState::Failed => theme::colors().danger,
+                        _ => theme::colors().text_secondary,
                     };
                     (label, Style::default().fg(color).bg(bg))
                 } else {
                     (
                         format!("{} {}", t(lang, "已就绪", "Ready"), icons::CHEVRON_RIGHT),
-                        Style::default().fg(theme::SUCCESS).bg(bg),
+                        Style::default().fg(theme::colors().success).bg(bg),
                     )
                 }
             } else {
                 (
                     format!("{} {}", t(lang, "未启用", "Disabled"), icons::CHEVRON_RIGHT),
-                    Style::default().fg(theme::TEXT_MUTED).bg(bg),
+                    Style::default().fg(theme::colors().text_muted).bg(bg),
                 )
             };
             render_right_text(frame, row_rect, right_edge, &txt, style);
@@ -457,7 +366,7 @@ fn render_menu_item_row(
                     row_rect,
                     right_edge,
                     &txt,
-                    Style::default().fg(theme::TEXT_MUTED).bg(bg),
+                    Style::default().fg(theme::colors().text_muted).bg(bg),
                 );
             }
         }
@@ -475,7 +384,7 @@ fn render_menu_item_row(
                             t(lang, "已安装", "Installed"),
                             icons::CHEVRON_RIGHT
                         ),
-                        theme::SUCCESS,
+                        theme::colors().success,
                     )
                 } else {
                     (
@@ -484,13 +393,13 @@ fn render_menu_item_row(
                             t(lang, "未生成", "Not Generated"),
                             icons::CHEVRON_RIGHT
                         ),
-                        theme::WARNING,
+                        theme::colors().warning,
                     )
                 }
             } else {
                 (
                     format!("{} {}", t(lang, "未启用", "Disabled"), icons::CHEVRON_RIGHT),
-                    theme::TEXT_MUTED,
+                    theme::colors().text_muted,
                 )
             };
             render_right_text(
@@ -512,7 +421,7 @@ fn render_menu_item_row(
                 row_rect,
                 right_edge,
                 &txt,
-                Style::default().fg(theme::TEXT_MUTED).bg(bg),
+                Style::default().fg(theme::colors().text_muted).bg(bg),
             );
         }
         8 => {
@@ -530,7 +439,7 @@ fn render_menu_item_row(
                 row_rect,
                 right_edge,
                 &txt,
-                Style::default().fg(theme::TEXT_MUTED).bg(bg),
+                Style::default().fg(theme::colors().text_muted).bg(bg),
             );
         }
         9 => {
@@ -544,7 +453,7 @@ fn render_menu_item_row(
                 row_rect,
                 right_edge,
                 &txt,
-                Style::default().fg(theme::TEXT_MUTED).bg(bg),
+                Style::default().fg(theme::colors().text_muted).bg(bg),
             );
         }
         10 => {
@@ -583,7 +492,7 @@ fn render_menu_item_row(
                 row_rect,
                 right_edge,
                 &txt,
-                Style::default().fg(theme::ACCENT).bg(bg),
+                Style::default().fg(theme::colors().accent).bg(bg),
             );
         }
         _ => {
@@ -592,7 +501,7 @@ fn render_menu_item_row(
                 row_rect,
                 right_edge,
                 icons::CHEVRON_RIGHT,
-                Style::default().fg(theme::TEXT_SECONDARY).bg(bg),
+                Style::default().fg(theme::colors().text_secondary).bg(bg),
             );
         }
     }
@@ -644,6 +553,7 @@ fn button(
 fn render_geo(frame: &mut Frame<'_>, area: Rect, state: &AppState, hits: &mut HitMap) {
     let lang = state.language;
     let status = &state.tools.geo_status;
+    hits.register(area, MouseTarget::ScrollArea(ScrollRegion::ToolsGeo));
     let mut x = area.x;
     button(
         frame,
@@ -667,7 +577,6 @@ fn render_geo(frame: &mut Frame<'_>, area: Rect, state: &AppState, hits: &mut Hi
         MouseTarget::ToolsGeoCycleInterval,
         false,
     );
-    hits.register(area, MouseTarget::ScrollArea(ScrollRegion::ToolsGeo));
     for (i, k) in cordtui_domain::GeoAssetKind::ALL.into_iter().enumerate() {
         let y = area.y + 2 + 3 * i as u16;
         if y >= area.bottom() {
@@ -781,7 +690,7 @@ fn render_resources(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit
         hit_map,
         &mut x,
         chunks[0],
-        t(lang, "[U 全部更新]", "[U Update all]"),
+        t(lang, "U 更新全部", "U Update all"),
         MouseTarget::ToolsUpdateAllResourcesButton,
         false,
     );
@@ -817,7 +726,10 @@ fn render_rules_list(
             format!(" / {}", state.tools.rule_search)
         };
         frame.render_widget(
-            Paragraph::new(Span::styled(text, Style::default().fg(theme::ACCENT))),
+            Paragraph::new(Span::styled(
+                text,
+                Style::default().fg(theme::colors().accent),
+            )),
             bar,
         );
     }
@@ -1062,7 +974,7 @@ fn render_network(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_m
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .spacing(1)
-        .constraints([Constraint::Length(3), Constraint::Min(4)])
+        .constraints([Constraint::Length(1), Constraint::Min(4)])
         .split(area);
     super::config_overrides::render_toolbar(frame, chunks[0], state, hit_map);
 
@@ -1160,11 +1072,11 @@ fn render_network(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_m
 
         let (label, desc) = rows_meta[idx];
         let row_bg = if is_selected {
-            theme::BG_ACTIVE_TINT
+            theme::colors().bg_active_tint
         } else {
-            theme::BG_CARD
+            theme::colors().bg_card
         };
-        let row_style = Style::default().fg(theme::TEXT_PRIMARY).bg(row_bg);
+        let row_style = Style::default().fg(theme::colors().text_primary).bg(row_bg);
         frame.render_widget(Block::default().style(row_style), row_rect);
         hit_map.register(row_rect, MouseTarget::ToolsNetworkRow(idx));
 
@@ -1176,7 +1088,7 @@ fn render_network(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_m
             left_spans.push(theme::accent_bar_span());
             left_spans.push(Span::styled(
                 format!(" {} ", icons::ARROW_RIGHT),
-                Style::default().fg(theme::ACCENT).bg(row_bg),
+                Style::default().fg(theme::colors().accent).bg(row_bg),
             ));
         } else {
             left_spans.push(Span::styled("   ", row_style));
@@ -1185,9 +1097,9 @@ fn render_network(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_m
             short_label,
             Style::default()
                 .fg(if is_selected {
-                    theme::ACCENT
+                    theme::colors().accent
                 } else {
-                    theme::TEXT_PRIMARY
+                    theme::colors().text_primary
                 })
                 .bg(row_bg)
                 .add_modifier(Modifier::BOLD),
@@ -1195,7 +1107,7 @@ fn render_network(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_m
         left_spans.push(Span::styled(" ".repeat(pad_label + 1), row_style));
         left_spans.push(Span::styled(
             theme::truncate_display(desc, usize::from(inner.width).saturating_sub(label_w + 30)),
-            Style::default().fg(theme::TEXT_MUTED).bg(row_bg),
+            Style::default().fg(theme::colors().text_muted).bg(row_bg),
         ));
         frame.render_widget(
             Paragraph::new(Line::from(left_spans)).style(row_style),
@@ -1447,11 +1359,11 @@ fn render_dns(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map: 
         );
         let is_sel = abs_idx == selected;
         let row_bg = if is_sel {
-            theme::BG_ACTIVE_TINT
+            theme::colors().bg_active_tint
         } else {
-            theme::BG_CARD
+            theme::colors().bg_card
         };
-        let row_style = Style::default().fg(theme::TEXT_PRIMARY).bg(row_bg);
+        let row_style = Style::default().fg(theme::colors().text_primary).bg(row_bg);
         let row = format!(
             "[ {:<4} ] {}  {}  {}  {}ms",
             rtype,
@@ -1491,7 +1403,7 @@ fn render_logs(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map:
     let mut x = chunks[0].x;
     let right_edge = chunks[0].x + chunks[0].width;
     for level in LOG_FILTER_LEVELS {
-        let label = format!("[ {} ]", i18n::log_level_label(level));
+        let label = format!(" {} ", i18n::log_level_label(level));
         let w = (theme::display_width(&label) as u16).min(right_edge.saturating_sub(x));
         if w == 0 {
             break;
@@ -1527,13 +1439,13 @@ fn render_logs(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map:
             info_spans.push(Span::styled(
                 format!("  /{}_", state.logs.search_query),
                 Style::default()
-                    .fg(theme::ACCENT)
+                    .fg(theme::colors().accent)
                     .add_modifier(Modifier::BOLD),
             ));
         } else if !state.logs.search_query.is_empty() {
             info_spans.push(Span::styled(
                 format!("  /{}", state.logs.search_query),
-                Style::default().fg(theme::WARNING),
+                Style::default().fg(theme::colors().warning),
             ));
         }
         frame.render_widget(
@@ -1552,7 +1464,7 @@ fn render_logs(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map:
             hit_map,
             &mut x,
             chunks[1],
-            &format!("[={label}]"),
+            &format!("={label}"),
             MouseTarget::LogExactLevelFilter(level),
             state.logs.exact_level == level,
         );
@@ -1563,7 +1475,7 @@ fn render_logs(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map:
         &mut x,
         chunks[1],
         &format!(
-            "[L {} {}]",
+            "L {} {}",
             t(lang, "内核", "Core"),
             i18n::log_level_label(state.general.log_level)
         ),
@@ -1575,7 +1487,7 @@ fn render_logs(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map:
         hit_map,
         &mut x,
         chunks[1],
-        t(lang, "[e 导出]", "[e Export]"),
+        t(lang, "e 导出", "e Export"),
         MouseTarget::LogsExportButton,
         false,
     );
@@ -1622,13 +1534,13 @@ fn render_logs(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map:
             );
             let mut spans = vec![Span::styled(
                 if start + i == selected { "> " } else { "  " },
-                Style::default().fg(theme::ACCENT),
+                Style::default().fg(theme::colors().accent),
             )];
             if let Some(ts) = &entry.timestamp_rfc3339 {
                 let short_ts = ts.chars().take(19).collect::<String>();
                 spans.push(Span::styled(format!("{short_ts} "), theme::muted_style()));
             }
-            let lvl_style = theme::log_level_style(entry.level).bg(theme::BG_CARD_INNER);
+            let lvl_style = theme::log_level_style(entry.level).bg(theme::colors().bg_card_inner);
             spans.push(Span::styled(
                 format!(" {:>5} ", i18n::log_level_label(entry.level)),
                 lvl_style,
@@ -1637,7 +1549,7 @@ fn render_logs(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map:
             spans.push(Span::styled(
                 entry.message.clone(),
                 if entry.is_route_log() {
-                    Style::default().fg(theme::INFO)
+                    Style::default().fg(theme::colors().info)
                 } else {
                     theme::primary_text_style()
                 },
@@ -1670,7 +1582,7 @@ fn render_theme_info(frame: &mut Frame<'_>, area: Rect, state: &AppState, hits: 
             &format!(
                 " {} {:<12} ",
                 if p == state.preferences.palette {
-                    "*"
+                    "✓"
                 } else {
                     " "
                 },
@@ -1680,13 +1592,13 @@ fn render_theme_info(frame: &mut Frame<'_>, area: Rect, state: &AppState, hits: 
             p == state.preferences.palette,
         );
     }
-    if inner.height >= 7 {
+    if inner.height >= 10 {
         let mut x = inner.x;
         button(
             frame,
             hits,
             &mut x,
-            Rect::new(inner.x, inner.y + 6, inner.width, 1),
+            Rect::new(inner.x, inner.y + 9, inner.width, 1),
             &format!(
                 "[d] {}  {}",
                 t(
@@ -1700,7 +1612,7 @@ fn render_theme_info(frame: &mut Frame<'_>, area: Rect, state: &AppState, hits: 
             state.preferences.today,
         );
     }
-    if inner.height >= 9 {
+    if inner.height >= 12 {
         frame.render_widget(
             Paragraph::new(t(
                 lang,
@@ -1708,7 +1620,7 @@ fn render_theme_info(frame: &mut Frame<'_>, area: Rect, state: &AppState, hits: 
                 "Enter cycles themes. Press d to swap daily usage and local IP.",
             ))
             .style(theme::muted_style()),
-            Rect::new(inner.x, inner.y + 8, inner.width, 1),
+            Rect::new(inner.x, inner.y + 11, inner.width, 1),
         );
     }
 }
@@ -1824,7 +1736,7 @@ fn render_keybindings(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_m
             ),
             Line::from("  配置页:   Enter 激活 | a 导入 | u/U 更新 | v 校验 | d 删除"),
             Line::from(
-                "  请求页:   h/l 连接与DNS | n 发起DNS查询 | x/X 断开 | s 排序 | Space 暂停",
+                "  请求页:   h/l 连接/HTTP/DNS | n 发起DNS查询 | x/X 断开 | s 排序 | Space 暂停",
             ),
             Line::from("  流量统计: v 切换日/周/月 | [/] 周期翻页 | r 刷新快照"),
             Line::from("  工具日志: Space 暂停 | f 切换级别 | / 搜索 | c 清空"),
@@ -1851,7 +1763,7 @@ fn render_keybindings(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_m
                 "  Profiles:  Enter Activate | a Import | u/U Update | v Validate | d Delete",
             ),
             Line::from(
-                "  Requests:  h/l Conn/DNS | n DNS Query | x/X Close | s Sort | Space Pause",
+                "  Requests:  h/l Conn/HTTP/DNS | n DNS Query | x/X Close | s Sort | Space Pause",
             ),
             Line::from("  Traffic:   v Cycle Day/Week/Month | [/] Period paging | r Refresh"),
             Line::from("  Logs:      Space Pause | f Level | / Filter | c Clear"),

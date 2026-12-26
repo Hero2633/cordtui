@@ -78,19 +78,19 @@ crates/tui/src/
 ├── input.rs            # crossterm KeyEvent / MouseEvent -> Action 映射
 ├── effects.rs          # 异步 Effect 执行器（Daemon RPC、Semaphore 并发测速、按需 StreamManager）
 ├── i18n.rs             # 中英双语（zh-CN / en-US）热切换文案映射
-├── theme.rs            # FlClash 暖碳黑 + 琥珀橙无硬边框配色令牌与纯单宽零错位图标表（icons）
+├── theme.rs            # 八套色板、语义颜色、组件样式与终端列宽工具
 └── views/
-    ├── mod.rs          # 左侧固定垂直导航栏（含底部常驻遥测）、页面标题、底栏与主布局分发
-    ├── overview.rs     # 1 仪表盘（4 行卡片网格、未导入订阅轻量提示、Braille 波形、ON/OFF 引擎启停按钮、3 胶囊切换）
+    ├── mod.rs          # 100 列起侧栏，窄屏顶部导航、页面标题、底栏与主布局分发
+    ├── overview.rs     # 1 仪表盘（出口与地区旗帜、订阅导入、Braille 波形、ON/OFF 引擎启停按钮、3 胶囊切换）
     ├── proxies.rs      # 2 代理（横向策略组胶囊 + 多列节点卡片网格，单击直接切换）
-    ├── profiles.rs     # 3 配置（3 列订阅卡片，带流量/到期进度条）
-    ├── requests.rs     # 4 请求（双栏：活跃连接/DNS 流 + 抓包概览/吞吐/分流质量/热点主机）
+    ├── profiles.rs     # 3 配置（单列订阅列表，带流量/到期进度条）
+    ├── requests.rs     # 4 请求（双栏：活跃连接/HTTP/DNS 流 + 抓包概览/吞吐/分流质量/热点主机）
     ├── traffic.rs      # 5 流量统计（日/周/月 + 堆叠柱图 + 应用/域名/节点三榜 + 24h 持久化）
     ├── tools.rs        # 6 工具（分组菜单 + 二级子页：资源/网络/DNS/日志/Tailscale/MITM/设置）
     └── modals.rs       # 命令面板、帮助浮层、导入/DNS 查询/端口编辑弹窗、二次确认与告警明细弹窗
 ```
 
-- 主循环以 `tokio::select!` 合并终端事件、异步 `BackendEvent` 与 50ms 节流渲染定时器。
+- 主循环用 `tokio::select!` 等待终端和后端事件。按键和点击立即绘制并重建命中表，后台消息与悬停按 50 ms 合并。`theme::with_palette` 仅在同步绘制期间绑定色板，返回时恢复原值。
 - 进入 TUI 时构造 `TerminalGuard`（开启 `RawMode`、`EnterAlternateScreen`、按配置开启 `EnableMouseCapture`）；`Drop` 与自定义 `panic::set_hook` 共用同一份幂等终端恢复逻辑。
 
 ## 8. 构建、发布与测试策略

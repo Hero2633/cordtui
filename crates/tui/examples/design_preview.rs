@@ -98,7 +98,7 @@ async fn main() -> Result {
                     Page::Profiles => Action::SwitchTab(Tab::Profiles),
                     Page::Requests => Action::SwitchTab(Tab::Requests),
                     Page::Traffic => Action::SwitchTab(Tab::Traffic),
-                    Page::Tools => Action::SwitchTab(Tab::Tools),
+                    Page::Tools => Action::OpenToolsSubpage(ToolsSubpage::Menu),
                     Page::General => Action::OpenToolsSubpage(ToolsSubpage::General),
                 });
             }

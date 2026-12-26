@@ -34,7 +34,7 @@ pub fn render_memory_detail_modal(
             "内存详情 (core.stats detail)",
             "Memory Details (core.stats detail)",
         ),
-        theme::ACCENT,
+        theme::colors().accent,
         hit_map,
     );
     if inner.height < 4 || inner.width < 16 {
@@ -61,20 +61,26 @@ pub fn render_memory_detail_modal(
     rows.push((
         t(lang, "客户端内存 (TUI)", "App Memory (TUI)").to_owned(),
         theme::format_bytes(app_bytes),
-        Style::default().fg(theme::INFO).bg(theme::BG_MODAL),
+        Style::default()
+            .fg(theme::colors().info)
+            .bg(theme::colors().bg_modal),
     ));
 
     if state.overview.memory_detail_loading {
         rows.push((
             t(lang, "详情状态", "Detail Status").to_owned(),
             t(lang, "加载中...", "Loading...").to_owned(),
-            Style::default().fg(theme::WARNING).bg(theme::BG_MODAL),
+            Style::default()
+                .fg(theme::colors().warning)
+                .bg(theme::colors().bg_modal),
         ));
     } else if let Some(err) = &state.overview.memory_detail_error {
         rows.push((
             t(lang, "详情获取失败", "Detail Fetch Error").to_owned(),
             err.clone(),
-            Style::default().fg(theme::DANGER).bg(theme::BG_MODAL),
+            Style::default()
+                .fg(theme::colors().danger)
+                .bg(theme::colors().bg_modal),
         ));
     } else if let Some(detail) = &state.overview.memory_detail {
         fn push_bytes(rows: &mut Vec<(String, String, Style)>, label: &str, value: Option<u64>) {
@@ -336,7 +342,7 @@ pub fn render_profile_detail_modal(
         frame,
         popup,
         t(lang, "配置详情", "Profile Details"),
-        theme::ACCENT,
+        theme::colors().accent,
         hit_map,
     );
     if inner.height < 4 || inner.width < 16 {
@@ -404,8 +410,8 @@ pub fn render_profile_detail_modal(
                 let pct = (ratio * 100.0).round() as u32;
                 let quota_style = if ratio >= 0.90 {
                     Style::default()
-                        .fg(theme::DANGER)
-                        .bg(theme::BG_MODAL)
+                        .fg(theme::colors().danger)
+                        .bg(theme::colors().bg_modal)
                         .add_modifier(Modifier::BOLD)
                 } else {
                     theme::primary_text_style()
@@ -441,7 +447,7 @@ pub fn render_profile_detail_modal(
                     label,
                     Style::default()
                         .fg(color)
-                        .bg(theme::BG_MODAL)
+                        .bg(theme::colors().bg_modal)
                         .add_modifier(Modifier::BOLD),
                 ));
             }
@@ -473,7 +479,9 @@ pub fn render_profile_detail_modal(
         rows.push((
             t(lang, "状态", "Status").to_owned(),
             t(lang, "尚未导入任何配置", "No profile imported yet").to_owned(),
-            Style::default().fg(theme::WARNING).bg(theme::BG_MODAL),
+            Style::default()
+                .fg(theme::colors().warning)
+                .bg(theme::colors().bg_modal),
         ));
     }
 
@@ -514,7 +522,7 @@ pub fn render_service_status_modal(
         frame,
         popup,
         t(lang, "服务状态详情", "Service Status Details"),
-        theme::ACCENT,
+        theme::colors().accent,
         hit_map,
     );
     if inner.height < 4 || inner.width < 20 {
@@ -576,19 +584,25 @@ pub fn render_service_status_modal(
             }
             let (dot_color, val_text) = if state.overview.service_probing && item.delay_ms.is_none()
             {
-                (theme::WARNING, t(lang, "测速中", "Probing").to_owned())
+                (
+                    theme::colors().warning,
+                    t(lang, "测速中", "Probing").to_owned(),
+                )
             } else if item.ok {
                 let ms = item.delay_ms.unwrap_or(0);
                 let col = if ms < 150 {
-                    theme::SUCCESS
+                    theme::colors().success
                 } else if ms <= 400 {
-                    theme::WARNING
+                    theme::colors().warning
                 } else {
-                    theme::DANGER
+                    theme::colors().danger
                 };
                 (col, format!("{ms}ms"))
             } else {
-                (theme::DANGER, t(lang, "超时/失败", "Timeout").to_owned())
+                (
+                    theme::colors().danger,
+                    t(lang, "超时/失败", "Timeout").to_owned(),
+                )
             };
 
             let retest_label = format!("[ {} ]", t(lang, "复测", "Retest"));
@@ -605,7 +619,7 @@ pub fn render_service_status_modal(
                 Paragraph::new(Line::from(vec![
                     Span::styled(
                         format!("{} ", icons::DOT_SOLID),
-                        Style::default().fg(dot_color).bg(theme::BG_MODAL),
+                        Style::default().fg(dot_color).bg(theme::colors().bg_modal),
                     ),
                     Span::styled(
                         name_disp,
@@ -622,7 +636,7 @@ pub fn render_service_status_modal(
                     val_text,
                     Style::default()
                         .fg(dot_color)
-                        .bg(theme::BG_MODAL)
+                        .bg(theme::colors().bg_modal)
                         .add_modifier(Modifier::BOLD),
                 )),
                 Rect::new(val_x, y, val_w, 1),
@@ -684,7 +698,10 @@ pub(crate) fn expire_status(expire_unix: u64, lang: UiLanguage) -> (String, rata
         .map(|d| d.as_secs())
         .unwrap_or(0);
     if expire_unix <= now {
-        return (t(lang, "已到期", "Expired").to_owned(), theme::DANGER);
+        return (
+            t(lang, "已到期", "Expired").to_owned(),
+            theme::colors().danger,
+        );
     }
     let days = (expire_unix - now) / 86_400;
     let label = match lang {
@@ -692,9 +709,9 @@ pub(crate) fn expire_status(expire_unix: u64, lang: UiLanguage) -> (String, rata
         UiLanguage::EnUs => format!("{days}d left"),
     };
     let color = if days <= 7 {
-        theme::WARNING
+        theme::colors().warning
     } else {
-        theme::TEXT_MUTED
+        theme::colors().text_muted
     };
     (label, color)
 }

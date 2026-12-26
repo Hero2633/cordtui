@@ -30,3 +30,9 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Run tests
         run: cargo test --workspace
+      - name: Check terminal rendering and offline interactions
+        run: |
+          cargo test --locked -p cordtui-tui --example design_preview
+          scripts/design/capture.sh target/design/ci
+          test "$(find target/design/ci -name '*.cells' | wc -l)" -eq 392
+          (cd target/design/ci && sha256sum --check ../../../scripts/design/obsidian.sha256)

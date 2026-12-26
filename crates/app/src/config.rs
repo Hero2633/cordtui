@@ -364,14 +364,33 @@ pub fn parse_app_toml(raw: &str) -> Result<FileConfig> {
     Ok(cfg)
 }
 
+// 旧客户端会在启动前校验 theme，连 status 命令也会读取它。
+fn legacy_theme(palette: cordtui_tui::preferences::Palette) -> cordtui_tui::preferences::Palette {
+    use cordtui_tui::preferences::Palette;
+    match palette {
+        Palette::Obsidian | Palette::Ember => Palette::Amber,
+        Palette::Aurora => Palette::Ocean,
+        other => other,
+    }
+}
+
 fn parse_preferences(table: &toml::Table) -> Result<cordtui_tui::preferences::Preferences> {
     use cordtui_tui::preferences::{Palette, Preferences};
-    let name =
-        optional_non_empty_string(table, "preferences", "theme")?.unwrap_or_else(|| "Amber".into());
-    let palette = Palette::ALL
-        .into_iter()
-        .find(|p| p.label().eq_ignore_ascii_case(&name))
-        .context("unknown theme")?;
+    let read_theme = |key: &str| -> Result<Option<Palette>> {
+        optional_non_empty_string(table, "preferences", key)?
+            .map(|name| {
+                Palette::ALL
+                    .into_iter()
+                    .find(|p| p.label().eq_ignore_ascii_case(&name))
+                    .context("unknown theme")
+            })
+            .transpose()
+    };
+    let theme = read_theme("theme")?;
+    let palette = read_theme("modern_theme")?
+        .filter(|p| theme.is_none_or(|t| t == legacy_theme(*p)))
+        .or(theme)
+        .unwrap_or_default();
     let mut prefs = Preferences {
         palette,
         today: optional_bool(table, "preferences", "today")?.unwrap_or(false),
@@ -388,7 +407,11 @@ fn parse_preferences(table: &toml::Table) -> Result<cordtui_tui::preferences::Pr
 }
 fn preference_value(p: &cordtui_tui::preferences::Preferences) -> toml::Value {
     let mut table = toml::Table::new();
-    table.insert("theme".into(), p.palette.label().into());
+    let fallback = legacy_theme(p.palette);
+    table.insert("theme".into(), fallback.label().into());
+    if fallback != p.palette {
+        table.insert("modern_theme".into(), p.palette.label().into());
+    }
     table.insert("today".into(), p.today.into());
     table.insert(
         "shortcuts".into(),
@@ -812,6 +835,39 @@ mod tests {
     use super::*;
     use clap::Parser;
 
+    #[test]
+    fn palettes_round_trip_including_legacy_names() {
+        use cordtui_tui::preferences::Palette;
+        assert_eq!(
+            parse_preferences(&toml::Table::new()).unwrap().palette,
+            Palette::Obsidian
+        );
+        for palette in Palette::ALL {
+            let mut table = toml::Table::new();
+            table.insert("theme".into(), palette.label().to_ascii_lowercase().into());
+            let prefs = parse_preferences(&table).unwrap();
+            assert_eq!(prefs.palette, palette);
+            let saved = preference_value(&prefs);
+            let saved = saved.as_table().unwrap();
+            assert!(matches!(
+                saved["theme"].as_str(),
+                Some("Amber" | "Ocean" | "Jade" | "OLED" | "Light")
+            ));
+            assert_eq!(parse_preferences(saved).unwrap().palette, palette);
+            if legacy_theme(palette) == palette {
+                assert!(!saved.contains_key("modern_theme"));
+                assert_eq!(saved["theme"].as_str(), Some(palette.label()));
+            }
+        }
+    }
+    #[test]
+    fn explicit_theme_changes_override_stale_modern_choices() {
+        use cordtui_tui::preferences::Palette;
+        let mut table: toml::Table = "theme='Jade'\nmodern_theme='Aurora'".parse().unwrap();
+        assert_eq!(parse_preferences(&table).unwrap().palette, Palette::Jade);
+        table.insert("theme".into(), "unknown".into());
+        assert!(parse_preferences(&table).is_err());
+    }
     #[test]
     fn zero_config_defaults_point_to_system_cordd_socket() {
         let cli = Cli::try_parse_from(["cordtui"]).unwrap();

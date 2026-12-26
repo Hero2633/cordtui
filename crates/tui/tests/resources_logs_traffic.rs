@@ -171,9 +171,7 @@ fn general_theme_shortcuts_and_copy_env_are_reachable() {
     use cordtui_tui::preferences::Palette;
     let mut state = app();
     press(&mut state, KeyCode::Char('6'));
-    for _ in 0..14 {
-        press(&mut state, KeyCode::Down);
-    }
+    assert_eq!(state.tools.menu_selected, 14);
     assert!(
         draw(&mut state)
             .center_of(&MouseTarget::ToolsMenuRow(14))
@@ -187,6 +185,9 @@ fn general_theme_shortcuts_and_copy_env_are_reachable() {
             .center_of(&MouseTarget::Palette(Palette::Oled))
             .is_some()
     );
+    press(&mut state, KeyCode::Enter);
+    assert_eq!(state.preferences.palette, Palette::Aurora);
+    state.reduce(Action::SetPalette(Palette::Amber));
     press(&mut state, KeyCode::Enter);
     assert_eq!(state.preferences.palette, Palette::Ocean);
     state.reduce(Action::OpenToolsSubpage(ToolsSubpage::Keybindings));

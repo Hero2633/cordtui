@@ -1467,7 +1467,20 @@ pub fn render_dns_tabs_header(
     let mut x = chunks[0].x;
     let right_edge = chunks[0].x.saturating_add(chunks[0].width);
     for (tab, label) in tabs {
-        let pill = format!("[ {label} ]");
+        let pill = if area.width < 80 {
+            format!(
+                " {} ",
+                match tab {
+                    DnsTab::Live => t(lang, "查询", "Live"),
+                    DnsTab::Core => t(lang, "核心", "Core"),
+                    DnsTab::FakeIp => "Fake-IP",
+                    DnsTab::Nameserver => "Nameserver",
+                    DnsTab::FallbackFilter => t(lang, "回退", "Fallback"),
+                }
+            )
+        } else {
+            format!(" {label} ")
+        };
         let w = (theme::display_width(&pill) as u16).min(right_edge.saturating_sub(x));
         if w == 0 {
             break;
@@ -1506,24 +1519,16 @@ pub fn render_override_editor(
     };
 
     let has_banner = !conflicts.is_empty();
-    let constraints = if has_banner {
-        vec![
-            Constraint::Length(3),
-            Constraint::Length(2),
-            Constraint::Min(3),
-        ]
-    } else {
-        vec![Constraint::Length(3), Constraint::Min(3)]
-    };
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .spacing(1)
-        .constraints(constraints)
-        .split(area);
-
+    let chunks = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(if has_banner { 2 } else { 0 }),
+        Constraint::Min(1),
+        Constraint::Length(if area.height >= 10 { 2 } else { 0 }),
+    ])
+    .split(area);
     render_toolbar(frame, chunks[0], state, hit_map);
 
-    let list_chunk = if has_banner {
+    if has_banner {
         let warn_text = format!(
             " ! {}: {}",
             t(lang, "端口冲突", "Port conflict"),
@@ -1535,10 +1540,8 @@ pub fn render_override_editor(
                 .wrap(Wrap { trim: true }),
             chunks[1],
         );
-        chunks[2]
-    } else {
-        chunks[1]
-    };
+    }
+    let list_chunk = chunks[2];
 
     let list_block = theme::card_block();
     let inner = list_block.inner(list_chunk);
@@ -1555,13 +1558,45 @@ pub fn render_override_editor(
     let total = fields.len();
     let selected = state.tools.config_overrides_selected.min(total - 1);
     state.tools.config_overrides_selected = selected;
+    let meta = field_meta(fields[selected]);
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(
+                format!(" {}/{}   {}   ", selected + 1, total, meta.yaml_key),
+                theme::title_style(),
+            ),
+            Span::styled(meta.hint(lang), theme::muted_style()),
+        ]))
+        .wrap(Wrap { trim: true }),
+        chunks[3],
+    );
     let avail = usize::from(inner.height);
     let scroll = compute_scroll_offset(selected, state.tools.config_overrides_scroll, avail, total);
     state.tools.config_overrides_scroll = scroll;
 
     for (vis_idx, &field) in fields.iter().enumerate().skip(scroll).take(avail) {
         let row_y = inner.y + (vis_idx - scroll) as u16;
-        let row_rect = Rect::new(inner.x, row_y, inner.width, 1);
+        let gutter = if state.tools.subpage == ToolsSubpage::General && inner.width >= 69 {
+            12
+        } else {
+            0
+        };
+        let row_rect = Rect::new(inner.x + gutter, row_y, inner.width - gutter, 1);
+        if gutter > 0 && (vis_idx == scroll || matches!(vis_idx, 5 | 8 | 12 | 14 | 16 | 19)) {
+            let title = match vis_idx {
+                0..=4 => t(lang, "端口", "Ports"),
+                5..=7 => t(lang, "网络", "Network"),
+                8..=11 => t(lang, "连接", "Connections"),
+                12..=13 => t(lang, "解析", "DNS"),
+                14..=15 => t(lang, "认证", "Auth"),
+                16..=18 => t(lang, "测速", "Latency"),
+                _ => t(lang, "高级", "Advanced"),
+            };
+            frame.render_widget(
+                Paragraph::new(title).style(theme::muted_style()),
+                Rect::new(inner.x, row_y, gutter, 1),
+            );
+        }
         let is_sel = vis_idx == selected;
         render_override_field_row(
             frame,
@@ -1579,9 +1614,7 @@ pub fn render_override_editor(
 /// 渲染覆写操作栏（`[ 保存并应用 ]` / `[ 重置单键 ]` / `[ 编辑 YAML ]` + 未保存状态提示）。
 pub fn render_toolbar(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_map: &mut HitMap) {
     let lang = state.language;
-    let block = theme::card_block();
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
+    let inner = area;
     if inner.height == 0 || inner.width < 10 {
         return;
     }
@@ -1603,11 +1636,7 @@ pub fn render_toolbar(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_m
         Span::styled(
             format!(
                 " {} ",
-                t(
-                    lang,
-                    "仅覆写已设键，未设项沿用订阅原值",
-                    "Selective overrides; unset keys follow profile"
-                )
+                t(lang, "未设项沿用订阅", "Unset keys follow profile")
             ),
             theme::muted_style(),
         )
@@ -1615,9 +1644,9 @@ pub fn render_toolbar(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_m
 
     let mut x = inner.x;
     let right_edge = inner.x.saturating_add(inner.width);
-    let save_lbl = format!("[ s {} ]", t(lang, "保存并应用", "Save & Apply"));
-    let reset_lbl = format!("[ r {} ]", t(lang, "重置单键", "Reset Key"));
-    let yaml_lbl = format!("[ y {} ]", t(lang, "编辑 YAML", "Edit YAML"));
+    let save_lbl = format!(" s  {} ", t(lang, "保存并应用", "Save & Apply"));
+    let reset_lbl = format!(" r  {} ", t(lang, "重置单键", "Reset Key"));
+    let yaml_lbl = format!(" y  {} ", t(lang, "编辑 YAML", "Edit YAML"));
 
     let btns = [
         (
@@ -1675,40 +1704,40 @@ pub fn render_override_field_row(
     let meta = field_meta(field);
     let (val_text, is_overridden) = format_field_value(overrides, field, lang);
     let row_bg = if is_selected {
-        theme::BG_ACTIVE_TINT
+        theme::colors().bg_active_tint
     } else {
-        theme::BG_CARD
+        theme::colors().bg_card
     };
-    let row_style = Style::default().fg(theme::TEXT_PRIMARY).bg(row_bg);
+    let row_style = Style::default().fg(theme::colors().text_primary).bg(row_bg);
     frame.render_widget(Block::default().style(row_style), row_rect);
     hit_map.register(row_rect, target);
 
     let val_w = (theme::display_width(&val_text) as u16).min(row_rect.width.saturating_sub(4));
     let left_budget = usize::from(row_rect.width.saturating_sub(val_w + 2));
 
-    let label_w = 18usize.min(left_budget.saturating_sub(4));
+    let label_w = 26usize.min(left_budget.saturating_sub(4));
     let short_label = theme::truncate_display(meta.label(lang), label_w);
     let pad = label_w.saturating_sub(theme::display_width(&short_label));
     let hint_budget = left_budget.saturating_sub(label_w + 5);
-    let hint_text = format!("{}  {}", meta.yaml_key, meta.hint(lang));
+    let hint_text = meta.yaml_key;
 
     let mut spans = Vec::with_capacity(6);
     if is_selected {
         spans.push(theme::accent_bar_span());
         spans.push(Span::styled(
             format!(" {} ", icons::ARROW_RIGHT),
-            Style::default().fg(theme::ACCENT).bg(row_bg),
+            Style::default().fg(theme::colors().accent).bg(row_bg),
         ));
     } else {
-        spans.push(Span::styled("   ", row_style));
+        spans.push(Span::styled("    ", row_style));
     }
     spans.push(Span::styled(
         short_label,
         Style::default()
             .fg(if is_selected {
-                theme::ACCENT
+                theme::colors().accent
             } else {
-                theme::TEXT_PRIMARY
+                theme::colors().text_primary
             })
             .bg(row_bg)
             .add_modifier(Modifier::BOLD),
@@ -1716,8 +1745,8 @@ pub fn render_override_field_row(
     spans.push(Span::styled(" ".repeat(pad + 1), row_style));
     if hint_budget >= 6 {
         spans.push(Span::styled(
-            theme::truncate_display(&hint_text, hint_budget),
-            Style::default().fg(theme::TEXT_MUTED).bg(row_bg),
+            theme::truncate_display(hint_text, hint_budget),
+            Style::default().fg(theme::colors().text_muted).bg(row_bg),
         ));
     }
 
@@ -1808,7 +1837,13 @@ pub fn render_edit_override_modal(
         );
     }
 
-    render_modal_footer_buttons(frame, inner, lang, hit_map);
+    render_modal_footer_buttons(
+        frame,
+        inner,
+        t(lang, "确认修改", "Set value"),
+        lang,
+        hit_map,
+    );
 }
 
 /// 渲染 `overrides.yaml` 原始 YAML 多行快速编辑与校验弹窗。
@@ -1866,8 +1901,8 @@ pub fn render_edit_yaml_modal(
         Paragraph::new(Span::styled(
             t(
                 lang,
-                "直接输入编辑  Enter 换行  Backspace 删除  Ctrl+S / 点击保存校验并应用  Esc 关闭",
-                "Type to edit  Enter newline  Backspace delete  Ctrl+S / Click Save  Esc Close",
+                "Enter 换行  Ctrl+U 清空  Ctrl+S 校验保存  Esc 关闭",
+                "Enter newline  Ctrl+U clear  Ctrl+S save  Esc close",
             ),
             theme::muted_style(),
         ))
@@ -1905,8 +1940,8 @@ pub fn render_edit_yaml_modal(
                     Span::styled(
                         format!("{line}{cursor}"),
                         Style::default()
-                            .fg(theme::TEXT_PRIMARY)
-                            .bg(theme::BG_CARD_INNER),
+                            .fg(theme::colors().text_primary)
+                            .bg(theme::colors().bg_card_inner),
                     ),
                 ])
             })
@@ -1928,17 +1963,18 @@ pub fn render_edit_yaml_modal(
         );
     }
 
-    render_modal_footer_buttons(frame, inner, lang, hit_map);
+    render_modal_footer_buttons(frame, inner, t(lang, "校验保存", "Save"), lang, hit_map);
 }
 
 fn render_modal_footer_buttons(
     frame: &mut Frame<'_>,
     inner: Rect,
+    label: &str,
     lang: UiLanguage,
     hit_map: &mut HitMap,
 ) {
     let btn_y = inner.y + inner.height.saturating_sub(1);
-    let ok_lbl = format!("[ {} ]", t(lang, "保存应用", "Save"));
+    let ok_lbl = format!("[ {label} ]");
     let cancel_lbl = format!("[ {} ]", t(lang, "取消", "Cancel"));
     let ok_w = theme::display_width(&ok_lbl) as u16;
     let cancel_w = theme::display_width(&cancel_lbl) as u16;

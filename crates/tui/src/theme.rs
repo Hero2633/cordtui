@@ -1,48 +1,100 @@
-//! FlClash 暖碳黑 + 琥珀橙无硬边框纯色块主题、零错位单宽图标表与终端排版工具。
+//! 页面共享的语义配色、组件样式和终端列宽工具。
 
 use cordtui_domain::{LogLevel, UiLanguage};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Padding};
 
-/// 侧边栏深底 `#0D0D0E`（最深静谧锚点）
-pub const BG_SIDEBAR: Color = Color::Rgb(13, 13, 14);
-/// 主画布底色 `#131314`
-pub const BG_CANVAS: Color = Color::Rgb(19, 19, 20);
-/// 卡片内部行间微分隔色带 `#1A1918`（比卡片略暗、比画布略亮，零线框字符却清晰分出每一行）
-pub const BG_DIVIDER: Color = Color::Rgb(26, 25, 24);
-/// 浮起卡片底 `#23211F`（相对画布抬高 +16，清晰浮起）
-pub const BG_CARD: Color = Color::Rgb(35, 33, 31);
-/// 内嵌微卡底 `#322F2B`（相对卡片再抬高 +15）
-pub const BG_CARD_INNER: Color = Color::Rgb(50, 47, 43);
-/// 选中/高亮暖橙底 `#402E1B`（更通透温暖的琥珀橙选中态）
-pub const BG_ACTIVE_TINT: Color = Color::Rgb(64, 46, 27);
-/// 悬浮弹窗底 `#2A2724`
-pub const BG_MODAL: Color = Color::Rgb(42, 39, 36);
-/// 进度条未填充暗轨道 `#3A3632`
-pub const BG_TRACK: Color = Color::Rgb(58, 54, 50);
+use crate::preferences::Palette;
+use std::cell::Cell;
 
-/// 极低对比度辅助基线色 `#3A3632`（用于 Braille 画布空态基准线）
-pub const BORDER_SUBTLE: Color = Color::Rgb(58, 54, 50);
+const fn rgb(hex: u32) -> Color {
+    Color::Rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
+}
 
-/// 主强调色：暖琥珀橙 `#F09A3E`
-pub const ACCENT: Color = Color::Rgb(240, 154, 62);
-/// 柔和琥珀橙徽章底色 `#4E371F`
-pub const ACCENT_SOFT: Color = Color::Rgb(78, 55, 31);
-/// 语义成功色 `#4ADE80`
-pub const SUCCESS: Color = Color::Rgb(74, 222, 128);
-/// 语义告警色 `#FACC15`
-pub const WARNING: Color = Color::Rgb(250, 204, 21);
-/// 语义危险色 `#F87171`
-pub const DANGER: Color = Color::Rgb(248, 113, 113);
-/// 语义信息色 `#60A5FA`
-pub const INFO: Color = Color::Rgb(96, 165, 250);
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Colors {
+    pub bg_sidebar: Color,
+    pub bg_canvas: Color,
+    pub bg_divider: Color,
+    pub bg_card: Color,
+    pub bg_card_inner: Color,
+    pub bg_active_tint: Color,
+    pub bg_modal: Color,
+    pub bg_track: Color,
+    pub border_subtle: Color,
+    pub accent: Color,
+    pub accent_soft: Color,
+    pub success: Color,
+    pub warning: Color,
+    pub danger: Color,
+    pub info: Color,
+    pub text_primary: Color,
+    pub text_secondary: Color,
+    pub text_muted: Color,
+    pub text_on_accent: Color,
+    pub upload: Color,
+    pub download: Color,
+}
 
-/// 文字层级
-pub const TEXT_PRIMARY: Color = Color::Rgb(243, 239, 234);
-pub const TEXT_SECONDARY: Color = Color::Rgb(182, 176, 168);
-pub const TEXT_MUTED: Color = Color::Rgb(130, 124, 117);
-pub const TEXT_ON_ACCENT: Color = Color::Rgb(13, 13, 14);
+impl Palette {
+    pub const fn colors(self) -> Colors {
+        // 按画布、导航、面板、内嵌、焦点和品牌色定义层次。语义色与组件样式共用同一组值。
+        let [canvas, side, card, inner, selected, accent] = match self {
+            Self::Obsidian => [0x101114, 0x1c1d24, 0x1d1e25, 0x272832, 0x32304e, 0xb4adff],
+            Self::Aurora => [0x0b1621, 0x101f2e, 0x132839, 0x193447, 0x144047, 0x67e3d2],
+            Self::Ember => [0x171412, 0x201b19, 0x272220, 0x372b24, 0x493122, 0xffaf63],
+            Self::Amber => [0x131314, 0x0d0d0e, 0x23211f, 0x322f2b, 0x402e1b, 0xf09a3e],
+            Self::Ocean => [0x0d1c2d, 0x081221, 0x162a40, 0x1f3a56, 0x183f59, 0x70ceff],
+            Self::Jade => [0x0c1f1c, 0x071614, 0x162d27, 0x1f3d36, 0x174232, 0x73e5a9],
+            Self::Oled => [0, 0, 0x0a0a0c, 0x18171e, 0x33254e, 0xc5a8ff],
+            Self::Light => [0xf4f6fb, 0xe8ebf5, 0xffffff, 0xe5ebf8, 0xcfdfff, 0x2852af],
+        };
+        let light = matches!(self, Self::Light);
+        Colors {
+            bg_canvas: rgb(canvas),
+            bg_sidebar: rgb(side),
+            bg_card: rgb(card),
+            bg_card_inner: rgb(inner),
+            bg_active_tint: rgb(selected),
+            bg_divider: rgb(canvas),
+            bg_modal: rgb(inner),
+            bg_track: rgb(selected),
+            border_subtle: rgb(selected),
+            accent: rgb(accent),
+            accent_soft: rgb(selected),
+            text_primary: rgb(if light { 0x161f35 } else { 0xf4f5fb }),
+            text_secondary: rgb(if light { 0x394458 } else { 0xc6cbdb }),
+            text_muted: rgb(if light { 0x47516a } else { 0xafb6c6 }),
+            text_on_accent: rgb(if light { 0xffffff } else { 0x101114 }),
+            success: rgb(if light { 0x00623e } else { 0x88e2af }),
+            warning: rgb(if light { 0x814400 } else { 0xffcc79 }),
+            danger: rgb(if light { 0xa31d35 } else { 0xff958b }),
+            info: rgb(if light { 0x234f99 } else { 0x80c6ff }),
+            download: rgb(if light { 0x23539e } else { 0x75bfff }),
+            upload: rgb(if light { 0x006456 } else { 0x65e1d3 }),
+        }
+    }
+}
+
+// 绘制同步执行且不会跨 await。限定在当前调用内，避免逐格替换颜色或污染另一终端。
+thread_local! {
+    static CURRENT: Cell<Colors> = const { Cell::new(Palette::Obsidian.colors()) };
+}
+pub fn colors() -> Colors {
+    CURRENT.get()
+}
+
+pub(crate) fn with_palette<R>(palette: Palette, draw: impl FnOnce() -> R) -> R {
+    struct Restore(Colors);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            CURRENT.set(self.0);
+        }
+    }
+    let _restore = Restore(CURRENT.replace(palette.colors()));
+    draw()
+}
 
 /// 跨终端绝对安全的单宽图标表（全部字符 East Asian Width == N 或 Na，严格 1 列宽）。
 pub mod icons {
@@ -98,62 +150,78 @@ pub const FORBIDDEN_UI_CHARS: &[char] = &[
 ];
 
 pub fn canvas_style() -> Style {
-    Style::default().fg(TEXT_PRIMARY).bg(BG_CANVAS)
+    Style::default()
+        .fg(colors().text_primary)
+        .bg(colors().bg_canvas)
 }
 
 pub fn sidebar_style() -> Style {
-    Style::default().fg(TEXT_PRIMARY).bg(BG_SIDEBAR)
+    Style::default()
+        .fg(colors().text_primary)
+        .bg(colors().bg_sidebar)
 }
 
 /// 卡片内部行间微分隔色带样式。
 pub fn divider_style() -> Style {
-    Style::default().bg(BG_DIVIDER)
+    Style::default().bg(colors().bg_divider)
 }
 
-/// 底部栏锚定样式（使用 `BG_SIDEBAR` 深色底托住整屏）。
+/// 底部栏锚定样式（使用 `colors().bg_sidebar` 深色底托住整屏）。
 pub fn footer_style() -> Style {
-    Style::default().fg(TEXT_SECONDARY).bg(BG_SIDEBAR)
+    Style::default()
+        .fg(colors().text_secondary)
+        .bg(colors().bg_sidebar)
 }
 
 pub fn card_style() -> Style {
-    Style::default().fg(TEXT_PRIMARY).bg(BG_CARD)
+    Style::default()
+        .fg(colors().text_primary)
+        .bg(colors().bg_card)
 }
 
 pub fn inner_card_style() -> Style {
-    Style::default().fg(TEXT_PRIMARY).bg(BG_CARD_INNER)
+    Style::default()
+        .fg(colors().text_primary)
+        .bg(colors().bg_card_inner)
 }
 
 pub fn active_tint_style() -> Style {
-    Style::default().fg(TEXT_PRIMARY).bg(BG_ACTIVE_TINT)
+    Style::default()
+        .fg(colors().text_primary)
+        .bg(colors().bg_active_tint)
 }
 
 pub fn modal_style() -> Style {
-    Style::default().fg(TEXT_PRIMARY).bg(BG_MODAL)
+    Style::default()
+        .fg(colors().text_primary)
+        .bg(colors().bg_modal)
 }
 
 pub fn title_style() -> Style {
-    Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)
+    Style::default()
+        .fg(colors().accent)
+        .add_modifier(Modifier::BOLD)
 }
 
 pub fn heading_style() -> Style {
     Style::default()
-        .fg(TEXT_PRIMARY)
+        .fg(colors().text_primary)
         .add_modifier(Modifier::BOLD)
 }
 
 pub fn primary_text_style() -> Style {
-    Style::default().fg(TEXT_PRIMARY)
+    Style::default().fg(colors().text_primary)
 }
 
 pub fn secondary_text_style() -> Style {
-    Style::default().fg(TEXT_SECONDARY)
+    Style::default().fg(colors().text_secondary)
 }
 
 pub fn muted_style() -> Style {
-    Style::default().fg(TEXT_MUTED)
+    Style::default().fg(colors().text_muted)
 }
 
-/// 无硬边框纯色块浮起卡片容器（依靠与 `BG_CANVAS` 的明确色差浮起）。
+/// 无硬边框纯色块浮起卡片容器（依靠与 `colors().bg_canvas` 的明确色差浮起）。
 pub fn card_block() -> Block<'static> {
     Block::default()
         .style(card_style())
@@ -163,12 +231,12 @@ pub fn card_block() -> Block<'static> {
 /// 无边框内嵌微卡容器（用于 2x2 服务探针、策略组快捷卡、节点卡片等）。
 pub fn inner_card_block(active: bool) -> Block<'static> {
     let bg = if active {
-        BG_ACTIVE_TINT
+        colors().bg_active_tint
     } else {
-        BG_CARD_INNER
+        colors().bg_card_inner
     };
     Block::default()
-        .style(Style::default().fg(TEXT_PRIMARY).bg(bg))
+        .style(Style::default().fg(colors().text_primary).bg(bg))
         .padding(Padding::horizontal(1))
 }
 
@@ -181,37 +249,39 @@ pub fn modal_block() -> Block<'static> {
 
 /// 左侧 1 列暖琥珀橙色块竖条（纯 ASCII 空格 + 背景色，严格 1 列宽、绝不错位）。
 pub fn accent_bar_span() -> Span<'static> {
-    Span::styled(" ", Style::default().bg(ACCENT))
+    Span::styled(" ", Style::default().bg(colors().accent))
 }
 
 /// 左侧 1 列柔和焦距竖条（用于键盘光标但非生效项）。
 pub fn soft_bar_span() -> Span<'static> {
-    Span::styled(" ", Style::default().bg(ACCENT_SOFT))
+    Span::styled(" ", Style::default().bg(colors().accent_soft))
 }
 
 /// 胶囊按钮样式。
 pub fn pill_accent_style() -> Style {
     Style::default()
-        .fg(TEXT_ON_ACCENT)
-        .bg(ACCENT)
+        .fg(colors().text_on_accent)
+        .bg(colors().accent)
         .add_modifier(Modifier::BOLD)
 }
 
 pub fn pill_subtle_style() -> Style {
-    Style::default().fg(TEXT_SECONDARY).bg(BG_CARD_INNER)
+    Style::default()
+        .fg(colors().text_secondary)
+        .bg(colors().bg_card_inner)
 }
 
 pub fn pill_active_tint_style() -> Style {
     Style::default()
-        .fg(ACCENT)
-        .bg(BG_ACTIVE_TINT)
+        .fg(colors().accent)
+        .bg(colors().bg_active_tint)
         .add_modifier(Modifier::BOLD)
 }
 
 pub fn pill_soft_accent_style() -> Style {
     Style::default()
-        .fg(ACCENT)
-        .bg(ACCENT_SOFT)
+        .fg(colors().accent)
+        .bg(colors().accent_soft)
         .add_modifier(Modifier::BOLD)
 }
 
@@ -220,30 +290,36 @@ pub fn pill_badge_style(fg: Color, bg: Color) -> Style {
 }
 
 pub fn status_ok_style() -> Style {
-    Style::default().fg(SUCCESS)
+    Style::default().fg(colors().success)
 }
 
 pub fn status_warn_style() -> Style {
-    Style::default().fg(WARNING).add_modifier(Modifier::BOLD)
+    Style::default()
+        .fg(colors().warning)
+        .add_modifier(Modifier::BOLD)
 }
 
 pub fn status_error_style() -> Style {
-    Style::default().fg(DANGER).add_modifier(Modifier::BOLD)
+    Style::default()
+        .fg(colors().danger)
+        .add_modifier(Modifier::BOLD)
 }
 
 pub fn status_info_style() -> Style {
-    Style::default().fg(INFO)
+    Style::default().fg(colors().info)
 }
 
 /// 选中列表行（暖橙底色）。
 pub fn selected_row_style(focused: bool) -> Style {
     if focused {
         Style::default()
-            .fg(TEXT_PRIMARY)
-            .bg(BG_ACTIVE_TINT)
+            .fg(colors().text_primary)
+            .bg(colors().bg_active_tint)
             .add_modifier(Modifier::BOLD)
     } else {
-        Style::default().fg(TEXT_SECONDARY).bg(BG_CARD_INNER)
+        Style::default()
+            .fg(colors().text_secondary)
+            .bg(colors().bg_card_inner)
     }
 }
 
@@ -254,7 +330,9 @@ pub fn toggle_pill_span(enabled: bool) -> Span<'static> {
     } else {
         Span::styled(
             "[  OFF ]",
-            Style::default().fg(TEXT_MUTED).bg(BG_CARD_INNER),
+            Style::default()
+                .fg(colors().text_muted)
+                .bg(colors().bg_card_inner),
         )
     }
 }
@@ -269,7 +347,7 @@ pub fn progress_bar_line(ratio: f64, width: usize, fill_color: Color) -> Line<'s
     let empty = width.saturating_sub(filled);
     Line::from(vec![
         Span::styled(" ".repeat(filled), Style::default().bg(fill_color)),
-        Span::styled(" ".repeat(empty), Style::default().bg(BG_TRACK)),
+        Span::styled(" ".repeat(empty), Style::default().bg(colors().bg_track)),
     ])
 }
 
@@ -291,7 +369,7 @@ pub fn dual_progress_bar_line(
     Line::from(vec![
         Span::styled(" ".repeat(fill_a), Style::default().bg(color_a)),
         Span::styled(" ".repeat(fill_b), Style::default().bg(color_b)),
-        Span::styled(" ".repeat(empty), Style::default().bg(BG_TRACK)),
+        Span::styled(" ".repeat(empty), Style::default().bg(colors().bg_track)),
     ])
 }
 
@@ -318,30 +396,32 @@ pub fn triple_progress_bar_line(
         Span::styled(" ".repeat(fill_a), Style::default().bg(color_a)),
         Span::styled(" ".repeat(fill_b), Style::default().bg(color_b)),
         Span::styled(" ".repeat(fill_c), Style::default().bg(color_c)),
-        Span::styled(" ".repeat(empty), Style::default().bg(BG_TRACK)),
+        Span::styled(" ".repeat(empty), Style::default().bg(colors().bg_track)),
     ])
 }
 
 /// 延迟分级配色：<150ms 绿，150..=400ms 黄，>400ms 或超时红。
 pub fn delay_style(delay_ms: Option<u32>, alive: bool) -> Style {
     if !alive {
-        return Style::default().fg(DANGER);
+        return Style::default().fg(colors().danger);
     }
     match delay_ms {
-        None | Some(0) => Style::default().fg(TEXT_MUTED),
-        Some(ms) if ms < 150 => Style::default().fg(SUCCESS),
-        Some(ms) if ms <= 400 => Style::default().fg(WARNING),
-        Some(_) => Style::default().fg(DANGER),
+        None | Some(0) => Style::default().fg(colors().text_muted),
+        Some(ms) if ms < 150 => Style::default().fg(colors().success),
+        Some(ms) if ms <= 400 => Style::default().fg(colors().warning),
+        Some(_) => Style::default().fg(colors().danger),
     }
 }
 
 pub fn log_level_style(level: LogLevel) -> Style {
     match level {
-        LogLevel::Debug => Style::default().fg(TEXT_MUTED),
-        LogLevel::Info => Style::default().fg(INFO),
-        LogLevel::Warning => Style::default().fg(WARNING),
-        LogLevel::Error => Style::default().fg(DANGER).add_modifier(Modifier::BOLD),
-        LogLevel::Silent => Style::default().fg(TEXT_MUTED),
+        LogLevel::Debug => Style::default().fg(colors().text_muted),
+        LogLevel::Info => Style::default().fg(colors().info),
+        LogLevel::Warning => Style::default().fg(colors().warning),
+        LogLevel::Error => Style::default()
+            .fg(colors().danger)
+            .add_modifier(Modifier::BOLD),
+        LogLevel::Silent => Style::default().fg(colors().text_muted),
     }
 }
 
@@ -655,34 +735,48 @@ mod tests {
     }
 
     #[test]
-    fn dark_surface_luminance_ladder_is_strictly_ascending_with_clear_card_pop() {
-        fn rgb_luma(color: Color) -> f64 {
-            match color {
-                Color::Rgb(r, g, b) => {
-                    0.2126 * f64::from(r) + 0.7152 * f64::from(g) + 0.0722 * f64::from(b)
+    fn palettes_restore_after_nested_draws_and_keep_text_legible() {
+        fn luma(c: Color) -> f64 {
+            let Color::Rgb(r, g, b) = c else {
+                panic!("expected RGB")
+            };
+            let linear = |v: u8| {
+                let x = f64::from(v) / 255.;
+                if x <= 0.04045 {
+                    x / 12.92
+                } else {
+                    ((x + 0.055) / 1.055).powf(2.4)
                 }
-                other => panic!("expected Color::Rgb, got {other:?}"),
-            }
+            };
+            0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
         }
-        let sidebar = rgb_luma(BG_SIDEBAR);
-        let canvas = rgb_luma(BG_CANVAS);
-        let divider = rgb_luma(BG_DIVIDER);
-        let card = rgb_luma(BG_CARD);
-        let inner = rgb_luma(BG_CARD_INNER);
-        assert!(
-            sidebar < canvas,
-            "BG_SIDEBAR ({sidebar}) < BG_CANVAS ({canvas})"
-        );
-        assert!(
-            canvas < divider,
-            "BG_CANVAS ({canvas}) < BG_DIVIDER ({divider})"
-        );
-        assert!(divider < card, "BG_DIVIDER ({divider}) < BG_CARD ({card})");
-        assert!(card < inner, "BG_CARD ({card}) < BG_CARD_INNER ({inner})");
-        assert!(
-            card - canvas >= 12.0,
-            "BG_CARD must pop clearly above BG_CANVAS (delta = {})",
-            card - canvas
-        );
+        let initial = colors();
+        for palette in Palette::ALL {
+            with_palette(palette, || {
+                let c = colors();
+                assert_eq!(c, palette.colors());
+                with_palette(Palette::Light, || {
+                    assert_eq!(title_style().fg, Some(Palette::Light.colors().accent))
+                });
+                assert_eq!(card_style().bg, Some(c.bg_card));
+                assert_eq!(title_style().fg, Some(c.accent));
+                for bg in [
+                    c.bg_canvas,
+                    c.bg_card,
+                    c.bg_card_inner,
+                    c.bg_sidebar,
+                    c.bg_active_tint,
+                ] {
+                    for fg in [c.text_primary, c.text_muted, c.accent, c.success, c.danger] {
+                        let (a, b) = (luma(fg), luma(bg));
+                        assert!(
+                            (a.max(b) + 0.05) / (a.min(b) + 0.05) >= 4.5,
+                            "{palette:?} {fg:?} {bg:?}"
+                        );
+                    }
+                }
+            });
+            assert_eq!(colors(), initial);
+        }
     }
 }

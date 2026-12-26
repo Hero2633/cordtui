@@ -299,17 +299,17 @@ pub fn render_capture(
         let row_rect = Rect::new(body.x, y, body.width, 1);
         let is_sel = idx == selected;
         let bg = if is_sel {
-            theme::BG_ACTIVE_TINT
+            theme::colors().bg_active_tint
         } else {
-            theme::BG_CARD_INNER
+            theme::colors().bg_card_inner
         };
-        let bg_style = Style::default().fg(theme::TEXT_PRIMARY).bg(bg);
+        let bg_style = Style::default().fg(theme::colors().text_primary).bg(bg);
         frame.render_widget(Block::default().style(bg_style), row_rect);
         hit_map.register(row_rect, MouseTarget::ToolsMitmExchangeRow(idx));
 
         if is_sel {
             frame.render_widget(
-                Block::default().style(Style::default().bg(theme::ACCENT)),
+                Block::default().style(Style::default().bg(theme::colors().accent)),
                 Rect::new(row_rect.x, row_rect.y, 1, 1),
             );
         }
@@ -329,11 +329,11 @@ pub fn render_capture(
             }
         );
         let (status_str, status_color) = match (ex.status, ex.error.as_deref()) {
-            (Some(code), _) if code < 400 => (format!(" {code} "), theme::SUCCESS),
-            (Some(code), _) if code < 500 => (format!(" {code} "), theme::WARNING),
-            (Some(code), _) => (format!(" {code} "), theme::DANGER),
-            (None, Some(_)) => (" ERR ".to_owned(), theme::DANGER),
-            (None, None) => (" --- ".to_owned(), theme::TEXT_MUTED),
+            (Some(code), _) if code < 400 => (format!(" {code} "), theme::colors().success),
+            (Some(code), _) if code < 500 => (format!(" {code} "), theme::colors().warning),
+            (Some(code), _) => (format!(" {code} "), theme::colors().danger),
+            (None, Some(_)) => (" ERR ".to_owned(), theme::colors().danger),
+            (None, None) => (" --- ".to_owned(), theme::colors().text_muted),
         };
         let right = match (ex.duration_ms, ex.error.as_deref()) {
             (Some(ms), _) => format!(" {ms}ms"),
@@ -359,7 +359,7 @@ pub fn render_capture(
             Span::styled(
                 method,
                 Style::default()
-                    .fg(theme::ACCENT)
+                    .fg(theme::colors().accent)
                     .bg(bg)
                     .add_modifier(Modifier::BOLD),
             ),
@@ -368,7 +368,10 @@ pub fn render_capture(
             Span::styled(" ", bg_style),
             Span::styled(target_trunc, bg_style),
             Span::styled(" ".repeat(gap), bg_style),
-            Span::styled(right, Style::default().fg(theme::TEXT_MUTED).bg(bg)),
+            Span::styled(
+                right,
+                Style::default().fg(theme::colors().text_muted).bg(bg),
+            ),
         ]);
         frame.render_widget(
             Paragraph::new(line).style(bg_style),
@@ -571,7 +574,9 @@ pub fn render_certificate(
         lines.push(Line::from(""));
         lines.push(Line::from(Span::styled(
             t(lang, "安装命令：", "Install command:"),
-            Style::default().fg(theme::ACCENT).bg(theme::BG_CARD),
+            Style::default()
+                .fg(theme::colors().accent)
+                .bg(theme::colors().bg_card),
         )));
         lines.push(Line::from(check.install_hint.clone()));
         lines.push(Line::from(""));
@@ -581,7 +586,9 @@ pub fn render_certificate(
                 "移除命令（仅清理系统信任库）：",
                 "Remove command (OS store only):",
             ),
-            Style::default().fg(theme::WARNING).bg(theme::BG_CARD),
+            Style::default()
+                .fg(theme::colors().warning)
+                .bg(theme::colors().bg_card),
         )));
         lines.push(Line::from(check.remove_hint.clone()));
     } else {
@@ -738,20 +745,20 @@ pub fn render_modules(
                 let row = Rect::new(list_inner.x, y, list_inner.width, 1);
                 let is_sel = idx == selected;
                 let bg = if is_sel {
-                    theme::BG_ACTIVE_TINT
+                    theme::colors().bg_active_tint
                 } else {
-                    theme::BG_CARD_INNER
+                    theme::colors().bg_card_inner
                 };
                 frame.render_widget(Block::default().style(Style::default().bg(bg)), row);
                 hit_map.register(row, MouseTarget::ToolsMitmModuleRow(idx));
                 let (badge, color) = if module.problem.is_some() {
-                    (t(lang, "异常", "ERR"), theme::DANGER)
+                    (t(lang, "异常", "ERR"), theme::colors().danger)
                 } else if module.in_force {
-                    (t(lang, "生效", "ON"), theme::SUCCESS)
+                    (t(lang, "生效", "ON"), theme::colors().success)
                 } else if !module.enabled {
-                    (t(lang, "停用", "OFF"), theme::TEXT_MUTED)
+                    (t(lang, "停用", "OFF"), theme::colors().text_muted)
                 } else {
-                    (t(lang, "跳过", "SKIP"), theme::WARNING)
+                    (t(lang, "跳过", "SKIP"), theme::colors().warning)
                 };
                 let line = Line::from(vec![
                     Span::styled(
@@ -760,7 +767,7 @@ pub fn render_modules(
                         } else {
                             "  ".into()
                         },
-                        Style::default().fg(theme::ACCENT).bg(bg),
+                        Style::default().fg(theme::colors().accent).bg(bg),
                     ),
                     Span::styled(format!("[{badge}] "), Style::default().fg(color).bg(bg)),
                     Span::styled(
@@ -768,7 +775,7 @@ pub fn render_modules(
                             &module.name,
                             usize::from(row.width).saturating_sub(10),
                         ),
-                        Style::default().fg(theme::TEXT_PRIMARY).bg(bg),
+                        Style::default().fg(theme::colors().text_primary).bg(bg),
                     ),
                 ]);
                 frame.render_widget(Paragraph::new(line), row);
@@ -811,7 +818,9 @@ pub fn render_modules(
                     t(lang, "远程资源", "Resources"),
                     m.resources.len()
                 ),
-                Style::default().fg(theme::ACCENT).bg(theme::BG_CARD),
+                Style::default()
+                    .fg(theme::colors().accent)
+                    .bg(theme::colors().bg_card),
             )));
             if m.resources.is_empty() {
                 lines.push(Line::from(Span::styled(
@@ -821,10 +830,10 @@ pub fn render_modules(
             } else {
                 for r in &m.resources {
                     let st_color = match r.state.as_str() {
-                        "ok" => theme::SUCCESS,
-                        "fetching" => theme::INFO,
-                        "failed" => theme::DANGER,
-                        _ => theme::WARNING,
+                        "ok" => theme::colors().success,
+                        "fetching" => theme::colors().info,
+                        "failed" => theme::colors().danger,
+                        _ => theme::colors().warning,
                     };
                     lines.push(Line::from(vec![
                         Span::styled(format!("[{}] ", r.state), Style::default().fg(st_color)),
@@ -871,7 +880,9 @@ pub fn render_modules(
                     t(lang, "最近脚本输出", "Last Script Output"),
                     script.name
                 ),
-                Style::default().fg(theme::INFO).bg(theme::BG_CARD),
+                Style::default()
+                    .fg(theme::colors().info)
+                    .bg(theme::colors().bg_card),
             )));
             if let Some(err) = &script.error {
                 lines.push(Line::from(Span::styled(
@@ -1046,9 +1057,9 @@ pub fn render_hostnames(
             .find(|i| i.list == "hostname" && usize::try_from(i.index).ok() == Some(idx));
         let is_exclude = host.trim_start().starts_with('-');
         let bg = if is_sel {
-            theme::BG_ACTIVE_TINT
+            theme::colors().bg_active_tint
         } else {
-            theme::BG_CARD_INNER
+            theme::colors().bg_card_inner
         };
         frame.render_widget(Block::default().style(Style::default().bg(bg)), row);
         hit_map.register(row, MouseTarget::ToolsMitmHostnameRow(idx));
@@ -1060,21 +1071,21 @@ pub fn render_hostnames(
                 } else {
                     "  ".into()
                 },
-                Style::default().fg(theme::ACCENT).bg(bg),
+                Style::default().fg(theme::colors().accent).bg(bg),
             ),
             Span::styled(
                 format!("{:>2}. ", idx + 1),
-                Style::default().fg(theme::TEXT_MUTED).bg(bg),
+                Style::default().fg(theme::colors().text_muted).bg(bg),
             ),
             Span::styled(
                 host.clone(),
                 Style::default()
                     .fg(if issue.is_some() {
-                        theme::DANGER
+                        theme::colors().danger
                     } else if is_exclude {
-                        theme::WARNING
+                        theme::colors().warning
                     } else {
-                        theme::TEXT_PRIMARY
+                        theme::colors().text_primary
                     })
                     .bg(bg),
             ),
@@ -1082,13 +1093,13 @@ pub fn render_hostnames(
         if is_exclude {
             spans.push(Span::styled(
                 format!("  [{}]", t(lang, "排除", "EXCL")),
-                Style::default().fg(theme::WARNING).bg(bg),
+                Style::default().fg(theme::colors().warning).bg(bg),
             ));
         }
         if let Some(iss) = issue {
             spans.push(Span::styled(
                 format!("  {} {}", icons::PIPE, iss.message),
-                Style::default().fg(theme::DANGER).bg(bg),
+                Style::default().fg(theme::colors().danger).bg(bg),
             ));
         }
         frame.render_widget(Paragraph::new(Line::from(spans)), row);
@@ -1226,9 +1237,9 @@ pub fn render_options(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_m
         };
         let row_rect = Rect::new(body_inner.x, y, body_inner.width, row_h);
         let bg = if is_sel {
-            theme::BG_ACTIVE_TINT
+            theme::colors().bg_active_tint
         } else {
-            theme::BG_CARD_INNER
+            theme::colors().bg_card_inner
         };
         frame.render_widget(Block::default().style(Style::default().bg(bg)), row_rect);
         hit_map.register(row_rect, MouseTarget::ToolsMitmOptionRow(idx));
@@ -1248,14 +1259,14 @@ pub fn render_options(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_m
         };
         frame.render_widget(
             Paragraph::new(Line::from(vec![
-                Span::styled(prefix, Style::default().fg(theme::ACCENT).bg(bg)),
+                Span::styled(prefix, Style::default().fg(theme::colors().accent).bg(bg)),
                 Span::styled(
                     theme::truncate_display(
                         title,
                         usize::from(row_rect.width.saturating_sub(pw + 4)),
                     ),
                     Style::default()
-                        .fg(theme::TEXT_PRIMARY)
+                        .fg(theme::colors().text_primary)
                         .bg(bg)
                         .add_modifier(Modifier::BOLD),
                 ),
@@ -1277,7 +1288,7 @@ pub fn render_options(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_m
                             usize::from(row_rect.width.saturating_sub(3))
                         )
                     ),
-                    Style::default().fg(theme::TEXT_MUTED).bg(bg),
+                    Style::default().fg(theme::colors().text_muted).bg(bg),
                 )),
                 Rect::new(row_rect.x, row_rect.y + 1, row_rect.width, 1),
             );

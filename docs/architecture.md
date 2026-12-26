@@ -83,10 +83,11 @@ crates/
 
 ```mermaid
 flowchart TD
-    IN["终端输入任务 (crossterm EventStream: 键盘/鼠标/Resize)"] --> TX["有界事件通道 (mpsc)"]
+    IN["终端输入 (crossterm EventStream)"] --> LOOP
+    TX["有界事件通道 (mpsc)"]
     NET["后台异步任务池 (Daemon 请求、并发测速、按需流订阅)"] --> TX
     TX --> LOOP["主循环 (AppState::reduce)"]
-    LOOP -- "标记 dirty (合并节流 50ms)" --> DRAW["ratatui 差异缓冲渲染 + 更新 HitMap"]
+    LOOP -- "输入即时绘制，后台合并 50ms" --> DRAW["ratatui 差异缓冲渲染 + 更新 HitMap"]
     DRAW --> TERM["终端输出 (仅写变化单元格)"]
 ```
 
@@ -98,7 +99,7 @@ flowchart TD
   - 全局仅保持轻量流量与内存指标以及 `proxy.watch`（实时同步策略组变更）；
   - 仅在停留在「请求（Requests）」时开启连接流与 `dns.watch`，切离立即取消 `CancellationToken`（`cordd` 收到无订阅者后经 `$/cancel` 退订内核流）；
   - 日志流（默认 2000 条 `VecDeque`）仅在「工具 → 核心 → 日志」激活时订阅；`mesh.watch` 仅在「工具 → 核心 → Tailscale」激活时订阅。
-- **虚拟滚动与缓存视图**：过滤和排序结果缓存在页面状态中，仅在筛选词变化或底层数据版本递增时重算；`ratatui` 仅绘制当前可见视口行。
+- **虚拟滚动与缓存视图**：页面状态维护选中项与滚动位置，主要列表仅为可见行绘制和注册命中区域。筛选和排序仍可能遍历完整数据集。
 
 ## 6. Linux Server 权限、部署路径与安全模型
 

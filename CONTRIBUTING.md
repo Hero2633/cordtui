@@ -4,7 +4,7 @@
 
 ## 开发流程
 
-1. 一般变更从 `main` 切分支。Phase 5 集成期间，设计任务从 `feat/modern-tui` 切出，按[阶段入口](docs/design/README.md)选择下一个任务并回到集成分支。可用分支名包括
+1. 一般变更从 `main` 切分支。后续设计任务从最新 `main` 切出，按[阶段入口](docs/design/README.md)检查实测记录和待办。可用分支名包括
    - `feat/<short-name>`
    - `fix/<short-name>`
    - `docs/<short-name>`
@@ -16,6 +16,9 @@
    cargo check --workspace --all-targets
    cargo clippy --workspace --all-targets -- -D warnings
    cargo test --workspace
+   cargo test --locked -p cordtui-tui --example design_preview
+   scripts/design/capture.sh target/design/check
+   (cd target/design/check && sha256sum --check ../../../scripts/design/obsidian.sha256)
    ```
 4. 确认变更中不含任何本机绝对路径、用户名、邮箱、真实订阅 URL 或密钥。
 

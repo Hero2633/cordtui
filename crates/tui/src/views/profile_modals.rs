@@ -38,7 +38,7 @@ pub fn render_edit_profile_modal(
         frame,
         popup,
         t(lang, "编辑配置元数据", "Edit Profile Metadata"),
-        theme::ACCENT,
+        theme::colors().accent,
         hit_map,
     );
     if inner.height < 10 || inner.width < 16 {
@@ -209,7 +209,7 @@ pub fn render_edit_profile_modal(
     if clear_w > 0 {
         let clear_rect = Rect::new(chunks[9].x + key_w + 1, chunks[9].y, clear_w, 1);
         let st = if clear_age_key {
-            theme::pill_badge_style(theme::TEXT_ON_ACCENT, theme::WARNING)
+            theme::pill_badge_style(theme::colors().text_on_accent, theme::colors().warning)
         } else {
             theme::pill_subtle_style()
         };
@@ -274,7 +274,7 @@ pub fn render_profile_preview_modal(
             theme::format_bytes_compact(preview.byte_len as u64)
         ),
     };
-    let inner = render_modal_shell(frame, popup, &title, theme::INFO, hit_map);
+    let inner = render_modal_shell(frame, popup, &title, theme::colors().info, hit_map);
     if inner.height < 4 || inner.width < 12 {
         return;
     }
@@ -365,7 +365,7 @@ pub fn render_export_profile_modal(
         UiLanguage::ZhCn => format!("导出配置 YAML: {name}"),
         UiLanguage::EnUs => format!("Export Profile YAML: {name}"),
     };
-    let inner = render_modal_shell(frame, popup, &title, theme::ACCENT, hit_map);
+    let inner = render_modal_shell(frame, popup, &title, theme::colors().accent, hit_map);
     if inner.height < 5 || inner.width < 14 {
         return;
     }

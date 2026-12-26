@@ -5,6 +5,9 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Palette {
     #[default]
+    Obsidian,
+    Aurora,
+    Ember,
     Amber,
     Ocean,
     Jade,
@@ -12,7 +15,10 @@ pub enum Palette {
     Light,
 }
 impl Palette {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 8] = [
+        Self::Obsidian,
+        Self::Aurora,
+        Self::Ember,
         Self::Amber,
         Self::Ocean,
         Self::Jade,
@@ -21,81 +27,14 @@ impl Palette {
     ];
     pub fn label(self) -> &'static str {
         match self {
+            Self::Obsidian => "Obsidian",
+            Self::Aurora => "Aurora",
+            Self::Ember => "Ember",
             Self::Amber => "Amber",
             Self::Ocean => "Ocean",
             Self::Jade => "Jade",
             Self::Oled => "OLED",
             Self::Light => "Light",
-        }
-    }
-    pub fn paint(self, frame: &mut ratatui::Frame<'_>) {
-        use crate::theme::*;
-        use ratatui::style::Color::{self, Rgb};
-        if self == Self::Amber {
-            return;
-        }
-        let palette = match self {
-            Self::Ocean => [
-                Rgb(112, 206, 255),
-                Rgb(8, 18, 33),
-                Rgb(13, 28, 45),
-                Rgb(22, 42, 64),
-                Rgb(31, 58, 86),
-                Rgb(27, 76, 106),
-            ],
-            Self::Jade => [
-                Rgb(115, 229, 169),
-                Rgb(7, 22, 20),
-                Rgb(12, 31, 28),
-                Rgb(22, 45, 39),
-                Rgb(31, 61, 54),
-                Rgb(25, 82, 64),
-            ],
-            Self::Oled => [
-                Rgb(197, 168, 255),
-                Rgb(0, 0, 0),
-                Rgb(0, 0, 0),
-                Rgb(10, 10, 12),
-                Rgb(24, 23, 30),
-                Rgb(51, 37, 78),
-            ],
-            Self::Light => [
-                Rgb(40, 82, 175),
-                Rgb(232, 235, 245),
-                Rgb(244, 246, 251),
-                Rgb(255, 255, 255),
-                Rgb(229, 235, 248),
-                Rgb(207, 223, 255),
-            ],
-            Self::Amber => return,
-        };
-        let [accent, side, canvas, card, inner, active] = palette;
-        let map = |c: Color| match c {
-            ACCENT => accent,
-            BG_SIDEBAR => side,
-            BG_CANVAS | BG_DIVIDER => canvas,
-            BG_CARD | BG_MODAL => card,
-            BG_CARD_INNER | BG_TRACK => inner,
-            BG_ACTIVE_TINT | ACCENT_SOFT => active,
-            TEXT_PRIMARY if self == Self::Light => Rgb(22, 31, 53),
-            TEXT_SECONDARY if self == Self::Light => Rgb(57, 68, 88),
-            TEXT_MUTED if self == Self::Light => Rgb(88, 99, 122),
-            SUCCESS if self == Self::Light => Rgb(0, 118, 70),
-            WARNING if self == Self::Light => Rgb(145, 83, 0),
-            DANGER if self == Self::Light => Rgb(184, 37, 56),
-            INFO if self == Self::Light => accent,
-            _ => c,
-        };
-        for cell in &mut frame.buffer_mut().content {
-            cell.fg = if self == Self::Light
-                && cell.fg == TEXT_ON_ACCENT
-                && matches!(cell.bg, ACCENT | SUCCESS | WARNING | DANGER | INFO)
-            {
-                card
-            } else {
-                map(cell.fg)
-            };
-            cell.bg = map(cell.bg);
         }
     }
 }

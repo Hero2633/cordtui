@@ -4,13 +4,22 @@
 
 ## [Unreleased]
 
+## [0.1.0]
+
+### 界面与体验
+
+- 首次发布采用 Obsidian，支持 100 列自适应侧栏、六页连续导航、仪表盘导入订阅和出口旗帜切换。
+- 节点列表分开显示当前焦点和生效状态，点击延迟单独测速。配置列表增加「启用」，工具首项为常规设置。
+- 保留旧主题名，新增 Obsidian、Aurora 和 Ember。修复 Geo 自动更新点击区域、色板重叠和流量单柱下钻文字残留。
+- 终端输入立即反馈，后台事件合并绘制。详见[实测与适用范围](docs/design/obsidian.md)。
+
 ### Breaking Changes
 - **移除路线 1（独立 REST/WS 模式）与双模式切换，收敛为单一 `cordd` 守护进程架构**：
   - 删除 `crates/backend-rest` crate，Cargo Workspace 收敛为 7 个 crate（`domain`、`concord-ipc`、`cordd`、`backend-daemon`、`profile-store`、`tui`、`app`）。
   - 删除 `packaging/systemd/concord.service`、`cordtui-update.service`、`cordtui-update.timer` 与 `docs/route1-gaps.md`；`cordd.service` 移除 `Conflicts=concord.service`。
   - `scripts/install.sh` 移除 `--backend`、`--mode user`、单用户部署模式以及 `app.toml` / `overrides.yaml` 模板生成，改为 root 一键安装 `concord`、`cordd`、`cordtui` 与 `cordd.service` 并立即 `systemctl enable --now cordd.service`，同时自动将 `$SUDO_USER` 加入 `cordtui` 组。
   - 移除 TUI 中与路线 1 对应的降级文案与「附着采样」回退逻辑；订阅定时更新改为由 `cordd` 内置调度，间隔可在 TUI 中设置并持久化。
-  - 不再保留旧版配置兼容迁移（项目未正式发布）。
+  - 不再保留旧版配置兼容迁移（早期开发版本）。
 
 ### Added
 - **零配置安装与首次启动体验**：安装后无需任何手动配置即可运行 `cordtui`；未导入订阅时仪表盘仅显示轻量提示，不弹窗；支持在「工具 → 设置 → 备份与恢复」配置并持久化订阅自动更新间隔（`<state_dir>/cordd-settings.json`）。
@@ -21,7 +30,7 @@
   - `profile-store`：宿主模式外部控制器剥离，实现纯 Unix Socket 隔离。
   - TUI 6 大主页面全量原生能力：精确内核运行时长、仪表盘右侧 `ON`/`OFF` 核心热启停按钮、`proxy.watch`、`dns.watch` 全流量实时 DNS 流、24h 持久化流量账本、`mesh.watch` Tailscale 节点/Exit Node 管理与 MITM 抓包/CA 管理。
   - `.github/workflows/release.yml`：`cargo zigbuild` 4 目标（`x86_64`/`aarch64` × `gnu`/`musl`）构建并打包 `cordtui` 与 `cordd` 双产物。
-- **完整终端交互与运维 CLI**：交付暖碳黑 + 琥珀橙无硬边框 FlClash 1:1 六大主页面、纯单宽零错位图标体系、中英双语热切换、键盘/鼠标全对等交互、模糊搜索命令面板，以及 `status`、`mode`、`switch`、`tun`、`sysproxy`、`proxy-env`、`profile`、`upgrade`、`uninstall` 非交互子命令。
+- **完整终端交互与运维 CLI**：交付Obsidian 六大主页面、按显示列宽布局的图标、中英双语热切换、键盘/鼠标全对等交互、模糊搜索命令面板，以及 `status`、`mode`、`switch`、`tun`、`sysproxy`、`proxy-env`、`profile`、`upgrade`、`uninstall` 非交互子命令。
 
 ### Changed
 - **文档与打包精简**：全部项目文档、安装脚本与 systemd unit 统一对齐单一 `cordd` 守护进程架构与零配置安装流程。

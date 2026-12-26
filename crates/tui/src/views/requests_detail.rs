@@ -267,8 +267,8 @@ fn section_header(title: &str) -> Line<'static> {
     Line::from(Span::styled(
         title.to_owned(),
         Style::default()
-            .fg(theme::ACCENT)
-            .bg(theme::BG_CARD)
+            .fg(theme::colors().accent)
+            .bg(theme::colors().bg_card)
             .add_modifier(Modifier::BOLD),
     ))
 }

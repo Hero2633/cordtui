@@ -35,8 +35,12 @@ use crate::theme;
 
 /// Dashboard 速率波形历史采样窗口长度。
 pub const SPARKLINE_HISTORY_CAPACITY: usize = 60;
-/// Tools 分组主菜单条目总数（资源 1 + 核心 4 + MITM 5 + 设置 4 + 配置覆写 4 = 18）。
+/// 工具菜单含 18 个子页和语言开关。
 pub const TOOLS_MENU_COUNT: usize = 19;
+/// 菜单顺序与动作编号分离，保留已有键位和子页映射。
+pub const TOOL_ORDER: [usize; TOOLS_MENU_COUNT] = [
+    14, 10, 11, 12, 13, 1, 2, 3, 4, 0, 15, 16, 17, 5, 6, 7, 8, 9, 18,
+];
 /// Tools -> 网络二级子页运行态快捷开关条目数（索引 `0..9`）。
 pub const NETWORK_RUNTIME_SETTING_COUNT: usize = 9;
 /// Tools -> 网络二级子页设置条目总数（运行态 9 项 + 网络覆写 6 项 = 15）。
@@ -96,6 +100,7 @@ impl StatusMessage {
 
 #[derive(Debug, Clone, Default)]
 pub struct OverviewState {
+    pub show_region_code: bool,
     pub current_traffic: TrafficSample,
     pub current_memory: MemorySample,
     pub app_memory_bytes: u64,
@@ -503,6 +508,17 @@ pub struct ToolsState {
 }
 
 impl ToolsState {
+    pub fn menu_position(&self) -> usize {
+        TOOL_ORDER
+            .iter()
+            .position(|&id| id == self.menu_selected)
+            .unwrap_or_default()
+    }
+    fn move_menu(&mut self, delta: isize) {
+        let mut pos = self.menu_position();
+        shift_index(&mut pos, TOOLS_MENU_COUNT, delta);
+        self.menu_selected = TOOL_ORDER[pos];
+    }
     pub fn filtered_rules(&self) -> Vec<&RuleItem> {
         self.rules
             .iter()
@@ -640,7 +656,10 @@ impl AppState {
             mitm_last_script_result: None,
             daemon_settings: DaemonSettings::default(),
             logs: LogsState::new(config.log_buffer_capacity),
-            tools: ToolsState::default(),
+            tools: ToolsState {
+                menu_selected: TOOL_ORDER[0],
+                ..Default::default()
+            },
         }
     }
 
@@ -1026,6 +1045,9 @@ impl AppState {
                     .unwrap_or_default();
                 return self.reduce(Action::SetPalette(all[(i + 1) % all.len()]));
             }
+            Action::ToggleExitFlag => {
+                self.overview.show_region_code = !self.overview.show_region_code
+            }
             Action::ToggleToday => {
                 self.preferences.today = !self.preferences.today;
                 effects.push(Effect::Persist(self.preferences.clone()));
@@ -1209,30 +1231,24 @@ impl AppState {
                     self.overview.exit_ip_probing = true;
                     self.overview.service_probing = !self.overview.service_probes.is_empty();
                 }
-                self.status = Some(StatusMessage::info(t(
-                    lang,
-                    "正在刷新出口 IP 与服务探针...",
-                    "Refreshing exit IP & service probes...",
-                )));
+                if !self.probe_exit_ip_enabled {
+                    self.status = Some(StatusMessage::info(t(
+                        lang,
+                        "已关闭自动探测。点击出口 IP 或测速可单独测试。",
+                        "Auto probes off. Click the exit IP or Test to probe manually.",
+                    )));
+                }
                 effects.push(Effect::LoadDashboardProbes);
             }
             Action::RefreshExitIp => {
                 self.overview.exit_ip_probing = true;
                 self.overview.exit_ip_error = None;
-                self.status = Some(StatusMessage::info(t(
-                    lang,
-                    "正在探测出口 IP...",
-                    "Probing exit IP...",
-                )));
+                self.status = None;
                 effects.push(Effect::ProbeExitIp);
             }
             Action::RefreshServiceProbes => {
                 self.overview.service_probing = !self.overview.service_probes.is_empty();
-                self.status = Some(StatusMessage::info(t(
-                    lang,
-                    "正在测试服务延迟...",
-                    "Probing service latencies...",
-                )));
+                self.status = None;
                 effects.push(Effect::ProbeServiceDelays);
             }
             Action::OpenMemoryDetailModal => {
@@ -3853,11 +3869,17 @@ impl AppState {
             }
             BackendEvent::ProfileImported(Ok(entry)) => {
                 let name = entry.name.clone();
+                let id = entry.id.clone();
+                self.profiles.entries.retain(|e| e.id != id);
                 self.profiles.entries.push(entry);
-                self.profiles.clamp_selection();
+                if self.active_tab == Tab::Dashboard && self.modal.is_none() {
+                    self.switch_tab(Tab::Profiles, &mut effects);
+                }
+                self.profiles.search_query.clear();
+                self.profiles.selected = self.profiles.entries.len() - 1;
                 self.status = Some(StatusMessage::success(match lang {
-                    UiLanguage::ZhCn => format!("已导入配置 '{name}'"),
-                    UiLanguage::EnUs => format!("Imported profile '{name}'"),
+                    UiLanguage::ZhCn => format!("已导入配置 '{name}'，按 Enter 启用"),
+                    UiLanguage::EnUs => format!("Imported '{name}'. Enter to activate."),
                 }));
             }
             BackendEvent::ProfileImported(Err(err)) => {
@@ -4278,6 +4300,7 @@ impl AppState {
                         self.overview.exit_ip_error = None;
                     }
                     Err(err) => {
+                        self.overview.exit_ip = None;
                         self.overview.exit_ip_error = Some(err.to_string());
                     }
                 }
@@ -5307,10 +5330,23 @@ impl AppState {
                         }
                     }
                     Ok(_) => {}
+                    Err(cordtui_domain::BackendError::Rejected { message, .. })
+                        if links && message == "no saved custom proxies" =>
+                    {
+                        self.status = Some(StatusMessage::info(t(
+                            lang,
+                            "暂无可分享节点。请先在扩展中保存自定义节点。",
+                            "Save custom proxies in Extend before sharing.",
+                        )));
+                    }
                     Err(err) => {
                         let msg = format!(
                             "{}: {err}",
-                            t(lang, "配置扩展失败", "Profile extension failed")
+                            if links {
+                                t(lang, "分享失败", "Share failed")
+                            } else {
+                                t(lang, "配置扩展失败", "Profile extension failed")
+                            }
                         );
                         if editing
                             && let Some(ModalState::EditOverridesYaml { error, .. }) =
@@ -5432,6 +5468,14 @@ impl AppState {
             return;
         }
         self.exit_search_mode();
+        self.recording = None;
+        if self
+            .status
+            .as_ref()
+            .is_some_and(|s| s.tone == StatusTone::Success)
+        {
+            self.status = None;
+        }
         self.active_tab = target;
         effects.push(Effect::SyncStreams {
             tab: target,
@@ -6154,7 +6198,7 @@ impl AppState {
             },
             Tab::Tools => match self.tools.subpage {
                 ToolsSubpage::Menu => {
-                    shift_index(&mut self.tools.menu_selected, TOOLS_MENU_COUNT, delta);
+                    self.tools.move_menu(delta);
                 }
                 ToolsSubpage::Network => {
                     shift_index(
@@ -6362,7 +6406,8 @@ impl AppState {
             },
             Tab::Tools => match self.tools.subpage {
                 ToolsSubpage::Menu => {
-                    self.tools.menu_selected = if top { 0 } else { TOOLS_MENU_COUNT - 1 };
+                    self.tools.menu_selected =
+                        TOOL_ORDER[if top { 0 } else { TOOLS_MENU_COUNT - 1 }];
                 }
                 ToolsSubpage::Network => {
                     self.tools.network_selected = if top { 0 } else { NETWORK_SETTING_COUNT - 1 };
@@ -6562,7 +6607,7 @@ impl AppState {
                 self.requests.detail_scroll = shift_scroll(self.requests.detail_scroll, 256, delta);
             }
             ScrollRegion::ToolsMenu => {
-                shift_index(&mut self.tools.menu_selected, TOOLS_MENU_COUNT, delta);
+                self.tools.move_menu(delta);
             }
             ScrollRegion::ToolsNetwork => {
                 shift_index(

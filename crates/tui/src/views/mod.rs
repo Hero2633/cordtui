@@ -1,6 +1,4 @@
-//! FlClash 1:1 六大主页面视图渲染分发：
-//! 左侧固定垂直导航栏（含底部常驻遥测） + 右侧暖碳黑无硬边框主画布 + 底部极简单行提示栏 + 弹窗层。
-
+//! 六页共享的响应式导航、上下文操作和弹层。
 pub mod backup;
 pub mod config_overrides;
 pub mod mitm;
@@ -18,7 +16,7 @@ pub mod traffic;
 
 use cordtui_domain::{TrafficRange, UiLanguage};
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph};
@@ -91,6 +89,12 @@ pub(crate) fn render_pills_right(
 
 /// 顶层渲染入口：每帧先清空 `HitMap`，再按绘制顺序渲染并注册可点击区域。
 pub fn render(frame: &mut Frame<'_>, state: &mut AppState, hit_map: &mut HitMap) {
+    theme::with_palette(state.preferences.palette, || {
+        render_frame(frame, state, hit_map)
+    });
+}
+
+fn render_frame(frame: &mut Frame<'_>, state: &mut AppState, hit_map: &mut HitMap) {
     hit_map.clear();
     let area = frame.area();
     frame.render_widget(Block::default().style(theme::canvas_style()), area);
@@ -101,68 +105,41 @@ pub fn render(frame: &mut Frame<'_>, state: &mut AppState, hit_map: &mut HitMap)
         return;
     }
 
-    let root = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Min(3), Constraint::Length(1)])
-        .split(area);
-
-    let main_area = root[0];
-    let bottom_area = root[1];
-
-    // 左侧固定垂直导航栏：常规 20 列，宽度 < 96 收缩为 14 列，极窄屏进一步适配。
-    let compact = area.width < 96;
-    let sidebar_width = if area.width < 44 {
-        10u16.min(area.width / 3)
-    } else if compact {
-        14
-    } else {
-        20
-    };
-
-    let side_gap = if compact { 1u16 } else { 2u16 };
-    let body = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Length(sidebar_width),
-            Constraint::Length(side_gap),
-            Constraint::Min(1),
-        ])
-        .split(main_area);
-
-    render_sidebar(frame, body[0], state, compact, hit_map);
-
-    let right_pad = if body[2].width >= 24 { side_gap } else { 0u16 };
-    let right_canvas = Rect::new(
-        body[2].x,
-        body[2].y,
-        body[2].width.saturating_sub(right_pad),
-        body[2].height,
+    let side = area.width >= 100;
+    let width = if side { 19 } else { 0 };
+    let pad = if area.width >= 100 { 3 } else { 1 };
+    let nav_h = if side { 0 } else { 1 };
+    let margin = u16::from(area.height >= 30);
+    let gap = u16::from(area.height >= 22);
+    let body = Rect::new(
+        area.x + width + pad,
+        area.y + nav_h + margin,
+        area.width - width - pad * 2,
+        area.height - nav_h - margin,
     );
-
-    // 垂直呼吸节奏：高屏顶部留白 1 行 + 标题 1 行 + 标题下固定留白 1 行 + 内容区 + 底部留白 1 行。
-    let top_pad = if right_canvas.height >= 22 { 1 } else { 0 };
-    let header_gap = if right_canvas.height >= 12 { 1 } else { 0 };
-    let bottom_pad = if right_canvas.height >= 14 { 1 } else { 0 };
-    let canvas_rows = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(top_pad),
-            Constraint::Length(1),
-            Constraint::Length(header_gap),
-            Constraint::Min(1),
-            Constraint::Length(bottom_pad),
-        ])
-        .split(right_canvas);
-
-    render_page_header(frame, canvas_rows[1], state, hit_map);
+    let header = row(body, 0);
+    let bottom_area = row(body, body.height - 1 - margin);
+    let content = Rect::new(
+        body.x,
+        body.y + 1 + gap,
+        body.width,
+        bottom_area.y.saturating_sub(body.y + 1 + gap * 2),
+    );
+    let nav = if side {
+        Rect::new(area.x, area.y, width, area.height)
+    } else {
+        row(area, 0)
+    };
+    render_navigation(frame, nav, state, side, hit_map);
+    render_page_header(frame, header, state, hit_map);
 
     match state.active_tab {
-        Tab::Dashboard => overview::render(frame, canvas_rows[3], state, hit_map),
-        Tab::Proxies => proxies::render(frame, canvas_rows[3], state, hit_map),
-        Tab::Profiles => profiles::render(frame, canvas_rows[3], state, hit_map),
-        Tab::Requests => requests::render(frame, canvas_rows[3], state, hit_map),
-        Tab::Traffic => traffic::render(frame, canvas_rows[3], state, hit_map),
-        Tab::Tools => tools::render(frame, canvas_rows[3], state, hit_map),
+        Tab::Dashboard => overview::render(frame, content, state, hit_map),
+        Tab::Proxies => proxies::render(frame, content, state, hit_map),
+        Tab::Profiles => profiles::render(frame, content, state, hit_map),
+        Tab::Requests => requests::render(frame, content, state, hit_map),
+        Tab::Traffic => traffic::render(frame, content, state, hit_map),
+        Tab::Tools => tools::render(frame, content, state, hit_map),
     }
 
     render_bottom_bar(frame, bottom_area, state, hit_map);
@@ -170,213 +147,100 @@ pub fn render(frame: &mut Frame<'_>, state: &mut AppState, hit_map: &mut HitMap)
     if state.modal.is_some() {
         modals::render(frame, area, state, hit_map);
     }
-    state.preferences.palette.paint(frame);
 }
 
-fn render_sidebar(
+pub(super) fn row(area: Rect, y: u16) -> Rect {
+    Rect::new(area.x, area.y.saturating_add(y), area.width, 1).intersection(area)
+}
+
+pub(super) fn section(area: Rect, x: u16, width: u16) -> Rect {
+    Rect::new(area.x.saturating_add(x), area.y, width, area.height).intersection(area)
+}
+
+fn render_navigation(
     frame: &mut Frame<'_>,
     area: Rect,
     state: &AppState,
-    compact: bool,
-    hit_map: &mut HitMap,
+    side: bool,
+    hits: &mut HitMap,
 ) {
+    let lang = state.language;
     frame.render_widget(Block::default().style(theme::sidebar_style()), area);
-    if area.height < 4 || area.width < 4 {
+    if side {
+        frame.render_widget(
+            Paragraph::new("  ◈ cordtui").style(theme::title_style()),
+            row(area, 1),
+        );
+    }
+    let step = if area.height >= 21 { 2 } else { 1 };
+    for (i, tab) in Tab::ALL.into_iter().enumerate() {
+        let i = i as u16;
+        let r = if side {
+            section(row(area, 3 + i * step), 1, area.width - 2)
+        } else {
+            let x = area.width * i / 6;
+            section(area, x, area.width * (i + 1) / 6 - x)
+        };
+        if r.is_empty() {
+            continue;
+        }
+        let active = tab == state.active_tab;
+        let label = i18n::nav_label(tab, lang, !side && area.width < 90);
+        let text = if r.width < 9 {
+            (i + 1).to_string()
+        } else {
+            format!("{} {label}", if active { "▸" } else { " " })
+        };
+        let style = if active {
+            theme::pill_active_tint_style()
+        } else {
+            theme::secondary_text_style()
+        };
+        let widget = Paragraph::new(text).style(style);
+        frame.render_widget(if side { widget } else { widget.centered() }, r);
+        hits.register(r, MouseTarget::Tab(tab));
+    }
+    if !side || area.height < 22 {
         return;
     }
-
-    let telemetry_h = if area.height >= 14 { 4 } else { 3 };
-    let brand_h = if area.height >= 10 { 3 } else { 1 };
-
-    let sections = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(brand_h),
-            Constraint::Min(1),
-            Constraint::Length(telemetry_h),
-        ])
-        .split(area);
-
-    // 1) 顶部品牌区：▪ cordtui + 版本号
-    let brand_area = sections[0];
-    let ver_str = if state.core_version.version.is_empty() {
-        concat!("v", env!("CARGO_PKG_VERSION"))
-    } else {
-        state.core_version.version.as_str()
-    };
-    let brand_lines = if brand_h >= 3 {
-        vec![
-            Line::from(""),
-            Line::from(vec![
-                Span::styled(format!(" {} ", icons::DOT_SOLID), theme::title_style()),
-                Span::styled(
-                    theme::truncate_display(
-                        "cordtui",
-                        usize::from(brand_area.width.saturating_sub(4)),
-                    ),
-                    theme::title_style(),
-                ),
-            ]),
-            Line::from(Span::styled(
-                format!(
-                    "   {}",
-                    theme::truncate_display(
-                        ver_str,
-                        usize::from(brand_area.width.saturating_sub(4))
-                    )
-                ),
-                theme::muted_style(),
-            )),
-        ]
-    } else {
-        vec![Line::from(Span::styled(
-            format!(" {} cordtui", icons::DOT_SOLID),
-            theme::title_style(),
-        ))]
-    };
+    let y = area.height - 7;
+    let profile = state.profiles.entries.iter().find(|e| e.active);
+    let name = profile.map_or(t(lang, "管理订阅", "Profiles"), |p| p.name.as_str());
+    let button = row(area, y);
     frame.render_widget(
-        Paragraph::new(brand_lines).style(theme::sidebar_style()),
-        brand_area,
+        Paragraph::new(format!("  {} ›", theme::truncate_display(name, 14)))
+            .style(theme::title_style()),
+        button,
     );
-
-    // 2) 6 项垂直导航栏（选中态：左侧 1 列暖琥珀橙色块 + BG_ACTIVE_TINT 整行高亮 + ▸）
-    let nav_area = sections[1];
-    let item_step: u16 = if nav_area.height >= 14 { 2 } else { 1 };
-    let start_y = if nav_area.height >= 14 {
-        nav_area.y.saturating_add(1)
-    } else {
-        nav_area.y
-    };
-
-    for (idx, tab) in Tab::ALL.into_iter().enumerate() {
-        let y = start_y.saturating_add((idx as u16).saturating_mul(item_step));
-        if y >= nav_area.y.saturating_add(nav_area.height) {
-            break;
-        }
-        let rect = Rect::new(nav_area.x, y, nav_area.width, 1);
-        let active = tab == state.active_tab;
-        let raw_label = i18n::nav_label(tab, state.language, compact);
-        let max_label_w = usize::from(nav_area.width.saturating_sub(4));
-        let label = theme::truncate_display(raw_label, max_label_w);
-
-        let line = if active {
-            Line::from(vec![
-                theme::accent_bar_span(),
-                Span::styled(
-                    format!(" {} ", icons::ARROW_RIGHT),
-                    Style::default().fg(theme::ACCENT).bg(theme::BG_ACTIVE_TINT),
-                ),
-                Span::styled(
-                    label,
-                    Style::default()
-                        .fg(theme::ACCENT)
-                        .bg(theme::BG_ACTIVE_TINT)
-                        .add_modifier(Modifier::BOLD),
-                ),
-            ])
-        } else {
-            Line::from(vec![
-                Span::styled("   ", theme::sidebar_style()),
-                Span::styled(
-                    label,
-                    Style::default()
-                        .fg(theme::TEXT_SECONDARY)
-                        .bg(theme::BG_SIDEBAR),
-                ),
-            ])
-        };
-
-        let bg_style = if active {
-            theme::active_tint_style()
-        } else {
-            theme::sidebar_style()
-        };
-        frame.render_widget(Paragraph::new(line).style(bg_style), rect);
-        hit_map.register(rect, MouseTarget::Tab(tab));
+    hits.register(button, MouseTarget::Tab(Tab::Profiles));
+    let speed = state.overview.current_traffic;
+    for (n, tag, bytes, color) in [
+        (2, "DN", speed.down_bytes_per_sec, theme::colors().download),
+        (3, "UP", speed.up_bytes_per_sec, theme::colors().upload),
+    ] {
+        frame.render_widget(
+            Paragraph::new(format!("  {tag}  {}", theme::format_rate_compact(bytes)))
+                .style(Style::default().fg(color)),
+            row(area, y + n),
+        );
     }
-
-    // 3) 左侧底部常驻遥测：UP / DN + ▪ 运行中
-    let tele = sections[2];
-    let inner_w = usize::from(tele.width.saturating_sub(2));
-    let up_str = theme::truncate_display(
-        &theme::format_rate_compact(state.overview.current_traffic.up_bytes_per_sec),
-        inner_w.saturating_sub(4),
-    );
-    let down_str = theme::truncate_display(
-        &theme::format_rate_compact(state.overview.current_traffic.down_bytes_per_sec),
-        inner_w.saturating_sub(4),
-    );
-
-    let has_faults = state
+    let (status, style) = if !state.connected {
+        (t(lang, "已断开", "Offline"), theme::status_error_style())
+    } else if !state.is_engine_running() {
+        (t(lang, "已停止", "Stopped"), theme::status_warn_style())
+    } else if state
         .runtime_info
         .as_ref()
-        .is_some_and(|info| !info.faults.is_empty());
-    let (dot, dot_color, status_text) = if !state.connected {
-        (
-            icons::DOT_SOLID,
-            theme::DANGER,
-            t(state.language, "已断开", "Offline").to_owned(),
-        )
-    } else if !state.is_engine_running() {
-        let stopped = t(state.language, "已停止", "Stopped");
-        let text = if compact {
-            stopped.to_owned()
-        } else {
-            format!("{} {stopped}", t(state.language, "内核", "Core"))
-        };
-        (icons::DOT_SOLID, theme::WARNING, text)
+        .is_some_and(|r| !r.faults.is_empty())
+    {
+        (t(lang, "运行异常", "Degraded"), theme::status_warn_style())
     } else {
-        let label = t(state.language, "运行中", "Running");
-        let text = if compact {
-            label.to_owned()
-        } else if let Some(secs) = state.core_uptime_secs() {
-            format!(
-                "{} {}",
-                t(state.language, "内核", "Core"),
-                theme::format_duration_hms(secs)
-            )
-        } else {
-            format!("{label} {ver_str}")
-        };
-        let color = if has_faults {
-            theme::WARNING
-        } else {
-            theme::SUCCESS
-        };
-        (icons::DOT_SOLID, color, text)
+        (t(lang, "运行中", "Running"), theme::status_ok_style())
     };
-
-    let mut lines = Vec::new();
-    if tele.height >= 4 {
-        lines.push(Line::from(""));
-    }
-    lines.push(Line::from(vec![
-        Span::styled(" UP ", Style::default().fg(theme::ACCENT)),
-        Span::styled(
-            up_str,
-            Style::default()
-                .fg(theme::ACCENT)
-                .add_modifier(Modifier::BOLD),
-        ),
-    ]));
-    lines.push(Line::from(vec![
-        Span::styled(" DN ", Style::default().fg(theme::SUCCESS)),
-        Span::styled(
-            down_str,
-            Style::default()
-                .fg(theme::SUCCESS)
-                .add_modifier(Modifier::BOLD),
-        ),
-    ]));
-    lines.push(Line::from(vec![
-        Span::styled(format!(" {dot} "), Style::default().fg(dot_color)),
-        Span::styled(
-            theme::truncate_display(&status_text, inner_w.saturating_sub(3)),
-            Style::default().fg(theme::TEXT_SECONDARY),
-        ),
-    ]));
-
-    frame.render_widget(Paragraph::new(lines).style(theme::sidebar_style()), tele);
+    frame.render_widget(
+        Paragraph::new(format!("  ▪ {status}")).style(style),
+        row(area, y + 5),
+    );
 }
 
 fn render_page_header(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_map: &mut HitMap) {
@@ -386,7 +250,7 @@ fn render_page_header(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_m
     let header_row = Rect::new(area.x, area.y, area.width, 1);
     let lang = state.language;
 
-    let pills: Vec<HeaderPill> = match state.active_tab {
+    let mut pills: Vec<HeaderPill> = match state.active_tab {
         Tab::Dashboard => vec![
             HeaderPill {
                 label: format!("[ {} ]", t(lang, "刷新", "Refresh")),
@@ -454,7 +318,7 @@ fn render_page_header(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_m
                 target: MouseTarget::ProfilesImportFileButton,
             },
             HeaderPill {
-                label: format!("[ + {} ]", t(lang, "导入链接", "Import URL")),
+                label: format!("[ + {} ]", t(lang, "导入订阅", "Import URL")),
                 style: theme::pill_accent_style(),
                 target: MouseTarget::ProfilesImportButton,
             },
@@ -490,7 +354,10 @@ fn render_page_header(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_m
             },
             HeaderPill {
                 label: format!("[ {} ]", t(lang, "断开全部", "Close All")),
-                style: theme::pill_badge_style(theme::DANGER, theme::BG_CARD_INNER),
+                style: theme::pill_badge_style(
+                    theme::colors().danger,
+                    theme::colors().bg_card_inner,
+                ),
                 target: MouseTarget::ConnectionsCloseAllButton,
             },
         ],
@@ -505,7 +372,9 @@ fn render_page_header(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_m
                 style: if state.traffic_view.period_offset < 0 {
                     theme::pill_subtle_style()
                 } else {
-                    Style::default().fg(theme::TEXT_MUTED).bg(theme::BG_CARD)
+                    Style::default()
+                        .fg(theme::colors().text_muted)
+                        .bg(theme::colors().bg_card)
                 },
                 target: MouseTarget::TrafficPeriodNext,
             },
@@ -519,7 +388,10 @@ fn render_page_header(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_m
             ToolsSubpage::Menu => vec![
                 HeaderPill {
                     label: format!("[ {} ]", t(lang, "清理缓存", "Flush Cache")),
-                    style: theme::pill_badge_style(theme::WARNING, theme::BG_CARD_INNER),
+                    style: theme::pill_badge_style(
+                        theme::colors().warning,
+                        theme::colors().bg_card_inner,
+                    ),
                     target: MouseTarget::ToolsFlushCacheButton,
                 },
                 HeaderPill {
@@ -578,6 +450,45 @@ fn render_page_header(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_m
         },
     };
 
+    if state.active_tab == Tab::Dashboard && state.profiles.store_available {
+        if state.profiles.entries.is_empty() && area.width >= 72 {
+            pills.push(HeaderPill {
+                label: format!(" {} ", t(lang, "导入文件", "Import file")),
+                style: theme::pill_subtle_style(),
+                target: MouseTarget::ProfilesImportFileButton,
+            });
+        }
+        pills.push(HeaderPill {
+            label: format!(" + {}  a ", t(lang, "导入订阅", "Import")),
+            style: theme::pill_active_tint_style(),
+            target: MouseTarget::ProfilesImportButton,
+        });
+    }
+    for pill in &mut pills {
+        if let Some(label) = pill
+            .label
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+        {
+            pill.label = label.to_owned();
+        }
+    }
+    if header_row.width < 72 {
+        for pill in &mut pills {
+            pill.label = match pill.target {
+                MouseTarget::ProxiesTestAllButton => t(lang, " 全测 ", " Test ").into(),
+                MouseTarget::ProxiesSortButton => {
+                    format!(" {} ", i18n::proxy_sort_label(state.proxies.sort, lang))
+                }
+                MouseTarget::ProfilesUpdateAllButton => t(lang, " 全部更新 ", " Update ").into(),
+                MouseTarget::ProfilesImportFileButton => t(lang, " 文件 ", " File ").into(),
+                MouseTarget::ProfilesImportButton if state.active_tab == Tab::Profiles => {
+                    t(lang, " + 订阅 ", " + URL ").into()
+                }
+                _ => continue,
+            };
+        }
+    }
     let pills_w = render_pills_right(frame, header_row, &pills, hit_map);
     let left_budget = header_row.width.saturating_sub(pills_w + 1);
     if left_budget == 0 {
@@ -597,7 +508,7 @@ fn render_page_header(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_m
         x = x.saturating_add(tw).saturating_add(2);
 
         for range in [TrafficRange::Day, TrafficRange::Week, TrafficRange::Month] {
-            let label = format!("[  {}  ]", i18n::traffic_range_label(range, lang));
+            let label = format!(" {} ", i18n::traffic_range_label(range, lang));
             let rw = theme::display_width(&label) as u16;
             if x.saturating_add(rw) > max_x {
                 break;
@@ -620,7 +531,9 @@ fn render_page_header(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_m
                     icons::DOT_SOLID,
                     t(lang, "24h 持久化", "Persistent")
                 ),
-                Style::default().fg(theme::SUCCESS).bg(theme::BG_CARD_INNER),
+                Style::default()
+                    .fg(theme::colors().success)
+                    .bg(theme::colors().bg_card_inner),
             )
         } else {
             (
@@ -646,11 +559,7 @@ fn render_page_header(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_m
     if state.active_tab == Tab::Tools && state.tools.subpage != ToolsSubpage::Menu {
         let mut x = header_row.x;
         let max_x = header_row.x.saturating_add(left_budget);
-        let back_label = format!(
-            "[ {} {} ]",
-            icons::CHEVRON_LEFT,
-            t(lang, "返回工具", "Back to Tools")
-        );
+        let back_label = format!(" {} {} ", icons::CHEVRON_LEFT, t(lang, "工具", "Tools"));
         let bw = (theme::display_width(&back_label) as u16).min(max_x.saturating_sub(x));
         if bw > 0 {
             let back_rect = Rect::new(x, header_row.y, bw, 1);
@@ -675,6 +584,30 @@ fn render_page_header(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_m
     }
 
     let title_rect = Rect::new(header_row.x, header_row.y, left_budget, 1);
+    if state.active_tab == Tab::Dashboard && state.stream_notice.is_none() {
+        let profile = state.profiles.entries.iter().find(|p| p.active);
+        let title = profile.map_or(
+            t(lang, "尚未启用配置", "No active profile").to_owned(),
+            |p| format!("{}  {}  ›", t(lang, "当前配置", "Profile"), p.name),
+        );
+        let mut line = vec![Span::styled(
+            theme::truncate_display(&title, left_budget.into()),
+            theme::title_style(),
+        )];
+        if let Some(info) = profile.and_then(|p| p.subscription_info.as_ref()) {
+            let usage = format!(
+                "    {} / {}",
+                theme::format_bytes_compact(info.used_bytes()),
+                theme::format_bytes_compact(info.total_bytes)
+            );
+            if theme::display_width(&title) + theme::display_width(&usage) <= left_budget.into() {
+                line.push(Span::styled(usage, theme::muted_style()));
+            }
+        }
+        frame.render_widget(Paragraph::new(Line::from(line)), title_rect);
+        hit_map.register(title_rect, MouseTarget::Tab(Tab::Profiles));
+        return;
+    }
     let mut spans = vec![Span::styled(
         i18n::page_title(state.active_tab, lang),
         theme::heading_style(),
@@ -694,17 +627,17 @@ fn render_bottom_bar(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_ma
 
     let pills = [
         HeaderPill {
-            label: format!("[ Ctrl+P {} ]", t(lang, "命令面板", "Commands")),
+            label: " Ctrl+P ".into(),
             style: theme::pill_subtle_style(),
             target: MouseTarget::CommandPaletteButton,
         },
         HeaderPill {
-            label: format!("[ ? {} ]", t(lang, "帮助", "Help")),
+            label: " ? ".into(),
             style: theme::pill_active_tint_style(),
             target: MouseTarget::HelpButton,
         },
         HeaderPill {
-            label: format!("[ q {} ]", t(lang, "退出", "Quit")),
+            label: format!(" q {} ", t(lang, "退出", "Quit")),
             style: theme::pill_subtle_style(),
             target: MouseTarget::QuitButton,
         },
@@ -719,15 +652,19 @@ fn render_bottom_bar(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_ma
 
     let left_line = if let Some(status) = &state.status {
         let style = match status.tone {
-            StatusTone::Info => Style::default().fg(theme::ACCENT).bg(theme::BG_SIDEBAR),
-            StatusTone::Success => Style::default().fg(theme::SUCCESS).bg(theme::BG_SIDEBAR),
+            StatusTone::Info => Style::default()
+                .fg(theme::colors().accent)
+                .bg(theme::colors().bg_sidebar),
+            StatusTone::Success => Style::default()
+                .fg(theme::colors().success)
+                .bg(theme::colors().bg_sidebar),
             StatusTone::Warning => Style::default()
-                .fg(theme::WARNING)
-                .bg(theme::BG_SIDEBAR)
+                .fg(theme::colors().warning)
+                .bg(theme::colors().bg_sidebar)
                 .add_modifier(Modifier::BOLD),
             StatusTone::Error => Style::default()
-                .fg(theme::DANGER)
-                .bg(theme::BG_SIDEBAR)
+                .fg(theme::colors().danger)
+                .bg(theme::colors().bg_sidebar)
                 .add_modifier(Modifier::BOLD),
         };
         let text = theme::truncate_display(&status.text, usize::from(left_w.saturating_sub(2)));
@@ -739,7 +676,9 @@ fn render_bottom_bar(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_ma
         );
         Line::from(Span::styled(
             format!(" {hint}"),
-            Style::default().fg(theme::TEXT_MUTED).bg(theme::BG_SIDEBAR),
+            Style::default()
+                .fg(theme::colors().text_muted)
+                .bg(theme::colors().bg_sidebar),
         ))
     };
     frame.render_widget(

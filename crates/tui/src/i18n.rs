@@ -11,9 +11,9 @@ use crate::action::{CommandId, ProxiesLayout, ProxiesViewMode, ProxyCardSize, Ta
 pub fn nav_label(tab: Tab, lang: UiLanguage, compact: bool) -> &'static str {
     match (tab, lang, compact) {
         (Tab::Dashboard, UiLanguage::ZhCn, false) => "1  仪表盘",
-        (Tab::Proxies, UiLanguage::ZhCn, false) => "2  代理",
-        (Tab::Profiles, UiLanguage::ZhCn, false) => "3  配置",
-        (Tab::Requests, UiLanguage::ZhCn, false) => "4  请求",
+        (Tab::Proxies, UiLanguage::ZhCn, false) => "2  代理节点",
+        (Tab::Profiles, UiLanguage::ZhCn, false) => "3  配置管理",
+        (Tab::Requests, UiLanguage::ZhCn, false) => "4  请求分析",
         (Tab::Traffic, UiLanguage::ZhCn, false) => "5  流量统计",
         (Tab::Tools, UiLanguage::ZhCn, false) => "6  工具",
 
@@ -259,9 +259,7 @@ pub fn command_description(id: CommandId, lang: UiLanguage) -> &'static str {
 
 pub fn bottom_hint(tab: Tab, tools_subpage: ToolsSubpage, lang: UiLanguage) -> &'static str {
     match (tab, tools_subpage, lang) {
-        (Tab::Dashboard, _, UiLanguage::ZhCn) => {
-            "1-6 切页  m 出站模式  T/Space TUN  L 局域网  r 刷新"
-        }
+        (Tab::Dashboard, _, UiLanguage::ZhCn) => "m 模式  T TUN  a 导入  f 国旗  p 探测",
         (Tab::Proxies, _, UiLanguage::ZhCn) => {
             "单击切换  点延迟单测  [/] 切组  p 组菜单  v 视图  d 密度  c 卡片  H 隐超时  T 组测"
         }

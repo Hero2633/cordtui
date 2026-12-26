@@ -371,6 +371,18 @@ fn map_search_input_key(key: KeyEvent) -> Action {
 fn map_page_specific_key(state: &AppState, key: KeyEvent) -> Action {
     match state.active_tab {
         Tab::Dashboard => match key.code {
+            KeyCode::Char('a') => Action::OpenImportProfileModal {
+                prefer_local_file: false,
+            },
+            KeyCode::Char('f') => Action::ToggleExitFlag,
+            KeyCode::Char('e') => Action::ToggleLanguage,
+            KeyCode::Char('M') => Action::OpenMemoryDetailModal,
+            KeyCode::Char('P') => Action::OpenProfileDetailModal,
+            KeyCode::Char('S') => Action::OpenServiceStatusModal,
+            KeyCode::Char('i') => Action::RefreshExitIp,
+            KeyCode::Char('y') => Action::ToggleSystemProxy,
+            KeyCode::Char('u') => Action::UpdateActiveProfile,
+            KeyCode::Char('E') => Action::ToggleEngine,
             KeyCode::Char('T') | KeyCode::Char(' ') => Action::ToggleTun,
             KeyCode::Char('L') => Action::ToggleAllowLan,
             KeyCode::Char('p') => Action::RefreshProbes,
@@ -652,6 +664,7 @@ pub fn map_mouse_event(
                     open_detail: true,
                 },
                 MouseTarget::Palette(p) => Action::SetPalette(*p),
+                MouseTarget::ToggleExitFlag => Action::ToggleExitFlag,
                 MouseTarget::ToggleToday => Action::ToggleToday,
                 MouseTarget::Shortcut(i) => Action::ChooseShortcut(*i),
                 MouseTarget::CopyEnv => Action::CopyEnv,
@@ -748,6 +761,10 @@ pub fn map_mouse_event(
                 },
                 MouseTarget::ProfilesUpdateAllButton => Action::UpdateAllProfiles,
                 MouseTarget::ProfilesValidateButton => Action::ValidateSelectedProfile,
+                MouseTarget::ProfileActivate(index) => Action::SelectProfile {
+                    index: *index,
+                    activate: true,
+                },
                 MouseTarget::ProfileRow(index) => Action::SelectProfile {
                     index: *index,
                     activate: is_double,

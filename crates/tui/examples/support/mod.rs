@@ -34,6 +34,7 @@ pub fn sample(language: UiLanguage) -> AppState {
     state.capture_overview = data.capture_overview;
     state.dns_records = data.recent_dns.into();
     state.overview.exit_ip = data.exit_ip;
+    state.overview.exit_ip_probing = false;
     state.overview.intranet_ip = Some("192.0.2.10".into());
     state.overview.app_memory_bytes = 8 << 20;
     state.overview.current_memory.in_use_bytes = 32 << 20;

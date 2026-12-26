@@ -1,7 +1,4 @@
-//! 页面 4：请求分析工作台（Requests — 1:1 复刻 FlClash 双栏布局）。
-//! - 严格按需订阅连接流（进入开启、切离立即取消）。
-//! - 左栏（34%）：`[ 连接 ]` / `[ DNS ]` 切换 + 活跃连接列表 / 主动 DNS 查询记录列表。
-//! - 右栏（66%）：行 1 抓包概览（4 等分微卡）、行 2 实时吞吐 + 分流与质量、行 3 热点主机排行（按连接/按流量）。
+//! 请求分析。活动列表与详情并排，窄屏改为上下布局。
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
@@ -21,7 +18,6 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map: 
         return;
     }
 
-    // 窄屏自动退化为上下排列，常规屏（>=76）严格采用 34% / 66% 左右双栏。
     if area.width < 76 {
         let split = Layout::default()
             .direction(Direction::Vertical)
@@ -37,7 +33,7 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map: 
     let cols = Layout::default()
         .direction(Direction::Horizontal)
         .spacing(pane_gap)
-        .constraints([Constraint::Percentage(34), Constraint::Percentage(66)])
+        .constraints([Constraint::Percentage(44), Constraint::Percentage(56)])
         .split(area);
 
     render_left_pane(frame, cols[0], state, hit_map);
@@ -126,11 +122,11 @@ fn render_left_http(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit
         .as_ref()
         .is_some_and(|st| st.capture_enabled);
     let cap_label = if !state.capabilities.supports_mitm {
-        format!("[ {} ]", t(lang, "MITM 未启用", "MITM Off"))
+        format!(" {} ", t(lang, "MITM 未启用", "MITM Off"))
     } else if capturing {
-        format!("[ {} ]", t(lang, "抓包: 开", "Capture: ON"))
+        format!(" {} ", t(lang, "抓包: 开", "Capture: ON"))
     } else {
-        format!("[ {} ]", t(lang, "抓包: 关", "Capture: OFF"))
+        format!(" {} ", t(lang, "抓包: 关", "Capture: OFF"))
     };
     let cap_w = (theme::display_width(&cap_label) as u16).min(sub_bar.width);
     if cap_w > 0 {
@@ -148,7 +144,7 @@ fn render_left_http(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit
 
     let mut right_x = sub_bar.x.saturating_add(sub_bar.width);
     if !state.connections.search_query.is_empty() {
-        let clr = format!("[ {} ]", t(lang, "清筛选", "Clear"));
+        let clr = format!(" {} ", t(lang, "清筛选", "Clear"));
         let cw = theme::display_width(&clr) as u16;
         if right_x > sub_bar.x + cap_w + cw + 1 {
             let rect = Rect::new(right_x - cw, sub_bar.y, cw, 1);
@@ -242,16 +238,16 @@ fn render_left_http(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit
         let item_rect = Rect::new(list_area.x, y, list_area.width, actual_h);
         let is_sel = idx == selected;
         let bg = if is_sel {
-            theme::BG_ACTIVE_TINT
+            theme::colors().bg_active_tint
         } else {
-            theme::BG_CARD_INNER
+            theme::colors().bg_card_inner
         };
-        let bg_style = Style::default().fg(theme::TEXT_PRIMARY).bg(bg);
+        let bg_style = Style::default().fg(theme::colors().text_primary).bg(bg);
         frame.render_widget(Block::default().style(bg_style), item_rect);
         hit_map.register(item_rect, MouseTarget::RequestsHttpRow(idx));
         if is_sel {
             frame.render_widget(
-                Block::default().style(Style::default().bg(theme::ACCENT)),
+                Block::default().style(Style::default().bg(theme::colors().accent)),
                 Rect::new(item_rect.x, item_rect.y, 1, actual_h),
             );
         }
@@ -263,11 +259,11 @@ fn render_left_http(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit
         }
         let w = usize::from(cw);
         let (st_str, st_color) = match (ex.status, ex.error.as_deref()) {
-            (Some(c), _) if c < 400 => (format!("{c}"), theme::SUCCESS),
-            (Some(c), _) if c < 500 => (format!("{c}"), theme::WARNING),
-            (Some(c), _) => (format!("{c}"), theme::DANGER),
-            (None, Some(_)) => ("ERR".into(), theme::DANGER),
-            (None, None) => ("...".into(), theme::TEXT_MUTED),
+            (Some(c), _) if c < 400 => (format!("{c}"), theme::colors().success),
+            (Some(c), _) if c < 500 => (format!("{c}"), theme::colors().warning),
+            (Some(c), _) => (format!("{c}"), theme::colors().danger),
+            (None, Some(_)) => ("ERR".into(), theme::colors().danger),
+            (None, None) => ("...".into(), theme::colors().text_muted),
         };
         let rw_tag = if ex.rewritten { " RW" } else { "" };
         let ms = ex
@@ -281,7 +277,7 @@ fn render_left_http(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit
             Span::styled(
                 left,
                 Style::default()
-                    .fg(theme::TEXT_PRIMARY)
+                    .fg(theme::colors().text_primary)
                     .bg(bg)
                     .add_modifier(Modifier::BOLD),
             ),
@@ -301,7 +297,7 @@ fn render_left_http(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit
             frame.render_widget(
                 Paragraph::new(Span::styled(
                     theme::truncate_display(&sub, w),
-                    Style::default().fg(theme::TEXT_SECONDARY).bg(bg),
+                    Style::default().fg(theme::colors().text_secondary).bg(bg),
                 ))
                 .style(bg_style),
                 Rect::new(cx, item_rect.y + 1, cw, 1),
@@ -324,11 +320,11 @@ fn render_left_connections(
     // 子状态条：排序 + [ 断开 ] 单条断开按钮 + 暂停/过滤提示
     let sub_bar = Rect::new(area.x, area.y, area.width, 1);
     let sort_label = format!(
-        "[ {}: {} ]",
+        " {}  {} ",
         t(lang, "排序", "Sort"),
         i18n::conn_sort_label(state.connections.sort, lang)
     );
-    let close_label = format!("[ {} ]", t(lang, "断开", "Close"));
+    let close_label = format!(" {} ", t(lang, "断开", "Close"));
     let sort_w = (theme::display_width(&sort_label) as u16).min(sub_bar.width);
     if sort_w > 0 {
         let sort_rect = Rect::new(sub_bar.x, sub_bar.y, sort_w, 1);
@@ -346,7 +342,7 @@ fn render_left_connections(
         frame.render_widget(
             Paragraph::new(Span::styled(
                 close_label,
-                theme::pill_badge_style(theme::DANGER, theme::BG_CARD_INNER),
+                theme::pill_badge_style(theme::colors().danger, theme::colors().bg_card_inner),
             )),
             close_rect,
         );
@@ -368,13 +364,13 @@ fn render_left_connections(
             status_spans.push(Span::styled(
                 format!(" /{}_", state.connections.search_query),
                 Style::default()
-                    .fg(theme::ACCENT)
+                    .fg(theme::colors().accent)
                     .add_modifier(Modifier::BOLD),
             ));
         } else if !state.connections.search_query.is_empty() {
             status_spans.push(Span::styled(
                 format!(" /{}", state.connections.search_query),
-                Style::default().fg(theme::WARNING),
+                Style::default().fg(theme::colors().warning),
             ));
         }
         frame.render_widget(
@@ -462,17 +458,17 @@ fn render_left_connections(
         let item_rect = Rect::new(list_area.x, y, list_area.width, actual_h);
         let is_sel = abs_idx == selected;
         let bg = if is_sel {
-            theme::BG_ACTIVE_TINT
+            theme::colors().bg_active_tint
         } else {
-            theme::BG_CARD_INNER
+            theme::colors().bg_card_inner
         };
-        let bg_style = Style::default().fg(theme::TEXT_PRIMARY).bg(bg);
+        let bg_style = Style::default().fg(theme::colors().text_primary).bg(bg);
         frame.render_widget(Block::default().style(bg_style), item_rect);
         hit_map.register(item_rect, MouseTarget::ConnectionRow(abs_idx));
 
         if is_sel {
             frame.render_widget(
-                Block::default().style(Style::default().bg(theme::ACCENT)),
+                Block::default().style(Style::default().bg(theme::colors().accent)),
                 Rect::new(item_rect.x, item_rect.y, 1, item_rect.height),
             );
         }
@@ -492,9 +488,9 @@ fn render_left_connections(
                 net_badge,
                 Style::default()
                     .fg(if net == "UDP" {
-                        theme::INFO
+                        theme::colors().info
                     } else {
-                        theme::ACCENT
+                        theme::colors().accent
                     })
                     .bg(bg)
                     .add_modifier(Modifier::BOLD),
@@ -502,7 +498,7 @@ fn render_left_connections(
             Span::styled(
                 host_txt,
                 Style::default()
-                    .fg(theme::TEXT_PRIMARY)
+                    .fg(theme::colors().text_primary)
                     .bg(bg)
                     .add_modifier(if is_sel {
                         Modifier::BOLD
@@ -522,9 +518,15 @@ fn render_left_connections(
             let left_txt = theme::truncate_display(&rule_exit, left_budget);
             let gap = w.saturating_sub(theme::display_width(&left_txt) + bw);
             let line2 = Line::from(vec![
-                Span::styled(left_txt, Style::default().fg(theme::TEXT_SECONDARY).bg(bg)),
+                Span::styled(
+                    left_txt,
+                    Style::default().fg(theme::colors().text_secondary).bg(bg),
+                ),
                 Span::styled(" ".repeat(gap), bg_style),
-                Span::styled(bytes, Style::default().fg(theme::TEXT_MUTED).bg(bg)),
+                Span::styled(
+                    bytes,
+                    Style::default().fg(theme::colors().text_muted).bg(bg),
+                ),
             ]);
             frame.render_widget(
                 Paragraph::new(line2).style(bg_style),
@@ -542,7 +544,7 @@ fn render_left_dns(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_
 
     // 顶部计数 + [ + 查询 ] 按钮
     let top_row = Rect::new(area.x, area.y, area.width, 1);
-    let btn_label = format!("[ + {} ]", t(lang, "查询", "Query"));
+    let btn_label = format!(" + {} ", t(lang, "查询", "Query"));
     let btn_w = (theme::display_width(&btn_label) as u16).min(top_row.width);
     if top_row.width > btn_w + 2 {
         let btn_rect = Rect::new(top_row.x + top_row.width - btn_w, top_row.y, btn_w, 1);
@@ -568,7 +570,9 @@ fn render_left_dns(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_
                     icons::DOT_SOLID,
                     t(lang, "实时流", "Live Stream")
                 ),
-                Style::default().fg(theme::SUCCESS).bg(theme::BG_CARD_INNER),
+                Style::default()
+                    .fg(theme::colors().success)
+                    .bg(theme::colors().bg_card_inner),
             ),
         ])
     } else {
@@ -676,17 +680,17 @@ fn render_left_dns(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_
         let item_rect = Rect::new(list_area.x, y, list_area.width, actual_h);
         let is_sel = abs_idx == selected;
         let bg = if is_sel {
-            theme::BG_ACTIVE_TINT
+            theme::colors().bg_active_tint
         } else {
-            theme::BG_CARD_INNER
+            theme::colors().bg_card_inner
         };
-        let bg_style = Style::default().fg(theme::TEXT_PRIMARY).bg(bg);
+        let bg_style = Style::default().fg(theme::colors().text_primary).bg(bg);
         frame.render_widget(Block::default().style(bg_style), item_rect);
         hit_map.register(item_rect, MouseTarget::DnsRecordRow(abs_idx));
 
         if is_sel {
             frame.render_widget(
-                Block::default().style(Style::default().bg(theme::ACCENT)),
+                Block::default().style(Style::default().bg(theme::colors().accent)),
                 Rect::new(item_rect.x, item_rect.y, 1, item_rect.height),
             );
         }
@@ -715,12 +719,12 @@ fn render_left_dns(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_
             Span::styled(
                 dom,
                 Style::default()
-                    .fg(theme::TEXT_PRIMARY)
+                    .fg(theme::colors().text_primary)
                     .bg(bg)
                     .add_modifier(Modifier::BOLD),
             ),
             Span::styled(" ".repeat(gap), bg_style),
-            Span::styled(ms_str, Style::default().fg(theme::SUCCESS).bg(bg)),
+            Span::styled(ms_str, Style::default().fg(theme::colors().success).bg(bg)),
         ]);
         frame.render_widget(
             Paragraph::new(line1).style(bg_style),
@@ -731,7 +735,7 @@ fn render_left_dns(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_
             frame.render_widget(
                 Paragraph::new(Span::styled(
                     theme::truncate_display(&answers, w),
-                    Style::default().fg(theme::TEXT_SECONDARY).bg(bg),
+                    Style::default().fg(theme::colors().text_secondary).bg(bg),
                 ))
                 .style(bg_style),
                 Rect::new(cx, item_rect.y + 1, cw, 1),
@@ -800,7 +804,7 @@ fn render_capture_overview(
                 icons::DOT_SOLID,
                 t(lang, "抓包运行中", "Capture Active")
             ),
-            theme::SUCCESS,
+            theme::colors().success,
         )
     } else if state.capabilities.supports_mitm {
         (
@@ -809,7 +813,7 @@ fn render_capture_overview(
                 icons::DOT_SOLID,
                 t(lang, "抓包就绪", "Capture Ready")
             ),
-            theme::INFO,
+            theme::colors().info,
         )
     } else {
         (
@@ -818,10 +822,10 @@ fn render_capture_overview(
                 icons::DOT_SOLID,
                 t(lang, "未启用 MITM", "MITM Disabled")
             ),
-            theme::TEXT_MUTED,
+            theme::colors().text_muted,
         )
     };
-    let detail_btn = format!("[ {} ]", t(lang, "详情", "Detail"));
+    let detail_btn = format!(" {} ", t(lang, "详情", "Detail"));
     let detail_w = theme::display_width(&detail_btn) as u16;
     let mut header_w = inner.width;
     if header_w > detail_w + 14 {
@@ -844,7 +848,9 @@ fn render_capture_overview(
             Span::raw(" ".repeat(w.saturating_sub(tw + bw))),
             Span::styled(
                 badge_text,
-                Style::default().fg(badge_color).bg(theme::BG_CARD_INNER),
+                Style::default()
+                    .fg(badge_color)
+                    .bg(theme::colors().bg_card_inner),
             ),
         ])
     } else {
@@ -894,16 +900,16 @@ fn render_capture_overview(
             crate::UiLanguage::EnUs => format!("Failed {}", ov.failed_requests),
         };
         let color = if ov.failed_requests > 0 {
-            theme::WARNING
+            theme::colors().warning
         } else {
-            theme::ACCENT
+            theme::colors().accent
         };
         (ov.http_requests.to_string(), sub, color)
     } else {
         (
             "--".to_owned(),
             t(lang, "内核未启用", "Not enabled").to_owned(),
-            theme::TEXT_MUTED,
+            theme::colors().text_muted,
         )
     };
 
@@ -931,7 +937,7 @@ fn render_capture_overview(
                 crate::UiLanguage::ZhCn => format!("累计 {total_seen}"),
                 crate::UiLanguage::EnUs => format!("Seen {total_seen}"),
             },
-            theme::ACCENT,
+            theme::colors().accent,
         ),
         (
             t(lang, "HTTP 请求", "HTTP Reqs"),
@@ -943,17 +949,22 @@ fn render_capture_overview(
             t(lang, "DNS 查询", "DNS Queries"),
             state.dns_records.len().to_string(),
             dns_sub.to_owned(),
-            theme::INFO,
+            theme::colors().info,
         ),
         (
             t(lang, "已关闭连接", "Closed Conns"),
             closed_count.to_string(),
             closed_sub.to_owned(),
-            theme::SUCCESS,
+            theme::colors().success,
         ),
     ];
 
-    for (rect, (label, val, sub, color)) in cols.iter().zip(cards) {
+    for ((rect, (label, val, sub, color)), short) in cols.iter().zip(cards).zip([
+        t(lang, "活跃", "Live"),
+        "HTTP",
+        "DNS",
+        t(lang, "关闭", "Closed"),
+    ]) {
         frame.render_widget(Block::default().style(theme::inner_card_style()), *rect);
         let pad_rect = Rect::new(
             rect.x + 1,
@@ -965,12 +976,17 @@ fn render_capture_overview(
             continue;
         }
         let cw = usize::from(pad_rect.width);
+        let label = if theme::display_width(label) > cw {
+            short
+        } else {
+            label
+        };
         frame.render_widget(
             Paragraph::new(Span::styled(
                 theme::truncate_display(label, cw),
                 Style::default()
-                    .fg(theme::TEXT_SECONDARY)
-                    .bg(theme::BG_CARD_INNER),
+                    .fg(theme::colors().text_secondary)
+                    .bg(theme::colors().bg_card_inner),
             ))
             .style(theme::inner_card_style()),
             Rect::new(pad_rect.x, pad_rect.y, pad_rect.width, 1),
@@ -981,7 +997,7 @@ fn render_capture_overview(
                     theme::truncate_display(&val, cw),
                     Style::default()
                         .fg(color)
-                        .bg(theme::BG_CARD_INNER)
+                        .bg(theme::colors().bg_card_inner)
                         .add_modifier(Modifier::BOLD),
                 ))
                 .style(theme::inner_card_style()),
@@ -993,8 +1009,8 @@ fn render_capture_overview(
                 Paragraph::new(Span::styled(
                     theme::truncate_display(&sub, cw),
                     Style::default()
-                        .fg(theme::TEXT_MUTED)
-                        .bg(theme::BG_CARD_INNER),
+                        .fg(theme::colors().text_muted)
+                        .bg(theme::colors().bg_card_inner),
                 ))
                 .style(theme::inner_card_style()),
                 Rect::new(pad_rect.x, pad_rect.y + 2, pad_rect.width, 1),
@@ -1003,13 +1019,13 @@ fn render_capture_overview(
     }
 }
 
-/// 右栏行 2：左 50% 实时吞吐（Braille 波形）| 右 50% 分流与质量（三色比例条）
+/// 右栏行 2：实时吞吐与分流质量，优先保证延迟数值完整（三色比例条）
 fn render_throughput_and_split(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
     let gap = if area.width >= 80 { 2 } else { 1 };
     let cols = Layout::default()
         .direction(Direction::Horizontal)
         .spacing(gap)
-        .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
+        .constraints([Constraint::Percentage(44), Constraint::Percentage(56)])
         .split(area);
 
     render_throughput_card(frame, cols[0], state);
@@ -1032,6 +1048,11 @@ fn render_throughput_card(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
         t(lang, "峰值", "Peak"),
         theme::format_rate_compact(state.overview.peak_down.max(state.overview.peak_up))
     );
+    let peak = if theme::display_width(title) + theme::display_width(&peak) + 1 > w {
+        String::new()
+    } else {
+        peak
+    };
     let gap = w.saturating_sub(theme::display_width(title) + theme::display_width(&peak));
     frame.render_widget(
         Paragraph::new(Line::from(vec![
@@ -1043,41 +1064,52 @@ fn render_throughput_card(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
         Rect::new(inner.x, inner.y, inner.width, 1),
     );
 
-    if inner.height >= 2 {
-        let down_r = theme::format_rate_compact(state.overview.current_traffic.down_bytes_per_sec);
-        let up_r = theme::format_rate_compact(state.overview.current_traffic.up_bytes_per_sec);
-        let down_tot = theme::format_bytes_compact(
+    let traffic = &state.overview.current_traffic;
+    for (i, (label, rate, total, color)) in [
+        (
+            "DN",
+            traffic.down_bytes_per_sec,
             state
                 .connections
                 .snapshot
                 .download_total
                 .max(state.overview.session_download_total),
-        );
-        let up_tot = theme::format_bytes_compact(
+            theme::colors().download,
+        ),
+        (
+            "UP",
+            traffic.up_bytes_per_sec,
             state
                 .connections
                 .snapshot
                 .upload_total
                 .max(state.overview.session_upload_total),
-        );
-        let summary = format!("DN {down_r} ({down_tot})  UP {up_r} ({up_tot})");
+            theme::colors().upload,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let speed = format!("{label} {}", theme::format_rate_compact(rate));
+        let total = theme::format_bytes_compact(total);
+        let gap = w.saturating_sub(theme::display_width(&speed) + theme::display_width(&total));
+        let mut spans = vec![Span::styled(speed, Style::default().fg(color))];
+        if gap > 0 {
+            spans.push(Span::raw(" ".repeat(gap)));
+            spans.push(Span::styled(total, theme::muted_style()));
+        }
         frame.render_widget(
-            Paragraph::new(Span::styled(
-                theme::truncate_display(&summary, w),
-                theme::secondary_text_style(),
-            ))
-            .style(theme::card_style()),
-            Rect::new(inner.x, inner.y + 1, inner.width, 1),
+            Paragraph::new(Line::from(spans)),
+            super::row(inner, i as u16 + 1),
         );
     }
-
-    if inner.height >= 3 {
-        let wave_rect = Rect::new(inner.x, inner.y + 2, inner.width, inner.height - 2);
+    if inner.height >= 4 {
+        let wave_rect = Rect::new(inner.x, inner.y + 3, inner.width, inner.height - 3);
         overview::render_braille_wave(
             frame,
             wave_rect,
             &state.overview.down_series(),
-            theme::SUCCESS,
+            theme::colors().success,
         );
     }
 }
@@ -1106,16 +1138,16 @@ fn render_split_quality_card(frame: &mut Frame<'_>, area: Rect, state: &AppState
     if inner.height >= 2 {
         let total = split.total_count.max(1) as f64;
         let bar = if split.total_count == 0 {
-            theme::progress_bar_line(0.0, w, theme::ACCENT)
+            theme::progress_bar_line(0.0, w, theme::colors().accent)
         } else {
             theme::triple_progress_bar_line(
                 split.proxy_count as f64 / total,
                 split.direct_count as f64 / total,
                 split.reject_count as f64 / total,
                 w,
-                theme::ACCENT,
-                theme::INFO,
-                theme::DANGER,
+                theme::colors().accent,
+                theme::colors().info,
+                theme::colors().danger,
             )
         };
         frame.render_widget(
@@ -1128,7 +1160,7 @@ fn render_split_quality_card(frame: &mut Frame<'_>, area: Rect, state: &AppState
         let legend = Line::from(vec![
             Span::styled(
                 format!("{} ", icons::DOT_SOLID),
-                Style::default().fg(theme::ACCENT),
+                Style::default().fg(theme::colors().accent),
             ),
             Span::styled(
                 format!("{} {}  ", t(lang, "代理", "Proxy"), split.proxy_count),
@@ -1136,7 +1168,7 @@ fn render_split_quality_card(frame: &mut Frame<'_>, area: Rect, state: &AppState
             ),
             Span::styled(
                 format!("{} ", icons::DOT_SOLID),
-                Style::default().fg(theme::INFO),
+                Style::default().fg(theme::colors().info),
             ),
             Span::styled(
                 format!("{} {}  ", t(lang, "直连", "Direct"), split.direct_count),
@@ -1144,7 +1176,7 @@ fn render_split_quality_card(frame: &mut Frame<'_>, area: Rect, state: &AppState
             ),
             Span::styled(
                 format!("{} ", icons::DOT_SOLID),
-                Style::default().fg(theme::DANGER),
+                Style::default().fg(theme::colors().danger),
             ),
             Span::styled(
                 format!("{} {}", t(lang, "拦截", "Reject"), split.reject_count),
@@ -1171,20 +1203,28 @@ fn render_split_quality_card(frame: &mut Frame<'_>, area: Rect, state: &AppState
             .average_http_duration_ms()
             .map_or_else(|| "--".to_owned(), |ms| format!("{ms}ms"));
         if inner.height >= 5 {
-            let dns_line = match lang {
-                crate::UiLanguage::ZhCn => {
-                    format!("DNS 均 {dns_avg} {} 缓存 {dns_hit}", icons::PIPE)
-                }
-                crate::UiLanguage::EnUs => {
-                    format!("DNS Avg {dns_avg} {} Hit {dns_hit}", icons::PIPE)
+            let dns_line = if w < 23 {
+                format!("DNS {dns_avg} {dns_hit}")
+            } else {
+                match lang {
+                    crate::UiLanguage::ZhCn => {
+                        format!("DNS 均 {dns_avg} {} 缓存 {dns_hit}", icons::PIPE)
+                    }
+                    crate::UiLanguage::EnUs => {
+                        format!("DNS Avg {dns_avg} {} Hit {dns_hit}", icons::PIPE)
+                    }
                 }
             };
-            let http_line = match lang {
-                crate::UiLanguage::ZhCn => {
-                    format!("HTTP 成功 {http_ok} {} 均 {http_avg}", icons::PIPE)
-                }
-                crate::UiLanguage::EnUs => {
-                    format!("HTTP OK {http_ok} {} Avg {http_avg}", icons::PIPE)
+            let http_line = if w < 23 {
+                format!("HTTP {http_ok} {http_avg}")
+            } else {
+                match lang {
+                    crate::UiLanguage::ZhCn => {
+                        format!("HTTP 成功 {http_ok} {} 均 {http_avg}", icons::PIPE)
+                    }
+                    crate::UiLanguage::EnUs => {
+                        format!("HTTP OK {http_ok} {} Avg {http_avg}", icons::PIPE)
+                    }
                 }
             };
             frame.render_widget(
@@ -1237,8 +1277,8 @@ fn render_hot_hosts_card(
 
     // 顶部标题 + 右上切换胶囊 [ 按连接 ] [ 按流量 ]
     let top_row = Rect::new(inner.x, inner.y, inner.width, 1);
-    let btn_conn = format!("[ {} ]", t(lang, "按连接", "By Conns"));
-    let btn_traf = format!("[ {} ]", t(lang, "按流量", "By Traffic"));
+    let btn_conn = format!(" {} ", t(lang, "按连接", "By Conns"));
+    let btn_traf = format!(" {} ", t(lang, "按流量", "By Traffic"));
     let cw = theme::display_width(&btn_conn) as u16;
     let tw = theme::display_width(&btn_traf) as u16;
     let btns_w = cw + tw + 1;
@@ -1342,9 +1382,9 @@ fn render_hot_hosts_card(
                 .search_query
                 .eq_ignore_ascii_case(&item.host);
         let bg = if is_filtered {
-            theme::BG_ACTIVE_TINT
+            theme::colors().bg_active_tint
         } else {
-            theme::BG_CARD
+            theme::colors().bg_card
         };
         let row_text = format!(
             "{} {} {} {} {} {}",
@@ -1356,9 +1396,9 @@ fn render_hot_hosts_card(
             theme::pad_right_display(&bytes_str, col_bytes),
         );
         let fg: Color = if idx == 0 || is_filtered {
-            theme::ACCENT
+            theme::colors().accent
         } else {
-            theme::TEXT_PRIMARY
+            theme::colors().text_primary
         };
         frame.render_widget(
             Paragraph::new(Span::styled(

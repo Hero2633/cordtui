@@ -161,7 +161,8 @@ pub fn render_backup(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_ma
         let section_y = inner.y + 10;
         let sep_rect = Rect::new(inner.x, section_y, inner.width, 1);
         frame.render_widget(
-            ratatui::widgets::Block::default().style(Style::default().bg(theme::BG_DIVIDER)),
+            ratatui::widgets::Block::default()
+                .style(Style::default().bg(theme::colors().bg_divider)),
             sep_rect,
         );
 
@@ -255,7 +256,7 @@ pub fn render_export_modal(
         frame,
         popup,
         t(lang, "导出本地备份归档", "Export Local Backup Archive"),
-        theme::ACCENT,
+        theme::colors().accent,
         hit_map,
     );
     if inner.height < 8 || inner.width < 16 {
@@ -385,7 +386,7 @@ pub fn render_restore_modal(
         frame,
         popup,
         t(lang, "从本地备份恢复", "Restore from Local Backup"),
-        theme::WARNING,
+        theme::colors().warning,
         hit_map,
     );
     if inner.height < 10 || inner.width < 16 {
@@ -546,8 +547,8 @@ pub fn render_restore_modal(
                 Span::styled(
                     format!(" {} ", t(lang, "[校验通过]", "[Verified]")),
                     Style::default()
-                        .fg(theme::SUCCESS)
-                        .bg(theme::BG_MODAL)
+                        .fg(theme::colors().success)
+                        .bg(theme::colors().bg_modal)
                         .add_modifier(Modifier::BOLD),
                 ),
                 Span::styled(
@@ -643,18 +644,18 @@ fn render_scope_checkbox(
 ) {
     let mark = if checked { "[x]" } else { "[ ]" };
     let bg = if focused {
-        theme::BG_ACTIVE_TINT
+        theme::colors().bg_active_tint
     } else {
-        theme::BG_MODAL
+        theme::colors().bg_modal
     };
     let line = Line::from(vec![
         Span::styled(
             format!(" {mark} "),
             Style::default()
                 .fg(if checked {
-                    theme::ACCENT
+                    theme::colors().accent
                 } else {
-                    theme::TEXT_MUTED
+                    theme::colors().text_muted
                 })
                 .bg(bg)
                 .add_modifier(Modifier::BOLD),
@@ -663,9 +664,9 @@ fn render_scope_checkbox(
             label,
             Style::default()
                 .fg(if focused {
-                    theme::TEXT_PRIMARY
+                    theme::colors().text_primary
                 } else {
-                    theme::TEXT_SECONDARY
+                    theme::colors().text_secondary
                 })
                 .bg(bg),
         ),

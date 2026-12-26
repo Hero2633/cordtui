@@ -25,7 +25,7 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map: 
 
     match state.proxies.view_mode {
         ProxiesViewMode::Tab => {
-            let (tab_gap, sub_gap) = if area.height >= 12 { (1, 1) } else { (0, 0) };
+            let (tab_gap, sub_gap) = if area.height >= 22 { (1, 1) } else { (0, 0) };
             let sections = Layout::default()
                 .direction(Direction::Vertical)
                 .constraints([
@@ -179,20 +179,28 @@ fn render_sub_info_bar(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_
 
     // 右侧视图控制胶囊（视图模式 / 布局密度 / 卡片尺寸 / 隐藏超时）
     let mode_label = format!(
-        "[ {} ]",
+        " {} ",
         i18n::proxies_view_mode_label(state.proxies.view_mode, lang)
     );
     let layout_label = format!(
-        "[ {}:{} ]",
+        " {} {} ",
         t(lang, "密度", "Grid"),
         i18n::proxies_layout_label(state.proxies.layout, lang)
     );
     let card_label = format!(
-        "[ {}:{} ]",
+        " {} {} ",
         t(lang, "卡", "Card"),
         i18n::proxies_card_size_label(state.proxies.card_size, lang)
     );
-    let hide_to_label = format!("[ {} ]", t(lang, "隐超时", "HideTO"));
+    let hide_to_label = format!(
+        " {}{} ",
+        if state.proxies.hide_timeout_proxies {
+            "✓ "
+        } else {
+            ""
+        },
+        t(lang, "隐超时", "HideTO")
+    );
 
     let controls: Vec<(String, Style, MouseTarget)> = vec![
         (
@@ -269,6 +277,7 @@ fn render_sub_info_bar(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_
             });
         }
         if state.proxies.searching {
+            left_text.clear();
             left_text.push_str(&format!("  /{}_", state.proxies.search_query));
         } else if !state.proxies.search_query.is_empty() {
             left_text.push_str(&format!("  /{}", state.proxies.search_query));
@@ -292,7 +301,7 @@ fn grid_metrics(
     layout: ProxiesLayout,
     card_size: ProxyCardSize,
 ) -> (usize, u16, u16, u16) {
-    // 保持 Standard 模式既有的 4/3/2/1 列断点完全不变，兼容既有响应式布局测试。
+    // 120 列减去侧栏与页边距后仍可容纳三张标准卡。
     let cols: usize = match layout {
         ProxiesLayout::Tight => {
             if area_width >= 112 {
@@ -310,7 +319,7 @@ fn grid_metrics(
         ProxiesLayout::Standard => {
             if area_width >= 132 {
                 4
-            } else if area_width >= 96 {
+            } else if area_width >= 94 {
                 3
             } else if area_width >= 64 {
                 2
@@ -519,11 +528,11 @@ fn render_list_view(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit
             let header_rect = Rect::new(area.x, y, area.width, 1);
             let is_selected_group = gl.index == state.proxies.selected_group;
             let bg = if is_selected_group {
-                theme::BG_ACTIVE_TINT
+                theme::colors().bg_active_tint
             } else {
-                theme::BG_CARD_INNER
+                theme::colors().bg_card_inner
             };
-            let style = Style::default().fg(theme::TEXT_PRIMARY).bg(bg);
+            let style = Style::default().fg(theme::colors().text_primary).bg(bg);
             frame.render_widget(Block::default().style(style), header_rect);
             hit_map.register(header_rect, MouseTarget::ProxyGroupHeaderToggle(gl.index));
 
@@ -661,14 +670,16 @@ fn render_node_card(
     let testing = state.proxies.testing_proxies.contains(&member.name);
     let queued = !testing && state.proxies.queued_proxies.contains(&member.name);
 
-    let card_bg = if is_active {
-        theme::BG_ACTIVE_TINT
-    } else if is_cursor {
-        theme::BG_CARD_INNER
+    let card_bg = if is_cursor {
+        theme::colors().bg_active_tint
+    } else if is_active {
+        theme::colors().bg_card_inner
     } else {
-        theme::BG_CARD
+        theme::colors().bg_card
     };
-    let card_style = Style::default().fg(theme::TEXT_PRIMARY).bg(card_bg);
+    let card_style = Style::default()
+        .fg(theme::colors().text_primary)
+        .bg(card_bg);
     frame.render_widget(Block::default().style(card_style), card_rect);
     if list_mode {
         hit_map.register(
@@ -682,19 +693,12 @@ fn render_node_card(
         hit_map.register(card_rect, MouseTarget::ProxyNodeRow(node_index));
     }
 
-    // 左侧 1 列暖琥珀橙竖条色块（生效节点醒目橙，键盘焦点柔和橙）
-    if is_active || is_cursor {
-        let bar_color = if is_active {
-            theme::ACCENT
-        } else {
-            theme::ACCENT_SOFT
-        };
+    if is_cursor {
         frame.render_widget(
-            Block::default().style(Style::default().bg(bar_color)),
-            Rect::new(card_rect.x, card_rect.y, 1, card_rect.height),
+            Paragraph::new(icons::ARROW_RIGHT).style(theme::title_style()),
+            super::row(card_rect, 0),
         );
     }
-
     let inner = Rect::new(
         card_rect.x + 2,
         card_rect.y,
@@ -709,6 +713,7 @@ fn render_node_card(
     // 行 1：节点名 + 右上 ✓ / *
     let right_icon = match (is_active, member.fixed) {
         (true, true) => format!("{} {}", icons::STAR, icons::CHECK),
+        (true, false) if w >= 23 => format!("✓ {}", t(lang, "生效", "Active")),
         (true, false) => icons::CHECK.to_owned(),
         (false, true) => icons::STAR.to_owned(),
         (false, false) => String::new(),
@@ -722,10 +727,10 @@ fn render_node_card(
         Span::styled(
             short_name,
             Style::default()
-                .fg(if is_active {
-                    theme::ACCENT
+                .fg(if is_cursor {
+                    theme::colors().accent
                 } else {
-                    theme::TEXT_PRIMARY
+                    theme::colors().text_primary
                 })
                 .bg(card_bg)
                 .add_modifier(if is_active || is_cursor {
@@ -741,9 +746,9 @@ fn render_node_card(
             right_icon,
             Style::default()
                 .fg(if member.fixed {
-                    theme::WARNING
+                    theme::colors().warning
                 } else {
-                    theme::ACCENT
+                    theme::colors().success
                 })
                 .bg(card_bg)
                 .add_modifier(Modifier::BOLD),
@@ -770,12 +775,12 @@ fn render_node_card(
     let (delay_str, delay_style) = if testing {
         (
             "...".to_owned(),
-            Style::default().fg(theme::WARNING).bg(card_bg),
+            Style::default().fg(theme::colors().warning).bg(card_bg),
         )
     } else if queued {
         (
             t(lang, "排队", "queued").to_owned(),
-            Style::default().fg(theme::INFO).bg(card_bg),
+            Style::default().fg(theme::colors().info).bg(card_bg),
         )
     } else {
         (
@@ -784,81 +789,65 @@ fn render_node_card(
         )
     };
 
-    // Compact（2 行）：第 2 行左侧放可点击延迟，右侧紧凑拼接协议与 UDP。
-    if inner.height == 2 {
-        let right_meta = if member.udp {
-            format!("{type_label} UDP")
-        } else {
-            type_label
-        };
-        let delay_w = theme::display_width(&delay_str);
-        let right_budget = w.saturating_sub(delay_w + 1);
-        let right_short = theme::truncate_display(&right_meta, right_budget);
-        let right_w = theme::display_width(&right_short);
-        let gap2 = w.saturating_sub(delay_w + right_w);
-        let delay_y = inner.y + 1;
-        frame.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::styled(delay_str, delay_style),
-                Span::styled(" ".repeat(gap2), card_style),
-                Span::styled(
-                    right_short,
-                    Style::default().fg(theme::TEXT_MUTED).bg(card_bg),
-                ),
-            ]))
-            .style(card_style),
-            Rect::new(inner.x, delay_y, inner.width, 1),
-        );
-        register_delay_hit(
-            hit_map,
-            inner.x,
-            delay_y,
-            delay_w,
-            inner.width,
-            group_index,
-            node_index,
-        );
+    if inner.height < 2 {
         return;
     }
-
-    // Standard（3 行）与 Loose（4 行）：第 2 行协议类型，末行左侧延迟（独立测速热区）+ 右侧 UDP。
+    let delay_w = theme::display_width(&delay_str).min(w);
+    let delay_rect = super::section(
+        super::row(inner, 1),
+        inner.width - delay_w as u16,
+        delay_w as u16,
+    );
+    frame.render_widget(
+        Paragraph::new(Span::styled(delay_str, delay_style)),
+        delay_rect,
+    );
+    register_delay_hit(
+        hit_map,
+        delay_rect.x,
+        delay_rect.y,
+        delay_w,
+        delay_rect.width,
+        group_index,
+        node_index,
+    );
+    let protocol = if inner.height == 2 && member.udp {
+        format!("{type_label} UDP")
+    } else {
+        type_label
+    };
+    let label = theme::truncate_display(&protocol, w.saturating_sub(delay_w + 1));
+    frame.render_widget(
+        Paragraph::new(label).style(theme::muted_style()),
+        super::row(inner, 1),
+    );
     if inner.height >= 3 {
-        frame.render_widget(
-            Paragraph::new(Span::styled(
-                theme::truncate_display(&type_label, w),
-                Style::default().fg(theme::TEXT_MUTED).bg(card_bg),
-            ))
-            .style(card_style),
-            Rect::new(inner.x, inner.y + 1, inner.width, 1),
-        );
-
-        let delay_y = inner.y + inner.height - 1;
-        let right_tag = if member.udp { "UDP" } else { "" };
-        let right_w = theme::display_width(right_tag);
-        let left_w = theme::display_width(&delay_str);
-        let gap_last = w.saturating_sub(left_w + right_w);
-        frame.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::styled(delay_str, delay_style),
-                Span::styled(" ".repeat(gap_last), card_style),
-                Span::styled(
-                    right_tag,
-                    Style::default().fg(theme::TEXT_MUTED).bg(card_bg),
-                ),
-            ]))
-            .style(card_style),
-            Rect::new(inner.x, delay_y, inner.width, 1),
-        );
-        // 在卡片热区之后注册延迟数字热区，保证单击延迟文本仅单测节点而不触发切换。
-        register_delay_hit(
-            hit_map,
-            inner.x,
-            delay_y,
-            left_w,
-            inner.width,
-            group_index,
-            node_index,
-        );
+        let last = super::row(inner, inner.height - 1);
+        if member.udp {
+            frame.render_widget(
+                Paragraph::new("UDP")
+                    .style(theme::muted_style())
+                    .right_aligned(),
+                last,
+            );
+        }
+        if let Some(ms) = member
+            .delay_ms
+            .filter(|_| member.alive && !testing && !queued)
+        {
+            let width = usize::from(last.width.saturating_sub(5)).min(22);
+            let n = (width * ms.min(200) as usize).div_ceil(200);
+            frame.render_widget(
+                Paragraph::new(Line::from(vec![
+                    Span::styled("▬".repeat(n), delay_style),
+                    Span::styled(
+                        "▬".repeat(width - n),
+                        Style::default().fg(theme::colors().border_subtle),
+                    ),
+                ])),
+                Rect::new(last.x, last.y, width as u16, 1),
+            );
+        }
     }
 }
 

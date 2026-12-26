@@ -365,6 +365,80 @@ impl Preview {
     // 同负载测量使用相同流量序列、节点数、焦点和测量状态。
     pub fn baseline(&self) -> AppState {
         let mut app = self.data.clone();
+        app.profiles.entries = self
+            .profiles
+            .iter()
+            .enumerate()
+            .map(|(i, profile)| cordtui_domain::ProfileEntry {
+                id: format!("demo-{i}"),
+                name: profile.name.clone(),
+                active: Some(i) == self.current,
+                source_url: (!profile.local).then(|| format!("https://example.com/{i}")),
+                subscription_info: (!profile.local).then_some(
+                    cordtui_domain::SubscriptionUserInfo {
+                        total_bytes: u64::from(profile.quota) << 30,
+                        download_bytes: u64::from(profile.used) << 30,
+                        upload_bytes: 0,
+                        expire_unix: None,
+                    },
+                ),
+                updated_at_rfc3339: None,
+                auto_update: None,
+                auto_update_interval_minutes: None,
+                has_age_key: false,
+            })
+            .collect();
+        app.sysproxy_available = true;
+        app.sysproxy.enabled = self.system;
+        app.overview.service_probing = false;
+        for (service, ms) in app
+            .overview
+            .service_probes
+            .iter_mut()
+            .zip([45, 82, 112, 68])
+        {
+            service.ok = true;
+            service.delay_ms = Some(ms);
+        }
+        if let Some(report) = &mut app.persisted_traffic_report {
+            let mib = 1 << 20;
+            let volumes = [
+                12, 8, 10, 14, 8, 4, 12, 23, 36, 48, 42, 32, 14, 36, 52, 76, 32, 40, 64, 94, 69,
+                40, 24, 14,
+            ];
+            report.buckets = volumes
+                .into_iter()
+                .enumerate()
+                .map(|(i, n)| cordtui_domain::TrafficBucket {
+                    label: format!("{i:02}"),
+                    proxy_bytes: n * 5 * mib,
+                    direct_bytes: n * mib,
+                })
+                .collect();
+            let unit = volumes.iter().sum::<u64>() * mib;
+            report.total_bytes = unit * 6;
+            report.proxy_bytes = unit * 5;
+            report.direct_bytes = unit;
+            report.proxy_ratio_percent = 83;
+            report.download_bytes = unit * 5;
+            report.upload_bytes = unit;
+            let rank = |names: [&str; 3]| {
+                names
+                    .into_iter()
+                    .zip([3, 2, 1])
+                    .map(|(name, n)| cordtui_domain::TrafficRankItem {
+                        name: name.to_string(),
+                        total_bytes: n * unit,
+                    })
+                    .collect()
+            };
+            report.total_app_count = 3;
+            report.total_domain_count = 3;
+            report.total_node_count = 3;
+            report.top_apps = rank(["Browser", "Editor", "Terminal"]);
+            report.top_domains = rank(["example.com", "example.net", "example.org"]);
+            report.top_nodes = rank(["HK-01", "JP-01", "DIRECT"]);
+        }
         let proxies = &mut app.proxies;
         proxies.selected_node = self.focus[Page::Proxies as usize];
         proxies.catalog.groups.truncate(1);

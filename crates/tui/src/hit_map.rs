@@ -48,6 +48,7 @@ pub enum ScrollRegion {
 pub enum MouseTarget {
     Palette(crate::preferences::Palette),
     ToggleToday,
+    ToggleExitFlag,
     CheckRelease,
     CopyEnv,
     Shortcut(usize),
@@ -134,6 +135,7 @@ pub enum MouseTarget {
     ProfilesUpdateAllButton,
     ProfilesValidateButton,
     ProfileRow(usize),
+    ProfileActivate(usize),
     ProfileCardUpdate(usize),
     ProfileCardValidate(usize),
     ProfileCardDelete(usize),
@@ -288,6 +290,7 @@ impl From<ImportField> for MouseTarget {
 #[derive(Debug, Default, Clone)]
 pub struct HitMap {
     entries: Vec<(Rect, MouseTarget)>,
+    hover: Option<Rect>,
 }
 
 impl HitMap {
@@ -308,6 +311,31 @@ impl HitMap {
 
     pub fn entries(&self) -> &[(Rect, MouseTarget)] {
         &self.entries
+    }
+
+    /// 仅在可交互区域变化时请求重绘，忽略同一按钮内的移动。
+    pub(crate) fn move_pointer(&mut self, x: u16, y: u16) -> bool {
+        let next = self
+            .entries
+            .iter()
+            .rev()
+            .find(|(rect, _)| rect_contains(*rect, x, y))
+            .and_then(|(rect, target)| match target {
+                MouseTarget::ScrollArea(_)
+                | MouseTarget::ModalBody
+                | MouseTarget::ModalBackdrop
+                | MouseTarget::ModalScrollable => None,
+                _ => Some(*rect),
+            });
+        let changed = self.hover != next;
+        self.hover = next;
+        changed
+    }
+    pub(crate) fn hover(&self) -> Option<Rect> {
+        self.hover
+    }
+    pub(crate) fn reset_pointer(&mut self) {
+        self.hover = None;
     }
 
     /// 倒序命中检测：后绘制（层级更高）的组件优先命中。
@@ -348,6 +376,7 @@ impl HitMap {
                     return Some(ScrollRegion::ProxyNodes);
                 }
                 MouseTarget::ProfileRow(_)
+                | MouseTarget::ProfileActivate(_)
                 | MouseTarget::ProfileCardUpdate(_)
                 | MouseTarget::ProfileCardValidate(_)
                 | MouseTarget::ProfileCardDelete(_) => return Some(ScrollRegion::Profiles),

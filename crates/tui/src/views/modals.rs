@@ -497,7 +497,7 @@ fn dim_backdrop(frame: &mut Frame<'_>, area: Rect) {
                 ((u16::from(g) * 45) / 100) as u8,
                 ((u16::from(b) * 45) / 100) as u8,
             ),
-            _ => theme::BG_SIDEBAR,
+            _ => theme::colors().bg_sidebar,
         }
     };
     let buf = frame.buffer_mut();
@@ -536,10 +536,10 @@ pub(crate) fn render_modal_shell(
             ),
             Style::default()
                 .fg(accent)
-                .bg(theme::BG_CARD_INNER)
+                .bg(theme::colors().bg_card_inner)
                 .add_modifier(Modifier::BOLD),
         ))
-        .style(Style::default().bg(theme::BG_CARD_INNER)),
+        .style(Style::default().bg(theme::colors().bg_card_inner)),
         title_bar,
     );
 
@@ -569,7 +569,7 @@ fn render_command_palette(
             "命令面板 (Esc 关闭)",
             "Command Palette (Esc to close)",
         ),
-        theme::ACCENT,
+        theme::colors().accent,
         hit_map,
     );
     if inner.height < 3 || inner.width < 10 {
@@ -585,7 +585,7 @@ fn render_command_palette(
     let prompt = Line::from(vec![
         Span::styled(format!(" {} ", icons::CHEVRON_RIGHT), theme::title_style()),
         Span::styled(query, theme::primary_text_style()),
-        Span::styled("_", Style::default().fg(theme::ACCENT)),
+        Span::styled("_", Style::default().fg(theme::colors().accent)),
     ]);
     frame.render_widget(
         Paragraph::new(prompt).style(theme::inner_card_style()),
@@ -632,16 +632,16 @@ fn render_command_palette(
         let desc = i18n::command_description(spec.id, lang);
         let is_sel = abs_idx == selected;
         let bg = if is_sel {
-            theme::BG_ACTIVE_TINT
+            theme::colors().bg_active_tint
         } else {
-            theme::BG_MODAL
+            theme::colors().bg_modal
         };
         let mut spans = Vec::new();
         if is_sel {
             spans.push(theme::accent_bar_span());
             spans.push(Span::styled(
                 format!(" {} ", icons::ARROW_RIGHT),
-                Style::default().fg(theme::ACCENT).bg(bg),
+                Style::default().fg(theme::colors().accent).bg(bg),
             ));
         } else {
             spans.push(Span::styled("   ", Style::default().bg(bg)));
@@ -650,16 +650,16 @@ fn render_command_palette(
             format!("{:<22} ", spec.name),
             Style::default()
                 .fg(if is_sel {
-                    theme::ACCENT
+                    theme::colors().accent
                 } else {
-                    theme::TEXT_PRIMARY
+                    theme::colors().text_primary
                 })
                 .bg(bg)
                 .add_modifier(Modifier::BOLD),
         ));
         spans.push(Span::styled(
             theme::truncate_display(desc, usize::from(list_area.width.saturating_sub(27))),
-            Style::default().fg(theme::TEXT_SECONDARY).bg(bg),
+            Style::default().fg(theme::colors().text_secondary).bg(bg),
         ));
         frame.render_widget(
             Paragraph::new(Line::from(spans)).style(Style::default().bg(bg)),
@@ -681,7 +681,7 @@ fn render_help_modal(
         frame,
         popup,
         t(lang, "快捷键与鼠标交互说明", "Keybindings & Mouse Help"),
-        theme::ACCENT,
+        theme::colors().accent,
         hit_map,
     );
     if inner.height < 3 || inner.width < 10 {
@@ -796,7 +796,7 @@ fn render_confirm_modal(
     hit_map: &mut HitMap,
 ) {
     let popup = centered_rect(full_area, 56, 9);
-    let inner = render_modal_shell(frame, popup, title, theme::WARNING, hit_map);
+    let inner = render_modal_shell(frame, popup, title, theme::colors().warning, hit_map);
     if inner.height < 2 || inner.width < 10 {
         return;
     }
@@ -849,7 +849,7 @@ fn render_import_modal(
             "Import Profile (URL or Local YAML Path)",
         )
     };
-    let inner = render_modal_shell(frame, popup, title, theme::ACCENT, hit_map);
+    let inner = render_modal_shell(frame, popup, title, theme::colors().accent, hit_map);
     if inner.height < 6 || inner.width < 14 {
         return;
     }
@@ -945,7 +945,7 @@ fn render_dns_query_modal(
         frame,
         popup,
         t(lang, "发起实时 DNS 查询", "Interactive DNS Query"),
-        theme::ACCENT,
+        theme::colors().accent,
         hit_map,
     );
     if inner.height < 6 || inner.width < 14 {
@@ -1038,7 +1038,7 @@ fn render_edit_port_modal(
         frame,
         popup,
         t(lang, "编辑混合端口 (mixed-port)", "Edit mixed-port"),
-        theme::ACCENT,
+        theme::colors().accent,
         hit_map,
     );
     if inner.height < 4 || inner.width < 12 {
@@ -1107,7 +1107,7 @@ fn render_edit_update_interval_modal(
             "自定义订阅自动更新间隔",
             "Custom Subscription Auto-Update Interval",
         ),
-        theme::ACCENT,
+        theme::colors().accent,
         hit_map,
     );
     if inner.height < 4 || inner.width < 12 {
@@ -1220,7 +1220,7 @@ fn render_warnings_modal(
             )
         }
     };
-    let inner = render_modal_shell(frame, popup, &title, theme::WARNING, hit_map);
+    let inner = render_modal_shell(frame, popup, &title, theme::colors().warning, hit_map);
     if inner.height < 3 || inner.width < 12 {
         return;
     }
@@ -1248,7 +1248,7 @@ fn render_warnings_modal(
             Span::styled(
                 format!("[{}] ", warning.level.to_uppercase()),
                 Style::default()
-                    .fg(theme::WARNING)
+                    .fg(theme::colors().warning)
                     .add_modifier(Modifier::BOLD),
             ),
             Span::styled(format!("{} ", warning.code), theme::title_style()),
@@ -1278,7 +1278,7 @@ fn render_warnings_modal(
     frame.render_widget(
         Paragraph::new(Span::styled(
             close_label,
-            theme::pill_badge_style(theme::TEXT_ON_ACCENT, theme::WARNING),
+            theme::pill_badge_style(theme::colors().text_on_accent, theme::colors().warning),
         )),
         btn_rect,
     );
@@ -1297,7 +1297,7 @@ fn render_text_detail(
         frame,
         centered_rect(area, 84, 24),
         title,
-        theme::ACCENT,
+        theme::colors().accent,
         hit_map,
     );
     hit_map.register(inner, MouseTarget::ModalScrollable);
@@ -1334,17 +1334,17 @@ fn render_traffic_rank_detail_modal(
         TrafficRankDimension::Apps => (
             t(lang, "应用流量排行明细", "App Traffic Ranking"),
             report.total_app_count,
-            theme::ACCENT,
+            theme::colors().accent,
         ),
         TrafficRankDimension::Domains => (
             t(lang, "域名流量排行明细", "Domain Traffic Ranking"),
             report.total_domain_count,
-            theme::INFO,
+            theme::colors().info,
         ),
         TrafficRankDimension::Nodes => (
             t(lang, "节点流量排行明细", "Node Traffic Ranking"),
             report.total_node_count,
-            theme::SUCCESS,
+            theme::colors().success,
         ),
     };
     let title = format!("{dim_title} ({} / {total_count})   /{query}_", items.len());
@@ -1436,9 +1436,9 @@ fn render_traffic_rank_detail_modal(
                         .fg(if abs_idx == *selected {
                             accent
                         } else {
-                            theme::TEXT_PRIMARY
+                            theme::colors().text_primary
                         })
-                        .bg(theme::BG_MODAL)
+                        .bg(theme::colors().bg_modal)
                         .add_modifier(if abs_idx == *selected {
                             Modifier::BOLD
                         } else {
@@ -1485,7 +1485,7 @@ fn render_proxy_group_picker_modal(
             "选择策略组 (Enter/单击跳转, Esc 关闭)",
             "Select Proxy Group (Enter/Click to jump, Esc to close)",
         ),
-        theme::ACCENT,
+        theme::colors().accent,
         hit_map,
     );
     if inner.height < 3 || inner.width < 12 {
@@ -1529,15 +1529,15 @@ fn render_proxy_group_picker_modal(
             let is_cursor = idx == selected;
             let is_current = idx == state.proxies.selected_group;
             let bg = if is_cursor {
-                theme::BG_ACTIVE_TINT
+                theme::colors().bg_active_tint
             } else {
-                theme::BG_MODAL
+                theme::colors().bg_modal
             };
             let style = Style::default()
                 .fg(if is_cursor || is_current {
-                    theme::ACCENT
+                    theme::colors().accent
                 } else {
-                    theme::TEXT_PRIMARY
+                    theme::colors().text_primary
                 })
                 .bg(bg)
                 .add_modifier(if is_cursor || is_current {
@@ -1568,7 +1568,10 @@ fn render_proxy_group_picker_modal(
                 Span::styled(prefix, style),
                 Span::styled(name, style),
                 Span::styled(" ".repeat(gap), Style::default().bg(bg)),
-                Span::styled(right, Style::default().fg(theme::TEXT_MUTED).bg(bg)),
+                Span::styled(
+                    right,
+                    Style::default().fg(theme::colors().text_muted).bg(bg),
+                ),
             ]);
             frame.render_widget(Paragraph::new(line), row_rect);
             hit_map.register(row_rect, MouseTarget::ProxyGroupPickerRow(idx));
@@ -1619,7 +1622,7 @@ pub(crate) fn render_cancel_confirm_buttons(
         if confirm_x > area.x + cancel_w {
             let cancel_rect = Rect::new(confirm_x - cancel_w - 1, area.y, cancel_w, 1);
             let style = if !focus_confirm {
-                theme::pill_badge_style(theme::TEXT_ON_ACCENT, theme::WARNING)
+                theme::pill_badge_style(theme::colors().text_on_accent, theme::colors().warning)
             } else {
                 theme::pill_subtle_style()
             };
@@ -1644,7 +1647,7 @@ fn render_simple_input_modal(
     hit_map: &mut HitMap,
 ) {
     let popup = centered_rect(full_area, 64, 11);
-    let inner = render_modal_shell(frame, popup, title, theme::ACCENT, hit_map);
+    let inner = render_modal_shell(frame, popup, title, theme::colors().accent, hit_map);
     if inner.height < 4 || inner.width < 14 {
         return;
     }

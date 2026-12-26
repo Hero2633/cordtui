@@ -26,7 +26,10 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map: 
     let rows = Layout::default()
         .direction(Direction::Vertical)
         .spacing(1)
-        .constraints([Constraint::Percentage(52), Constraint::Percentage(48)])
+        .constraints([
+            Constraint::Length((area.height / 2).clamp(5, 15)),
+            Constraint::Min(1),
+        ])
         .split(area);
 
     render_top_overview_and_chart(frame, rows[0], state, &report, hit_map);
@@ -100,7 +103,7 @@ fn render_period_summary(
             Paragraph::new(Span::styled(
                 theme::format_bytes(report.total_bytes),
                 Style::default()
-                    .fg(theme::TEXT_PRIMARY)
+                    .fg(theme::colors().text_primary)
                     .add_modifier(Modifier::BOLD),
             ))
             .style(theme::card_style()),
@@ -111,12 +114,12 @@ fn render_period_summary(
     // 行 3：DN xx  UP xx
     if area.height >= 3 {
         let line = Line::from(vec![
-            Span::styled("DN ", Style::default().fg(theme::SUCCESS)),
+            Span::styled("DN ", Style::default().fg(theme::colors().success)),
             Span::styled(
                 format!("{}  ", theme::format_bytes_compact(report.download_bytes)),
                 theme::secondary_text_style(),
             ),
-            Span::styled("UP ", Style::default().fg(theme::ACCENT)),
+            Span::styled("UP ", Style::default().fg(theme::colors().accent)),
             Span::styled(
                 theme::format_bytes_compact(report.upload_bytes),
                 theme::secondary_text_style(),
@@ -139,7 +142,7 @@ fn render_period_summary(
             Paragraph::new(Span::styled(
                 ratio_txt,
                 Style::default()
-                    .fg(theme::ACCENT)
+                    .fg(theme::colors().accent)
                     .add_modifier(Modifier::BOLD),
             ))
             .style(theme::card_style()),
@@ -154,7 +157,8 @@ fn render_period_summary(
         } else {
             (0.0, 0.0)
         };
-        let bar = theme::dual_progress_bar_line(rp, rd, w, theme::ACCENT, theme::INFO);
+        let bar =
+            theme::dual_progress_bar_line(rp, rd, w, theme::colors().accent, theme::colors().info);
         frame.render_widget(
             Paragraph::new(bar).style(theme::card_style()),
             Rect::new(area.x, area.y + 4, area.width, 1),
@@ -176,14 +180,14 @@ fn render_period_summary(
             pair[0],
             t(lang, "代理", "Proxy"),
             &theme::format_bytes_compact(report.proxy_bytes),
-            theme::ACCENT,
+            theme::colors().accent,
         );
         render_split_micro_card(
             frame,
             pair[1],
             t(lang, "直连", "Direct"),
             &theme::format_bytes_compact(report.direct_bytes),
-            theme::INFO,
+            theme::colors().info,
         );
     }
 }
@@ -209,13 +213,13 @@ fn render_split_micro_card(
     let line1 = Line::from(vec![
         Span::styled(
             format!("{} ", icons::DOT_SOLID),
-            Style::default().fg(color).bg(theme::BG_CARD_INNER),
+            Style::default().fg(color).bg(theme::colors().bg_card_inner),
         ),
         Span::styled(
             theme::truncate_display(label, w.saturating_sub(2)),
             Style::default()
-                .fg(theme::TEXT_SECONDARY)
-                .bg(theme::BG_CARD_INNER),
+                .fg(theme::colors().text_secondary)
+                .bg(theme::colors().bg_card_inner),
         ),
     ]);
     frame.render_widget(
@@ -227,8 +231,8 @@ fn render_split_micro_card(
             Paragraph::new(Span::styled(
                 theme::truncate_display(value, w),
                 Style::default()
-                    .fg(theme::TEXT_PRIMARY)
-                    .bg(theme::BG_CARD_INNER)
+                    .fg(theme::colors().text_primary)
+                    .bg(theme::colors().bg_card_inner)
                     .add_modifier(Modifier::BOLD),
             ))
             .style(theme::inner_card_style()),
@@ -274,7 +278,7 @@ fn render_stacked_bar_chart(
         Span::raw(" ".repeat(gap)),
         Span::styled(
             format!("{} ", icons::DOT_SOLID),
-            Style::default().fg(theme::ACCENT),
+            Style::default().fg(theme::colors().accent),
         ),
         Span::styled(
             format!("{}  ", t(lang, "代理", "Proxy")),
@@ -282,7 +286,7 @@ fn render_stacked_bar_chart(
         ),
         Span::styled(
             format!("{} ", icons::DOT_SOLID),
-            Style::default().fg(theme::INFO),
+            Style::default().fg(theme::colors().info),
         ),
         Span::styled(t(lang, "直连", "Direct"), theme::secondary_text_style()),
     ]);
@@ -301,17 +305,15 @@ fn render_stacked_bar_chart(
 
     let count = buckets.len();
     let avail_w = usize::from(area.width);
-    // 为每个桶分配均等槽位宽度，保证柱体与底部时间刻度精准对齐。
-    let slot_w = (avail_w / count).max(1);
-    let bar_w = if slot_w >= 3 { slot_w - 1 } else { 1 };
-    let visible_buckets = (avail_w / slot_w).min(count);
-
+    // 用累计比例分配余数，避免月视图右边空出近半图表。
+    let visible_buckets = avail_w.min(count);
+    let edge = |i: usize| (i * avail_w) / visible_buckets;
     for i in 0..visible_buckets {
         hit_map.register(
             Rect::new(
-                area.x + (i * slot_w) as u16,
+                area.x + edge(i) as u16,
                 plot_y,
-                slot_w as u16,
+                (edge(i + 1) - edge(i)) as u16,
                 plot_h + 1,
             ),
             MouseTarget::TrafficBucketBar(i),
@@ -323,6 +325,7 @@ fn render_stacked_bar_chart(
         .and_then(|i| buckets.get(i))
     {
         let rect = Rect::new(area.x, area.y, area.width, 1);
+        frame.render_widget(ratatui::widgets::Clear, rect);
         frame.render_widget(
             Paragraph::new(format!(
                 "[ x ] {}  {}",
@@ -340,6 +343,8 @@ fn render_stacked_bar_chart(
         let mut spans: Vec<Span<'static>> = Vec::with_capacity(visible_buckets * 2);
 
         for (i, bucket) in buckets.iter().take(visible_buckets).enumerate() {
+            let slot_w = edge(i + 1) - edge(i);
+            let bar_w = slot_w.saturating_sub(1).max(1);
             let total = bucket.total_bytes();
             let (total_rows, direct_rows) = if max_bucket == 0 || total == 0 {
                 (0usize, 0usize)
@@ -359,15 +364,15 @@ fn render_stacked_bar_chart(
 
             let cell_bg = if state.traffic_view.selected_bucket == Some(i) && level_from_bottom == 1
             {
-                theme::SUCCESS
+                theme::colors().success
             } else if level_from_bottom <= direct_rows {
-                theme::INFO
+                theme::colors().info
             } else if level_from_bottom <= total_rows {
-                theme::ACCENT
+                theme::colors().accent
             } else if level_from_bottom == 1 {
-                theme::BG_CARD_INNER
+                theme::colors().bg_card_inner
             } else {
-                theme::BG_CARD
+                theme::colors().bg_card
             };
 
             spans.push(Span::styled(
@@ -378,7 +383,7 @@ fn render_stacked_bar_chart(
             if pad > 0 {
                 spans.push(Span::styled(
                     " ".repeat(pad),
-                    Style::default().bg(theme::BG_CARD),
+                    Style::default().bg(theme::colors().bg_card),
                 ));
             }
         }
@@ -401,7 +406,7 @@ fn render_stacked_bar_chart(
         if !is_tick {
             continue;
         }
-        let pos = idx * slot_w;
+        let pos = edge(idx);
         let lbl = &bucket.label;
         if pos + lbl.len() <= avail_w {
             // 避免相邻刻度文字粘连
@@ -451,7 +456,7 @@ fn render_bottom_rankings(
         report.total_app_count,
         t(lang, "全部应用", "All apps"),
         true,
-        theme::ACCENT,
+        theme::colors().accent,
         lang,
         hit_map,
     );
@@ -464,7 +469,7 @@ fn render_bottom_rankings(
         report.total_domain_count,
         t(lang, "全部域名", "All domains"),
         false,
-        theme::INFO,
+        theme::colors().info,
         lang,
         hit_map,
     );
@@ -477,7 +482,7 @@ fn render_bottom_rankings(
         report.total_node_count,
         t(lang, "全部节点", "All nodes"),
         false,
-        theme::SUCCESS,
+        theme::colors().success,
         lang,
         hit_map,
     );
@@ -601,8 +606,8 @@ fn render_rank_card(
             Paragraph::new(Span::styled(
                 theme::truncate_display(&footer, w),
                 Style::default()
-                    .fg(theme::TEXT_SECONDARY)
-                    .bg(theme::BG_CARD),
+                    .fg(theme::colors().text_secondary)
+                    .bg(theme::colors().bg_card),
             ))
             .style(theme::card_style()),
             foot_rect,

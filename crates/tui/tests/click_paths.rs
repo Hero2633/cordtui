@@ -1,0 +1,408 @@
+//! 在实际渲染区域中寻找可见坐标。只检查事件与状态机，不向真实服务发送副作用。
+#[allow(dead_code)]
+#[path = "../examples/support/mod.rs"]
+mod support;
+
+use cordtui_domain::{LogEntry, LogLevel, MockBackend, UiLanguage};
+use cordtui_tui::{
+    action::{DnsTab, TailnetTab},
+    *,
+};
+use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use ratatui::{Terminal, backend::TestBackend};
+use std::{collections::BTreeSet, time::Instant};
+
+#[derive(Default)]
+struct Audit {
+    covered: BTreeSet<String>,
+    clicks: usize,
+}
+
+impl Audit {
+    fn screen(&mut self, mut s: AppState, size: (u16, u16)) {
+        s.terminal_size = size;
+        let mut term = Terminal::new(TestBackend::new(size.0, size.1)).unwrap();
+        let mut hits = HitMap::new();
+        term.draw(|frame| render(frame, &mut s, &mut hits)).unwrap();
+        let entries = hits.entries();
+        let first = entries
+            .iter()
+            .rposition(|(_, t)| *t == MouseTarget::ModalBackdrop)
+            .unwrap_or_default();
+        if s.modal.is_some() {
+            assert_eq!(entries[first].1, MouseTarget::ModalBackdrop);
+            assert!(hits.scroll_target(0, 0).is_none());
+        }
+        for (rect, t) in &entries[first..] {
+            assert!(
+                rect.right() <= size.0 && rect.bottom() <= size.1,
+                "{size:?} {:?} {rect:?} {t:?}",
+                s.tools.subpage
+            );
+            if matches!(
+                t,
+                MouseTarget::ScrollArea(_)
+                    | MouseTarget::ModalBody
+                    | MouseTarget::ModalScrollable
+                    | MouseTarget::ModalBackdrop
+            ) {
+                continue;
+            }
+            let point = (rect.y..rect.bottom())
+                .flat_map(|y| (rect.x..rect.right()).map(move |x| (x, y)))
+                .find(|&(x, y)| hits.hit_test(x, y) == Some(t));
+            let Some((column, row)) = point else {
+                panic!(
+                    "shadowed {size:?} {:?} {:?} {t:?} {rect:?}",
+                    s.active_tab, s.tools.subpage
+                )
+            };
+            let event = MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column,
+                row,
+                modifiers: KeyModifiers::NONE,
+            };
+            let action =
+                map_mouse_event(&hits, &mut DoubleClickTracker::new(), event, Instant::now());
+            assert_ne!(action, Action::Noop, "{t:?}");
+            let mut next = s.clone();
+            next.reduce(action);
+            self.covered.insert(
+                format!("{t:?}")
+                    .split(['(', ' ', '{'])
+                    .next()
+                    .unwrap()
+                    .to_string(),
+            );
+            self.clicks += 1;
+            match t {
+                MouseTarget::Palette(p) => assert_eq!(next.preferences.palette, *p),
+                MouseTarget::Tab(tab) => assert_eq!(next.active_tab, *tab),
+                MouseTarget::ToolsBackButton => assert_eq!(next.tools.subpage, ToolsSubpage::Menu),
+                MouseTarget::ToolsMenuRow(index) if *index != 10 => {
+                    assert_ne!(next.tools.subpage, ToolsSubpage::Menu)
+                }
+                MouseTarget::ToolsResourcesTab(tab) => assert_eq!(next.tools.resources_tab, *tab),
+                MouseTarget::ToolsDnsTab(tab) => assert_eq!(next.tools.dns_tab, *tab),
+                MouseTarget::ToolsTailnetTab(tab) => assert_eq!(next.tools.tailnet_tab, *tab),
+                MouseTarget::RequestsLeftTab(tab) => assert_eq!(next.requests.left_tab, *tab),
+                MouseTarget::ToolsOverrideRow(i) => {
+                    assert_eq!(next.tools.config_overrides_selected, *i)
+                }
+                MouseTarget::ToolsLanguageOption(lang) => assert_eq!(next.language, *lang),
+                MouseTarget::ToggleExitFlag => {
+                    assert_ne!(next.overview.show_region_code, s.overview.show_region_code)
+                }
+                _ => {}
+            }
+        }
+    }
+    fn pages(&mut self, lang: UiLanguage, size: (u16, u16)) {
+        let data = MockBackend::with_daemon_sample_data().snapshot();
+        let mut base = support::sample(lang);
+        base.tools.geo_status = data.geo_status.unwrap_or_default();
+        base.mitm_modules = data.mitm_modules;
+        base.mitm_config = data.mitm_config;
+        base.tailnet_config = data.tailnet_config;
+        base.sysproxy_available = true;
+        base.profiles.entries[0].has_age_key = true;
+        base.tailnet_config.has_auth_key = true;
+        base.mitm_config.hostname.push("example.com".into());
+        base.mitm_modules.push(cordtui_domain::MitmModuleStatus {
+            name: "example".into(),
+            ..Default::default()
+        });
+        if let Some(st) = base.tailnet_status.as_mut() {
+            st.exit_node = Some("example".into());
+        }
+        base.persisted_traffic_report = Some(cordtui_domain::TrafficStatsReport {
+            buckets: (0..24)
+                .map(|i| cordtui_domain::TrafficBucket {
+                    label: i.to_string(),
+                    proxy_bytes: 100,
+                    direct_bytes: 10,
+                })
+                .collect(),
+            top_apps: vec![cordtui_domain::TrafficRankItem {
+                name: "sample".into(),
+                total_bytes: 110,
+            }],
+            ..Default::default()
+        });
+        base.profiles.entries[0].source_url = Some("https://example.com/feed".into());
+        let mut extra = base.profiles.entries[0].clone();
+        extra.id = "second".into();
+        extra.active = false;
+        base.profiles.entries.push(extra);
+        base.logs.push(LogEntry {
+            level: LogLevel::Warning,
+            timestamp_rfc3339: None,
+            message: "example".into(),
+        });
+        let group = base.proxies.catalog.groups[0].clone();
+        for i in 1..12 {
+            let mut g = group.clone();
+            g.name = format!("Group {i}");
+            base.proxies.catalog.groups.push(g);
+        }
+        for tab in Tab::ALL {
+            let mut s = base.clone();
+            s.reduce(Action::SwitchTab(tab));
+            self.screen(s.clone(), size);
+            match tab {
+                Tab::Dashboard => {
+                    s.overview.activity_tab = DashboardActivityTab::DnsQueries;
+                    self.screen(s.clone(), size);
+                    s.profiles.entries.clear();
+                    self.screen(s, size);
+                }
+                Tab::Proxies => {
+                    s.proxies.view_mode = ProxiesViewMode::List;
+                    self.screen(s, size);
+                }
+                Tab::Profiles => {
+                    s.reduce(Action::OpenEditProfileModal);
+                    self.screen(s, size);
+                }
+                Tab::Requests => {
+                    for tab in [
+                        RequestsLeftTab::Connections,
+                        RequestsLeftTab::Dns,
+                        RequestsLeftTab::Http,
+                    ] {
+                        s.requests.left_tab = tab;
+                        s.connections.search_query = "example".into();
+                        for detail in [false, true] {
+                            s.requests.detail_open = detail;
+                            self.screen(s.clone(), size);
+                        }
+                    }
+                }
+                Tab::Traffic => {
+                    s.traffic_view.selected_bucket = Some(0);
+                    self.screen(s, size);
+                }
+                Tab::Tools => {
+                    s.reduce(Action::JumpBottom);
+                    self.screen(s, size);
+                }
+            }
+        }
+        for id in 0..state::TOOLS_MENU_COUNT {
+            if id == 10 {
+                continue;
+            }
+            let mut s = base.clone();
+            s.reduce(Action::SwitchTab(Tab::Tools));
+            s.reduce(Action::SelectToolsMenuRow {
+                index: id,
+                activate: true,
+            });
+            assert_ne!(s.tools.subpage, ToolsSubpage::Menu);
+            self.screen(s.clone(), size);
+            match s.tools.subpage {
+                ToolsSubpage::Resources => {
+                    for tab in [ResourcesTab::Providers, ResourcesTab::Geo] {
+                        s.tools.resources_tab = tab;
+                        self.screen(s.clone(), size);
+                    }
+                }
+                ToolsSubpage::Dns => {
+                    for tab in DnsTab::ALL {
+                        s.tools.dns_tab = tab;
+                        self.screen(s.clone(), size);
+                        s.reduce(Action::JumpBottom);
+                        self.screen(s.clone(), size);
+                    }
+                }
+                ToolsSubpage::Tailscale => {
+                    if let Some(st) = s.tailnet_status.as_mut() {
+                        st.state = cordtui_domain::TailnetState::NeedsLogin;
+                        st.login_url = Some("https://example.com".into());
+                    }
+                    self.screen(s.clone(), size);
+                    s.tools.tailnet_tab = TailnetTab::Settings;
+                    self.screen(s.clone(), size);
+                }
+                _ => {}
+            }
+            s.reduce(Action::JumpBottom);
+            self.screen(s, size);
+        }
+        for action in [
+            Action::OpenCommandPalette,
+            Action::ToggleHelpModal,
+            Action::OpenImportProfileModal {
+                prefer_local_file: false,
+            },
+            Action::OpenProxyGroupPicker,
+            Action::OpenMemoryDetailModal,
+            Action::OpenServiceStatusModal,
+            Action::OpenDnsQueryModal,
+            Action::OpenBackupExportModal,
+            Action::OpenBackupRestoreModal,
+            Action::OpenTrafficRankDetail(TrafficRankDimension::Apps),
+            Action::OpenTailnetPeerDetail(0),
+        ] {
+            let mut s = base.clone();
+            s.reduce(action);
+            self.screen(s, size);
+        }
+    }
+}
+
+#[test]
+fn all_click_paths() {
+    let mut audit = Audit::default();
+    for lang in [UiLanguage::ZhCn, UiLanguage::EnUs] {
+        for size in [(60, 20), (80, 24), (100, 30), (120, 36), (160, 45)] {
+            audit.pages(lang, size);
+        }
+    }
+    let names = include_str!("../src/hit_map.rs")
+        .split_once("pub enum MouseTarget {")
+        .unwrap()
+        .1
+        .split_once("\n}")
+        .unwrap()
+        .0
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with(char::is_uppercase))
+        .map(|l| l.split(['(', ',', ' ']).next().unwrap().to_string())
+        .collect::<BTreeSet<_>>();
+    let missing = names.difference(&audit.covered).collect::<Vec<_>>();
+    assert_eq!(
+        missing.iter().map(|n| n.as_str()).collect::<Vec<_>>(),
+        [
+            "ModalBackdrop",
+            "ModalBody",
+            "ModalScrollable",
+            "ScrollArea"
+        ],
+        "every interactive variant needs a visible click path"
+    );
+    println!(
+        "{} clicks, {} targets, other variants {missing:?}",
+        audit.clicks,
+        audit.covered.len()
+    );
+}
+
+#[test]
+fn dashboard_import_selects_only_the_new_profile_without_activating_it() {
+    let mut s = support::sample(UiLanguage::ZhCn);
+    let mut item = s.profiles.entries[0].clone();
+    item.active = false;
+    item.id = "new".into();
+    s.profiles.search_query = "previous".into();
+    let effects = s.apply_backend_event(BackendEvent::ProfileImported(Ok(item)));
+    assert_eq!(s.active_tab, Tab::Profiles);
+    assert_eq!(s.profiles.selected_entry().unwrap().id, "new");
+    assert!(
+        !effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::ActivateProfile { .. }))
+    );
+    assert!(
+        s.reduce(Action::Confirm)
+            .iter()
+            .any(|effect| matches!(effect,Effect::ActivateProfile{id,..} if id=="new"))
+    );
+}
+
+#[test]
+fn failed_probe_never_reuses_an_old_exit_flag() {
+    let mut s = support::sample(UiLanguage::EnUs);
+    s.reduce(Action::RefreshExitIp);
+    s.apply_backend_event(BackendEvent::ExitIpProbed(Err(
+        cordtui_domain::BackendError::Unreachable {
+            message: "offline".into(),
+        },
+    )));
+    assert!(s.overview.exit_ip.is_none());
+    assert!(s.overview.exit_ip_error.is_some());
+}
+
+#[test]
+fn narrow_tools_keep_all_sections_and_follow_keyboard_order() {
+    let mut s = support::sample(UiLanguage::EnUs);
+    let mut term = Terminal::new(TestBackend::new(60, 20)).unwrap();
+    let mut hits = HitMap::new();
+    s.reduce(Action::SwitchTab(Tab::Tools));
+    for id in state::TOOL_ORDER {
+        term.draw(|frame| render(frame, &mut s, &mut hits)).unwrap();
+        assert_eq!(s.tools.menu_selected, id);
+        assert!(hits.center_of(&MouseTarget::ToolsMenuRow(id)).is_some());
+        s.reduce(Action::MoveDown);
+    }
+    s.reduce(Action::OpenToolsSubpage(ToolsSubpage::Dns));
+    term.draw(|frame| render(frame, &mut s, &mut hits)).unwrap();
+    for tab in DnsTab::ALL {
+        assert!(hits.center_of(&MouseTarget::ToolsDnsTab(tab)).is_some());
+    }
+    s.reduce(Action::OpenToolsSubpage(ToolsSubpage::Theme));
+    term.draw(|frame| render(frame, &mut s, &mut hits)).unwrap();
+    for p in preferences::Palette::ALL {
+        assert!(hits.center_of(&MouseTarget::Palette(p)).is_some());
+    }
+}
+
+#[test]
+#[ignore = "run in release mode for a local frame-time comparison"]
+fn repeated_rendering() {
+    let mut s = support::sample(UiLanguage::ZhCn);
+    let node = s.proxies.catalog.nodes[0].clone();
+    let connection = s.connections.snapshot.connections[0].clone();
+    s.proxies.catalog.nodes = (0..1000)
+        .map(|i| cordtui_domain::ProxyNode {
+            name: format!("sample-{i}"),
+            ..node.clone()
+        })
+        .collect();
+    s.proxies.catalog.groups[0].members = s
+        .proxies
+        .catalog
+        .nodes
+        .iter()
+        .map(|n| n.name.clone())
+        .collect();
+    s.connections.snapshot.connections = (0..1000)
+        .map(|i| cordtui_domain::ConnectionItem {
+            id: i.to_string(),
+            host: format!("{i}.example.com"),
+            ..connection.clone()
+        })
+        .collect();
+    let mut term = Terminal::new(TestBackend::new(120, 36)).unwrap();
+    let mut hits = HitMap::new();
+    let mut samples = Vec::new();
+    for i in 0..1000 {
+        let tab = Tab::ALL[(i + 1) % 6];
+        for action in [
+            Action::SwitchTab(tab),
+            Action::OpenCommandPalette,
+            Action::DismissOverlay,
+            Action::CyclePalette,
+        ]
+        .into_iter()
+        .take(3 + usize::from(i % 2 == 0))
+        {
+            let start = Instant::now();
+            s.reduce(action);
+            term.draw(|frame| render(frame, &mut s, &mut hits)).unwrap();
+            samples.push(start.elapsed().as_micros());
+            assert!(hits.entries().len() < 300);
+        }
+        assert_eq!(s.active_tab, tab);
+        assert!(s.modal.is_none());
+    }
+    samples.sort_unstable();
+    println!(
+        "{} frames p50={}us p95={}us",
+        samples.len(),
+        samples[samples.len() / 2],
+        samples[samples.len() * 95 / 100]
+    );
+}

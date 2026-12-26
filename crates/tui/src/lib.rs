@@ -280,6 +280,10 @@ where
                         let action = match event {
                             Event::Key(key) => map_key_event(&state, key),
                             Event::Paste(text) if state.is_text_input_active() => Action::Paste(text),
+                            Event::Mouse(mouse) if config.mouse_enabled && mouse.kind == crossterm::event::MouseEventKind::Moved => {
+                                dirty |= hit_map.move_pointer(mouse.column, mouse.row);
+                                Action::Noop
+                            }
                             Event::Mouse(mouse) if config.mouse_enabled => {
                                 map_mouse_event(&hit_map, &mut double_click, mouse, Instant::now())
                             }
@@ -287,9 +291,16 @@ where
                             _ => Action::Noop,
                         };
                         if action != Action::Noop {
+                            hit_map.reset_pointer();
                             let effects = state.reduce(action);
                             executor.dispatch_all(effects);
-                            dirty = true;
+                            // 下一次点击必须基于新页面的命中表，后台事件仍合并绘制。
+                            if !state.should_quit {
+                                draw_frame(terminal, &mut state, &mut hit_map)?;
+                                last_render = Instant::now();
+                                render_timer = None;
+                                dirty = false;
+                            }
                         }
                     }
                     Some(Err(err)) => {
@@ -302,6 +313,7 @@ where
                 }
             }
             Some(backend_event) = event_rx.recv() => {
+                let overlay=state.modal.is_some();
                 let effects = state.apply_backend_event(backend_event);
                 executor.dispatch_all(effects);
                 dirty = true;
@@ -309,6 +321,7 @@ where
                     let follow_ups = state.apply_backend_event(next_ev);
                     executor.dispatch_all(follow_ups);
                 }
+                if overlay!=state.modal.is_some(){hit_map.reset_pointer();}
             }
             _ = wait_optional_sleep(&mut render_timer) => {
                 render_timer = None;
@@ -332,6 +345,16 @@ fn draw_frame<B: Backend>(
 ) -> Result<(), TuiError> {
     terminal.draw(|frame| {
         views::render(frame, state, hit_map);
+        if let Some(rect) = hit_map
+            .hover()
+            .filter(|r| hit_map.entries().iter().any(|(area, _)| area == r))
+        {
+            let line = views::row(rect.intersection(frame.area()), 0);
+            frame.buffer_mut().set_style(
+                line,
+                ratatui::style::Style::default().add_modifier(ratatui::style::Modifier::UNDERLINED),
+            );
+        }
     })?;
     Ok(())
 }

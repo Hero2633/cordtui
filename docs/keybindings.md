@@ -43,7 +43,11 @@
 | :--- | :--- | :--- |
 | **1 仪表盘（Dashboard）** | `T` / `Space` | 切换 TUN 虚拟网卡开关 |
 | | `L` | 切换 Allow LAN（允许局域网代理）开关 |
-| | `p` | 立即刷新出口 IP 与 2×2 服务延迟探针 |
+| | `p` | 刷新仪表盘探测（受自动探测配置控制） |
+| | `a` / `e` | 导入订阅 / 切换语言 |
+| | `i` / `f` | 重新探测出口 / 在旗帜与两位地区码之间切换 |
+| | `E` / `y` / `u` | 引擎启停 / 系统代理 / 更新当前配置 |
+| | `M` / `P` / `S` | 查看内存、配置、服务详情 |
 | **2 代理（Proxies）** | `[` / `]` | 切换上一个 / 下一个策略组 |
 | | `Enter` | 切换当前策略组选中节点 |
 | | `L` | 定位并滚动至当前策略组已选中节点 |
@@ -57,7 +61,7 @@
 | | `U` | 更新全部远端订阅 |
 | | `v` | 仅执行 `concord -t` 校验并查看告警明细 |
 | | `d` | 删除选中配置（需二次确认弹窗） |
-| **4 请求（Requests）** | `←` / `→` 或 `h` / `l` | 在左栏「连接」与「DNS」页签之间切换（DNS 页签自动开启 `dns.watch` 全流量实时流，并加载最近历史） |
+| **4 请求（Requests）** | `←` / `→` 或 `h` / `l` | 在左栏的「连接」「HTTP」「DNS」之间切换（DNS 页签自动开启 `dns.watch` 全流量实时流，并加载最近历史） |
 | | `n` | 弹窗发起一次主动 DNS 查询（`dns.query`） |
 | | `x` | 断开当前选中活跃连接 |
 | | `X` | 断开全部活跃连接（需二次确认弹窗） |
@@ -111,16 +115,16 @@
 
 | 区域 / 页面 | 鼠标动作 | 对应 `MouseTarget` / 行为说明 |
 | :--- | :--- | :--- |
-| **全局侧边栏与底栏** | 左键单击侧边栏导航项 | `Tab(Tab)`：切换 6 个主页面 |
+| **全局导航与底栏** | 单击侧栏或窄屏顶栏导航项 | `Tab(Tab)`：切换 6 个主页面 |
 | | 左键单击页面顶栏/底栏胶囊按钮 | `RefreshButton`、`ToggleLanguageButton`、`CommandPaletteButton`、`HelpButton`、`QuitButton` |
 | **1 仪表盘（Dashboard）** | **左键单击状态卡右侧 `ON`/`OFF` 纯色块徽章** | `OverviewToggleEngine`：调用 `start_engine` / `stop_engine` 热启停核心引擎 |
 | | 左键单击刷新出口 IP / 刷新探针 / 更新激活配置 | `OverviewRefreshExitIp`、`OverviewRefreshProbes`、`OverviewUpdateActiveProfile` |
 | | 左键单击出站模式胶囊 / 系统代理 / Allow LAN / TUN | `ModeOption(TunnelMode)`、`SystemProxyToggle`、`OverviewAllowLanToggle`、`OverviewTunToggle` |
 | | 左键单击左下 3 胶囊（连接/请求/DNS）与策略组快捷卡 | `DashboardActivityTab`、`OverviewConnectionsCard`、`OverviewDnsCard`、`OverviewProxyGroupCard` |
 | **2 代理（Proxies）** | 左键单击策略组胶囊 / 操作按钮 | `ProxyGroupRow`、`ProxiesTestAllButton`、`ProxiesLocateButton`、`ProxiesSortButton`、`ProxiesSearchButton`、`ProxiesUnfixButton` |
-| | **左键单击节点卡片** | `ProxyNodeRow`：选中并**立即切换**节点（无需双击） |
-| **3 配置（Profiles）** | 左键单击选中卡片 / 双击（300ms 内同坐标）激活 | `ProfileRow`：单击选中，双击直接激活；卡片内置更新/校验/删除按钮（`ProfileCardUpdate` / `ProfileCardValidate` / `ProfileCardDelete`） |
-| **4 请求（Requests）** | 左键单击「连接 / DNS」页签、发起查询、排序/暂停/搜索/断开 | `RequestsLeftTab`、`RequestsNewDnsQueryButton`、`RequestsHotHostSort`、`ConnectionsSortButton`、`ConnectionsPauseButton`、`ConnectionsSearchButton`、`ConnectionCloseSelectedButton`、`ConnectionsCloseAllButton`、`ConnectionRow`、`DnsRecordRow` |
+| | **左键单击节点卡片主体**（点延迟数字只测速） | `ProxyNodeRow`：选中并**立即切换**节点（无需双击） |
+| **3 配置（Profiles）** | 单击选中一行，点「启用」或双击行（300ms 内同坐标）激活 | `ProfileRow` 和 `ProfileActivate`。行内提供更新/校验/删除按钮（`ProfileCardUpdate` / `ProfileCardValidate` / `ProfileCardDelete`） |
+| **4 请求（Requests）** | 左键单击「连接 / HTTP / DNS」页签、发起查询、排序/暂停/搜索/断开 | `RequestsLeftTab`、`RequestsNewDnsQueryButton`、`RequestsHotHostSort`、`ConnectionsSortButton`、`ConnectionsPauseButton`、`ConnectionsSearchButton`、`ConnectionCloseSelectedButton`、`ConnectionsCloseAllButton`、`ConnectionRow`、`DnsRecordRow` |
 | **5 流量统计（Traffic）** | 左键单击「日 / 周 / 月」胶囊、前后周期翻页、三榜明细入口 | `TrafficRangeOption`、`TrafficPeriodPrev`、`TrafficPeriodNext`、`TrafficRankDetailButton` |
 | **6 工具（Tools）** | 左键单击返回菜单 / 菜单项 / 语言 / 自动更新间隔 / 资源页签 / 网络开关 / 日志级别 | `ToolsBackButton`、`ToolsMenuRow`、`ToolsLanguageOption`、`ToolsResourcesTab`、`ToolsModeOption`、`ToolsNetworkRow`、`ToolsProviderUpdate`、`ToolsProviderHealthcheck`、`LogLevelFilter` 等 |
 | | **工具 → 核心 → Tailscale** | 左键单击对端 Peer 行（`ToolsTailnetPeerRow`）设为/切换 Exit Node；单击清除按钮（`ToolsTailnetClearExitButton`）清除 Exit Node |
@@ -128,12 +132,14 @@
 | **弹窗与滚动** | 左键单击弹窗按钮 / 遮罩区 | `ModalConfirm` / `ModalCancel` 执行确认或取消；单击弹窗外 `ModalBackdrop` 关闭弹窗（等价于 `Esc`） |
 | | 滚轮上/下（`ScrollUp` / `ScrollDown`） | 按鼠标所在 `ScrollRegion` 独立滚动对应栏（步长 3 行）；弹窗打开时阻断底层列表滚动 |
 
+悬停提示只在鼠标跨越可操作区域时更新。仪表盘的国旗与订阅导入分别对应 `ToggleExitFlag`、`ProfilesImportButton`。
+
 ### 命中优先级规则
 `HitMap` 在每帧渲染前清空并按绘制顺序追加 `(Rect, MouseTarget)`，命中与滚轮检测均**倒序遍历**：
 1. 弹窗/命令面板层（最顶层，包含全屏 `ModalBackdrop`，防止点穿或滚穿底层列表）；
 2. 页面标题区右侧胶囊按钮与二级子页返回按钮；
 3. 主工作区卡片、列表项与滚动容器；
-4. 左侧固定导航栏与底部快捷栏（`[ Ctrl+P 命令面板 ]`、`[ ? 帮助 ]`、`[ q 退出 ]`）。
+4. 宽屏侧栏或窄屏顶部导航与底部快捷栏（`[ Ctrl+P 命令面板 ]`、`[ ? 帮助 ]`、`[ q 退出 ]`）。
 
 ## 配置扩展与个性化
 

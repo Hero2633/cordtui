@@ -247,7 +247,10 @@ fn render_summary_card(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_
         if matches!(status.state, TailnetState::Running) {
             pills.push(HeaderPill {
                 label: format!("[ {} ]", t(lang, "登出", "Sign Out")),
-                style: theme::pill_badge_style(theme::DANGER, theme::BG_CARD_INNER),
+                style: theme::pill_badge_style(
+                    theme::colors().danger,
+                    theme::colors().bg_card_inner,
+                ),
                 target: MouseTarget::ToolsTailnetLogoutButton,
             });
         }
@@ -261,7 +264,7 @@ fn render_summary_card(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_
             format!("[ {} ]", t(lang, "OFF 启用", "OFF Enable"))
         },
         style: if enabled {
-            theme::pill_badge_style(theme::TEXT_ON_ACCENT, theme::SUCCESS)
+            theme::pill_badge_style(theme::colors().text_on_accent, theme::colors().success)
         } else {
             theme::pill_subtle_style()
         },
@@ -277,19 +280,22 @@ fn render_summary_card(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_
     let (state_text, st_fg, st_bg) = match cur_state {
         Some(st) => {
             let (fg, bg) = match st {
-                TailnetState::Running => (theme::TEXT_ON_ACCENT, theme::SUCCESS),
+                TailnetState::Running => (theme::colors().text_on_accent, theme::colors().success),
                 TailnetState::NeedsLogin | TailnetState::NeedsApproval | TailnetState::Starting => {
-                    (theme::TEXT_ON_ACCENT, theme::WARNING)
+                    (theme::colors().text_on_accent, theme::colors().warning)
                 }
-                TailnetState::Failed => (theme::TEXT_ON_ACCENT, theme::DANGER),
-                _ => (theme::TEXT_SECONDARY, theme::BG_CARD_INNER),
+                TailnetState::Failed => (theme::colors().text_on_accent, theme::colors().danger),
+                _ => (
+                    theme::colors().text_secondary,
+                    theme::colors().bg_card_inner,
+                ),
             };
             (tailnet_state_label(st, lang), fg, bg)
         }
         None => (
             t(lang, "加载中", "Loading"),
-            theme::TEXT_SECONDARY,
-            theme::BG_CARD_INNER,
+            theme::colors().text_secondary,
+            theme::colors().bg_card_inner,
         ),
     };
     frame.render_widget(
@@ -634,11 +640,11 @@ fn render_peers_panel(
                         theme::truncate_display(label, usize::from(row_rect.width)),
                         Style::default()
                             .fg(if is_online {
-                                theme::SUCCESS
+                                theme::colors().success
                             } else {
-                                theme::TEXT_MUTED
+                                theme::colors().text_muted
                             })
-                            .bg(theme::BG_CARD)
+                            .bg(theme::colors().bg_card)
                             .add_modifier(Modifier::BOLD),
                     ))
                     .style(theme::card_style()),
@@ -649,17 +655,17 @@ fn render_peers_panel(
                 let peer = &status.peers[*raw_idx];
                 let is_sel = *order_pos == selected;
                 let bg = if is_sel {
-                    theme::BG_ACTIVE_TINT
+                    theme::colors().bg_active_tint
                 } else {
-                    theme::BG_CARD_INNER
+                    theme::colors().bg_card_inner
                 };
-                let bg_style = Style::default().fg(theme::TEXT_PRIMARY).bg(bg);
+                let bg_style = Style::default().fg(theme::colors().text_primary).bg(bg);
                 frame.render_widget(Block::default().style(bg_style), row_rect);
                 hit_map.register(row_rect, MouseTarget::ToolsTailnetPeerRow(*order_pos));
 
                 if is_sel {
                     frame.render_widget(
-                        Block::default().style(Style::default().bg(theme::ACCENT)),
+                        Block::default().style(Style::default().bg(theme::colors().accent)),
                         Rect::new(row_rect.x, row_rect.y, 1, 1),
                     );
                 }
@@ -671,9 +677,9 @@ fn render_peers_panel(
                 }
                 let w = usize::from(cw);
                 let dot_color = if peer.online {
-                    theme::SUCCESS
+                    theme::colors().success
                 } else {
-                    theme::TEXT_MUTED
+                    theme::colors().text_muted
                 };
                 let exit_badge = if peer.exit_node {
                     " [EXIT] "
@@ -718,7 +724,7 @@ fn render_peers_panel(
                     Span::styled(
                         name,
                         Style::default()
-                            .fg(theme::TEXT_PRIMARY)
+                            .fg(theme::colors().text_primary)
                             .bg(bg)
                             .add_modifier(Modifier::BOLD),
                     ),
@@ -736,7 +742,7 @@ fn render_peers_panel(
                 spans.push(Span::styled(" ".repeat(gap), bg_style));
                 spans.push(Span::styled(
                     right_info,
-                    Style::default().fg(theme::TEXT_SECONDARY).bg(bg),
+                    Style::default().fg(theme::colors().text_secondary).bg(bg),
                 ));
                 frame.render_widget(
                     Paragraph::new(Line::from(spans)).style(bg_style),
@@ -913,17 +919,17 @@ fn render_settings_panel(
         let row_rect = Rect::new(list_area.x, y, list_area.width, 1);
         let is_sel = idx == selected;
         let bg = if is_sel {
-            theme::BG_ACTIVE_TINT
+            theme::colors().bg_active_tint
         } else {
-            theme::BG_CARD_INNER
+            theme::colors().bg_card_inner
         };
-        let bg_style = Style::default().fg(theme::TEXT_PRIMARY).bg(bg);
+        let bg_style = Style::default().fg(theme::colors().text_primary).bg(bg);
         frame.render_widget(Block::default().style(bg_style), row_rect);
         hit_map.register(row_rect, MouseTarget::ToolsTailnetSettingRow(idx));
 
         if is_sel {
             frame.render_widget(
-                Block::default().style(Style::default().bg(theme::ACCENT)),
+                Block::default().style(Style::default().bg(theme::colors().accent)),
                 Rect::new(row_rect.x, row_rect.y, 1, 1),
             );
         }
@@ -938,7 +944,7 @@ fn render_settings_panel(
             frame.render_widget(
                 Paragraph::new(Span::styled(
                     clear_lbl,
-                    theme::pill_badge_style(theme::DANGER, bg),
+                    theme::pill_badge_style(theme::colors().danger, bg),
                 )),
                 clear_rect,
             );
@@ -961,19 +967,22 @@ fn render_settings_panel(
 
         let val_style = if *highlight {
             Style::default()
-                .fg(theme::SUCCESS)
+                .fg(theme::colors().success)
                 .bg(bg)
                 .add_modifier(Modifier::BOLD)
         } else {
-            Style::default().fg(theme::TEXT_SECONDARY).bg(bg)
+            Style::default().fg(theme::colors().text_secondary).bg(bg)
         };
         let spans = vec![
-            Span::styled(label_str, Style::default().fg(theme::TEXT_PRIMARY).bg(bg)),
+            Span::styled(
+                label_str,
+                Style::default().fg(theme::colors().text_primary).bg(bg),
+            ),
             Span::styled(" ".repeat(gap), bg_style),
             Span::styled(val_str, val_style),
             Span::styled(
                 format!(" {}", icons::CHEVRON_RIGHT),
-                Style::default().fg(theme::TEXT_MUTED).bg(bg),
+                Style::default().fg(theme::colors().text_muted).bg(bg),
             ),
         ];
         frame.render_widget(
@@ -1053,11 +1062,11 @@ pub fn render_peer_detail_modal(
                 ),
                 Style::default()
                     .fg(if peer.online {
-                        theme::SUCCESS
+                        theme::colors().success
                     } else {
-                        theme::TEXT_MUTED
+                        theme::colors().text_muted
                     })
-                    .bg(theme::BG_MODAL),
+                    .bg(theme::colors().bg_modal),
             ),
         ]),
         Line::from(""),
@@ -1205,11 +1214,15 @@ fn detail_kv<'a>(label: &'a str, value: impl AsRef<str>) -> Line<'a> {
     Line::from(vec![
         Span::styled(
             format!("{label}: "),
-            Style::default().fg(theme::TEXT_MUTED).bg(theme::BG_MODAL),
+            Style::default()
+                .fg(theme::colors().text_muted)
+                .bg(theme::colors().bg_modal),
         ),
         Span::styled(
             value.as_ref().to_owned(),
-            Style::default().fg(theme::TEXT_PRIMARY).bg(theme::BG_MODAL),
+            Style::default()
+                .fg(theme::colors().text_primary)
+                .bg(theme::colors().bg_modal),
         ),
     ])
 }
@@ -1334,15 +1347,15 @@ pub fn render_edit_field_modal(
 
     let input_rect = Rect::new(inner.x, inner.y + 3, inner.width, 1);
     frame.render_widget(
-        Block::default().style(Style::default().bg(theme::BG_CARD_INNER)),
+        Block::default().style(Style::default().bg(theme::colors().bg_card_inner)),
         input_rect,
     );
     frame.render_widget(
         Paragraph::new(Span::styled(
             format!(" {display_val}_"),
             Style::default()
-                .fg(theme::TEXT_PRIMARY)
-                .bg(theme::BG_CARD_INNER),
+                .fg(theme::colors().text_primary)
+                .bg(theme::colors().bg_card_inner),
         )),
         input_rect,
     );
@@ -1417,8 +1430,8 @@ pub fn render_login_url_modal(
         Line::from(Span::styled(
             url.to_owned(),
             Style::default()
-                .fg(theme::ACCENT)
-                .bg(theme::BG_MODAL)
+                .fg(theme::colors().accent)
+                .bg(theme::colors().bg_modal)
                 .add_modifier(Modifier::BOLD),
         )),
     ];

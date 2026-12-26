@@ -944,6 +944,7 @@ pub enum Action {
     SetPalette(crate::preferences::Palette),
     CyclePalette,
     ToggleToday,
+    ToggleExitFlag,
     CheckRelease,
     ChooseShortcut(usize),
     BindShortcut(String),

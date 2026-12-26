@@ -1589,7 +1589,7 @@ async fn tools_grouped_menu_subpages_on_demand_logs_zero_one_zero_and_disabled_c
 }
 
 #[tokio::test]
-async fn profiles_three_col_import_validate_warnings_activate_and_command_palette() {
+async fn profiles_list_import_validate_warnings_activate_and_command_palette() {
     let backend = Arc::new(MockBackend::with_sample_data());
     let profiles = Arc::new(MockProfileStore::new());
     let config = TuiConfig::default();
@@ -1647,7 +1647,8 @@ async fn profiles_three_col_import_validate_warnings_activate_and_command_palett
     let mut terminal = Terminal::new(TestBackend::new(136, 32)).expect("TestBackend");
     let mut hit_map = HitMap::new();
     let prof_screen = render_test_frame(&mut terminal, &mut state, &mut hit_map);
-    assert_eq!(state.profiles.grid_columns, 3);
+    assert_eq!(state.profiles.grid_columns, 1);
+    assert!(hit_map.center_of(&MouseTarget::ProfileRow(0)).is_some());
     assert!(prof_screen.contains("WorkSub"));
     assert!(!prof_screen.contains("secret123"));
     assert!(
