@@ -90,7 +90,7 @@ pub(crate) fn render_pills_right(
 
 /// 顶层渲染入口：每帧先清空 `HitMap`，再按绘制顺序渲染并注册可点击区域。
 pub fn render(frame: &mut Frame<'_>, state: &mut AppState, hit_map: &mut HitMap) {
-    theme::with_palette(state.preferences.palette, || {
+    theme::with_palette(state.preferences.palette, state.modal.is_some(), || {
         render_frame(frame, state, hit_map)
     });
 }
@@ -147,7 +147,9 @@ fn render_frame(frame: &mut Frame<'_>, state: &mut AppState, hit_map: &mut HitMa
     render_bottom_bar(frame, bottom_area, state, hit_map);
 
     if state.modal.is_some() {
-        modals::render(frame, area, state, hit_map);
+        theme::with_palette(state.preferences.palette, false, || {
+            modals::render(frame, area, state, hit_map)
+        });
     }
 }
 

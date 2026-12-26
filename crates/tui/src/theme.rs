@@ -8,8 +8,19 @@ use ratatui::widgets::{Block, Padding};
 use crate::preferences::Palette;
 use std::cell::Cell;
 
-const fn rgb(hex: u32) -> Color {
-    Color::Rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
+const fn rgb(backdrop: bool, hex: u32) -> Color {
+    const fn channel(value: u8, backdrop: bool) -> u8 {
+        if backdrop {
+            (value as u16 * 45 / 100) as u8
+        } else {
+            value
+        }
+    }
+    Color::Rgb(
+        channel((hex >> 16) as u8, backdrop),
+        channel((hex >> 8) as u8, backdrop),
+        channel(hex as u8, backdrop),
+    )
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -39,6 +50,14 @@ pub struct Colors {
 
 impl Palette {
     pub const fn colors(self) -> Colors {
+        self.for_layer(false)
+    }
+
+    pub(crate) fn swatch(self) -> Colors {
+        self.for_layer(CURRENT.get().1)
+    }
+
+    const fn for_layer(self, backdrop: bool) -> Colors {
         // 按画布、导航、面板、内嵌、焦点和品牌色定义层次。语义色与组件样式共用同一组值。
         let [canvas, side, card, inner, selected, accent] = match self {
             Self::Obsidian => [0x101114, 0x1c1d24, 0x1d1e25, 0x272832, 0x32304e, 0xb4adff],
@@ -52,47 +71,47 @@ impl Palette {
         };
         let light = matches!(self, Self::Light);
         Colors {
-            bg_canvas: rgb(canvas),
-            bg_sidebar: rgb(side),
-            bg_card: rgb(card),
-            bg_card_inner: rgb(inner),
-            bg_active_tint: rgb(selected),
-            bg_divider: rgb(canvas),
-            bg_modal: rgb(inner),
-            bg_track: rgb(selected),
-            border_subtle: rgb(selected),
-            accent: rgb(accent),
-            accent_soft: rgb(selected),
-            text_primary: rgb(if light { 0x161f35 } else { 0xf4f5fb }),
-            text_secondary: rgb(if light { 0x394458 } else { 0xc6cbdb }),
-            text_muted: rgb(if light { 0x47516a } else { 0xafb6c6 }),
-            text_on_accent: rgb(if light { 0xffffff } else { 0x101114 }),
-            success: rgb(if light { 0x00623e } else { 0x88e2af }),
-            warning: rgb(if light { 0x814400 } else { 0xffcc79 }),
-            danger: rgb(if light { 0xa31d35 } else { 0xff958b }),
-            info: rgb(if light { 0x234f99 } else { 0x80c6ff }),
-            download: rgb(if light { 0x23539e } else { 0x75bfff }),
-            upload: rgb(if light { 0x006456 } else { 0x65e1d3 }),
+            bg_canvas: rgb(backdrop, canvas),
+            bg_sidebar: rgb(backdrop, side),
+            bg_card: rgb(backdrop, card),
+            bg_card_inner: rgb(backdrop, inner),
+            bg_active_tint: rgb(backdrop, selected),
+            bg_divider: rgb(backdrop, canvas),
+            bg_modal: rgb(backdrop, inner),
+            bg_track: rgb(backdrop, selected),
+            border_subtle: rgb(backdrop, selected),
+            accent: rgb(backdrop, accent),
+            accent_soft: rgb(backdrop, selected),
+            text_primary: rgb(backdrop, if light { 0x161f35 } else { 0xf4f5fb }),
+            text_secondary: rgb(backdrop, if light { 0x394458 } else { 0xc6cbdb }),
+            text_muted: rgb(backdrop, if light { 0x47516a } else { 0xafb6c6 }),
+            text_on_accent: rgb(backdrop, if light { 0xffffff } else { 0x101114 }),
+            success: rgb(backdrop, if light { 0x00623e } else { 0x88e2af }),
+            warning: rgb(backdrop, if light { 0x814400 } else { 0xffcc79 }),
+            danger: rgb(backdrop, if light { 0xa31d35 } else { 0xff958b }),
+            info: rgb(backdrop, if light { 0x234f99 } else { 0x80c6ff }),
+            download: rgb(backdrop, if light { 0x23539e } else { 0x75bfff }),
+            upload: rgb(backdrop, if light { 0x006456 } else { 0x65e1d3 }),
         }
     }
 }
 
 // 绘制同步执行且不会跨 await。限定在当前调用内，避免逐格替换颜色或污染另一终端。
 thread_local! {
-    static CURRENT: Cell<Colors> = const { Cell::new(Palette::Obsidian.colors()) };
+    static CURRENT: Cell<(Colors, bool)> = const { Cell::new((Palette::Obsidian.colors(), false)) };
 }
 pub fn colors() -> Colors {
-    CURRENT.get()
+    CURRENT.get().0
 }
 
-pub(crate) fn with_palette<R>(palette: Palette, draw: impl FnOnce() -> R) -> R {
-    struct Restore(Colors);
+pub(crate) fn with_palette<R>(palette: Palette, backdrop: bool, draw: impl FnOnce() -> R) -> R {
+    struct Restore((Colors, bool));
     impl Drop for Restore {
         fn drop(&mut self) {
             CURRENT.set(self.0);
         }
     }
-    let _restore = Restore(CURRENT.replace(palette.colors()));
+    let _restore = Restore(CURRENT.replace((palette.for_layer(backdrop), backdrop)));
     draw()
 }
 
@@ -746,6 +765,22 @@ mod tests {
     }
 
     #[test]
+    fn modal_and_underlying_swatches_use_independent_palettes() {
+        for palette in Palette::ALL {
+            with_palette(palette, true, || {
+                let underlay = colors();
+                assert_ne!(underlay, palette.colors());
+                assert_eq!(Palette::Light.swatch().bg_card, Color::Rgb(114, 114, 114));
+                with_palette(palette, false, || {
+                    assert_eq!(colors(), palette.colors());
+                    assert_eq!(Palette::Light.swatch(), Palette::Light.colors());
+                });
+                assert_eq!(colors(), underlay);
+            });
+        }
+    }
+
+    #[test]
     fn palettes_restore_after_nested_draws_and_keep_text_legible() {
         fn luma(c: Color) -> f64 {
             let Color::Rgb(r, g, b) = c else {
@@ -763,10 +798,10 @@ mod tests {
         }
         let initial = colors();
         for palette in Palette::ALL {
-            with_palette(palette, || {
+            with_palette(palette, false, || {
                 let c = colors();
                 assert_eq!(c, palette.colors());
-                with_palette(Palette::Light, || {
+                with_palette(Palette::Light, false, || {
                     assert_eq!(title_style().fg, Some(Palette::Light.colors().accent))
                 });
                 assert_eq!(card_style().bg, Some(c.bg_card));

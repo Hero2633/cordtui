@@ -20,7 +20,6 @@ pub fn render(frame: &mut Frame<'_>, full_area: Rect, state: &mut AppState, hit_
     let Some(modal) = &state.modal else {
         return;
     };
-    dim_backdrop(frame, full_area);
     let lang = state.language;
 
     let mut detail_offset = None;
@@ -477,28 +476,6 @@ pub(crate) fn centered_rect(area: Rect, percent_x: u16, height: u16) -> Rect {
     let x = area.x + area.width.saturating_sub(w) / 2;
     let y = area.y + area.height.saturating_sub(h) / 2;
     Rect::new(x, y, w, h)
-}
-
-/// 对弹窗底层画面做柔和暗化遮罩（仅压暗 RGB 亮度，不改动任何字符，零违禁符号风险）。
-fn dim_backdrop(frame: &mut Frame<'_>, area: Rect) {
-    let dim_color = |color: Color| -> Color {
-        match color {
-            Color::Rgb(r, g, b) => Color::Rgb(
-                ((u16::from(r) * 45) / 100) as u8,
-                ((u16::from(g) * 45) / 100) as u8,
-                ((u16::from(b) * 45) / 100) as u8,
-            ),
-            _ => theme::colors().bg_sidebar,
-        }
-    };
-    let buf = frame.buffer_mut();
-    for y in area.y..area.y.saturating_add(area.height) {
-        for x in area.x..area.x.saturating_add(area.width) {
-            let cell = &mut buf[(x, y)];
-            cell.set_bg(dim_color(cell.bg));
-            cell.set_fg(dim_color(cell.fg));
-        }
-    }
 }
 
 /// 绘制无边框浮起弹窗底座 + 顶部标题色条，返回正文区矩形。

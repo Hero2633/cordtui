@@ -1625,7 +1625,7 @@ fn render_theme_info(frame: &mut Frame<'_>, area: Rect, state: &AppState, hits: 
         if card.width < 12 || card.height == 0 {
             continue;
         }
-        let colors = palette.colors();
+        let colors = palette.swatch();
         let applied = prefs.palette == palette;
         let focused = state.tools.theme_cursor == Some(i);
         let bg = if focused || applied {
