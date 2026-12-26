@@ -1590,6 +1590,15 @@ async fn node_sync_preview_is_exact_read_only_and_never_moves_existing_bindings(
         records.to_string()
     );
     assert_eq!(fs::read_to_string(&local).expect("yaml"), yaml);
+    store
+        .save_selection("Route", cordtui_domain::ProxyGroupType::Selector, "fixed")
+        .await
+        .expect("select");
+    let same = store
+        .node_sync_view("local", Some(vec!["b".into()]))
+        .await
+        .expect("after selection");
+    assert_eq!(same.version, remove.version);
     fs::write(b, "proxies: [{name: changed}]").expect("modify");
     let newer = store
         .node_sync_view("local", Some(vec!["b".into()]))

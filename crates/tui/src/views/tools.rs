@@ -1871,7 +1871,7 @@ fn render_keybindings(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_m
             Line::from(
                 "  代理页:   [/] 切组 | L 定位当前节点 | t/T 测速 | s 排序 | / 搜索 | u 取消固定",
             ),
-            Line::from("  配置页:   Enter 激活 | a 导入 | u/U 更新 | v 校验 | d 删除"),
+            Line::from("  配置页:   Enter 激活 | a 导入 | n 节点同步 | u/U 更新 | v 校验 | d 删除"),
             Line::from(
                 "  请求页:   h/l 连接/HTTP/DNS | n 发起DNS查询 | x/X 断开 | s 排序 | Space 暂停",
             ),
@@ -1897,7 +1897,7 @@ fn render_keybindings(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_m
                 "  Proxies:   [/] Group | L Locate active | t/T Test | s Sort | / Filter | u Unfix",
             ),
             Line::from(
-                "  Profiles:  Enter Activate | a Import | u/U Update | v Validate | d Delete",
+                "  Profiles:  Enter Activate | a Import | n Sync | u/U Update | v Validate | d Delete",
             ),
             Line::from(
                 "  Requests:  h/l Conn/HTTP/DNS | n DNS Query | x/X Close | s Sort | Space Pause",

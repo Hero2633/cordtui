@@ -3,6 +3,7 @@ pub mod backup;
 pub mod config_overrides;
 pub mod mitm;
 pub mod modals;
+mod node_sync;
 pub mod overview;
 pub mod overview_modals;
 pub mod profile_modals;

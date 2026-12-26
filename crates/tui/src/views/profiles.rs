@@ -344,33 +344,33 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map: 
         if inner.height >= 2 {
             let row2_y = inner.y + 1;
             let is_remote = entry.source_url.is_some();
-            let upd_lbl = format!(" {} ", t(lang, "更新", "Update"));
+            let (upd_lbl, target) = if is_remote {
+                (
+                    t(lang, " 更新 ", " Update "),
+                    MouseTarget::ProfileCardUpdate(abs_idx),
+                )
+            } else {
+                (
+                    t(lang, " n 节点同步 ", " n Node sync "),
+                    MouseTarget::ProfileNodeSync(abs_idx),
+                )
+            };
             let val_lbl = format!(" {} ", t(lang, "校验", "Validate"));
             let del_lbl = format!(" {} ", t(lang, "删除", "Delete"));
-            let uw = if is_remote {
-                theme::display_width(&upd_lbl) as u16
-            } else {
-                0
-            };
+            let uw = theme::display_width(upd_lbl) as u16;
             let vw = theme::display_width(&val_lbl) as u16;
             let dw = theme::display_width(&del_lbl) as u16;
-            let btns_w = if is_remote {
-                uw + vw + dw + 2
-            } else {
-                vw + dw + 1
-            };
+            let btns_w = uw + vw + dw + 2;
 
             let left_w = if inner.width > btns_w + 4 {
                 let mut bx = inner.x + inner.width - btns_w;
-                if is_remote {
-                    let r_upd = Rect::new(bx, row2_y, uw, 1);
-                    frame.render_widget(
-                        Paragraph::new(Span::styled(upd_lbl, theme::pill_subtle_style())),
-                        r_upd,
-                    );
-                    hit_map.register(r_upd, MouseTarget::ProfileCardUpdate(abs_idx));
-                    bx += uw + 1;
-                }
+                let r_upd = Rect::new(bx, row2_y, uw, 1);
+                frame.render_widget(
+                    Paragraph::new(Span::styled(upd_lbl, theme::pill_subtle_style())),
+                    r_upd,
+                );
+                hit_map.register(r_upd, target);
+                bx += uw + 1;
                 let r_val = Rect::new(bx, row2_y, vw, 1);
                 let r_del = Rect::new(bx + vw + 1, row2_y, dw, 1);
                 frame.render_widget(

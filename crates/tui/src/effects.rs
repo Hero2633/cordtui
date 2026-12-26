@@ -65,6 +65,7 @@ enum Read {
     Proxies,
     Profiles,
     Deletion,
+    NodeSync,
     Settings,
     Overrides,
     Runtime,
@@ -87,6 +88,7 @@ pub struct EffectExecutor {
     streams: Arc<Mutex<StreamRegistry>>,
     preference_writer: std::sync::OnceLock<PreferenceWriter>,
     control_writer: std::sync::OnceLock<ControlWriter>,
+    downloads: std::sync::OnceLock<ControlWriter>,
     reads: Mutex<std::collections::HashMap<Read, JoinHandle<()>>>,
 }
 
@@ -106,6 +108,7 @@ impl EffectExecutor {
             root_cancel: CancellationToken::new(),
             preference_writer: Default::default(),
             control_writer: Default::default(),
+            downloads: Default::default(),
             reads: Default::default(),
             streams: Arc::new(Mutex::new(StreamRegistry::default())),
         }
@@ -169,17 +172,15 @@ impl EffectExecutor {
 
     // 关闭最后一个发送端后，watch 仍会交付未处理的最终快照。
     pub(crate) async fn finish_preferences(mut self) -> std::io::Result<()> {
-        let writes = self
-            .control_writer
-            .take()
-            .map(|ControlWriter { task, .. }| task);
+        let writes = [self.control_writer.take(), self.downloads.take()]
+            .map(|writer| writer.map(|ControlWriter { task, .. }| task));
         if let Some(PreferenceWriter { send, task }) = self.preference_writer.take() {
             drop(send);
             task.await
                 .map_err(std::io::Error::other)?
                 .map_err(std::io::Error::other)?;
         }
-        if let Some(task) = writes {
+        for task in writes.into_iter().flatten() {
             tokio::time::timeout(std::time::Duration::from_secs(3), task)
                 .await
                 .map_err(|_| {
@@ -204,7 +205,16 @@ impl EffectExecutor {
 
     // 按操作顺序提交。多个独立 spawn 的调度顺序不能用来判断用户最后选择了哪个节点。
     fn write(&self, op: impl Future<Output = ()> + Send + 'static) {
-        let writer = self.control_writer.get_or_init(|| {
+        if !Self::enqueue(&self.control_writer, op) {
+            let _ = self.event_tx.try_send(BackendEvent::ControlQueueFull);
+        }
+    }
+
+    fn enqueue(
+        queue: &std::sync::OnceLock<ControlWriter>,
+        op: impl Future<Output = ()> + Send + 'static,
+    ) -> bool {
+        let writer = queue.get_or_init(|| {
             let (tx, mut rx) = mpsc::channel::<ControlOperation>(32);
             let task = tokio::spawn(async move {
                 while let Some(op) = rx.recv().await {
@@ -213,9 +223,7 @@ impl EffectExecutor {
             });
             ControlWriter { tx, task }
         });
-        if writer.tx.try_send(Box::pin(op)).is_err() {
-            let _ = self.event_tx.try_send(BackendEvent::ControlQueueFull);
-        }
+        writer.tx.try_send(Box::pin(op)).is_ok()
     }
 
     /// 非阻塞派发一批副作用指令。
@@ -488,6 +496,33 @@ impl EffectExecutor {
             }
             Effect::UpdateProfile { id } => self.update_profiles(vec![id]),
             Effect::UpdateAllRemoteProfiles { ids } => self.update_profiles(ids),
+            Effect::NodeSync(request) => {
+                use crate::node_sync::Operation;
+                let serial = request.serial;
+                let write = matches!(&request.op, Operation::Save(_) | Operation::Run(_));
+                let store = self.profiles.clone();
+                let tx = self.event_tx.clone();
+                let op = async move {
+                    let result = match store {
+                        Some(store) => request.perform(store.as_ref()).await,
+                        None => Err(BackendError::Unsupported("ProfileStore")),
+                    };
+                    let _ = tx.send(BackendEvent::NodeSync { serial, result }).await;
+                };
+                if !write {
+                    self.latest(Read::NodeSync, op);
+                } else if !Self::enqueue(&self.control_writer, op) {
+                    let tx = self.event_tx.clone();
+                    self.latest(Read::NodeSync, async move {
+                        let result = Err(BackendError::Rejected {
+                            status: None,
+                            code: Some("queue_full".into()),
+                            message: "Control queue full".into(),
+                        });
+                        let _ = tx.send(BackendEvent::NodeSync { serial, result }).await;
+                    });
+                }
+            }
             Effect::CheckProfileDeletion { id } => {
                 if let Some(store) = self.profiles.as_ref().map(Arc::clone) {
                     let tx = self.event_tx.clone();
@@ -1431,10 +1466,13 @@ impl EffectExecutor {
     fn update_profiles(&self, ids: Vec<String>) {
         if let Some(store) = self.profiles.as_ref().map(Arc::clone) {
             let tx = self.event_tx.clone();
-            self.write(async move {
+            // 下载期间仍需允许用户在同一客户端暂停同步。守护进程提交时复查关联。
+            if !Self::enqueue(&self.downloads, async move {
                 let result = store.update_profiles(&ids).await;
                 let _ = tx.send(BackendEvent::ProfilesUpdated(result)).await;
-            });
+            }) {
+                let _ = self.event_tx.try_send(BackendEvent::ControlQueueFull);
+            }
         }
     }
 

@@ -213,6 +213,9 @@ pub fn command_description(id: CommandId, lang: UiLanguage) -> &'static str {
         (CommandId::SysProxyToggle, UiLanguage::ZhCn) => "切换系统代理开关状态",
         (CommandId::DelayGroup, UiLanguage::ZhCn) => "并发测试当前策略组全部节点延迟",
         (CommandId::ProfileReload, UiLanguage::ZhCn) => "重建并热重载当前激活配置",
+        (CommandId::ProfileNodeSync, lang) => {
+            t(lang, "同步本地配置节点", "Sync local profile nodes")
+        }
         (CommandId::ProfileUpdateAll, UiLanguage::ZhCn) => "更新全部远程订阅配置",
         (CommandId::CacheFlushDns, UiLanguage::ZhCn) => "清理内核 DNS 缓存",
         (CommandId::CacheFlushFakeip, UiLanguage::ZhCn) => "清理内核 Fake-IP 缓存",
@@ -262,7 +265,7 @@ pub fn bottom_hint(tab: Tab, tools_subpage: ToolsSubpage, lang: UiLanguage) -> &
             "单击切换  点延迟单测  [/] 切组  p 组菜单  v 视图  d 密度  c 卡片  H 隐超时  T 组测"
         }
         (Tab::Profiles, _, UiLanguage::ZhCn) => {
-            "Enter 激活  a 导入  e 编辑  p 预览  x 导出  K/J 排序  u 更新  v 校验  d 删除"
+            "Enter 激活  a 导入  n 同步  e 编辑  p 预览  x 导出  K/J 排序  u 更新  v 校验  d 删除"
         }
         (Tab::Requests, _, UiLanguage::ZhCn) => {
             "h/l 连接/HTTP/DNS  Enter/i 详情  n DNS查询  / 过滤  Space 暂停  x 断开  X 全断"
@@ -316,7 +319,7 @@ pub fn bottom_hint(tab: Tab, tools_subpage: ToolsSubpage, lang: UiLanguage) -> &
             "Click Switch  Click Delay Test  [/] Group  p Picker  v View  d Density  c Card  H HideTO"
         }
         (Tab::Profiles, _, UiLanguage::EnUs) => {
-            "Enter Act  a Import  e Edit  p Preview  x Export  K/J Move  u Upd  v Val  d Del"
+            "Enter Act  a Import  n Sync  e Edit  p Preview  x Export  K/J Move  u Upd  v Val  d Del"
         }
         (Tab::Requests, _, UiLanguage::EnUs) => {
             "h/l Conn/HTTP/DNS  Enter/i Detail  n DNS Query  / Filter  Space Pause  x Close  X All"

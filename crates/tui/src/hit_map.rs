@@ -139,6 +139,8 @@ pub enum MouseTarget {
     ProfilesValidateButton,
     ProfileRow(usize),
     ProfileActivate(usize),
+    ProfileNodeSync(usize),
+    NodeSync(crate::node_sync::NodeAction),
     ProfileCardUpdate(usize),
     ProfileCardValidate(usize),
     ProfileCardDelete(usize),
@@ -382,6 +384,7 @@ impl HitMap {
                 }
                 MouseTarget::ProfileRow(_)
                 | MouseTarget::ProfileActivate(_)
+                | MouseTarget::ProfileNodeSync(_)
                 | MouseTarget::ProfileCardUpdate(_)
                 | MouseTarget::ProfileCardValidate(_)
                 | MouseTarget::ProfileCardDelete(_) => return Some(ScrollRegion::Profiles),

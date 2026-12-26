@@ -25,6 +25,9 @@ pub fn render(frame: &mut Frame<'_>, full_area: Rect, state: &mut AppState, hit_
 
     let mut detail_offset = None;
     match modal {
+        ModalState::NodeSync(dialog) => {
+            super::node_sync::render(frame, full_area, dialog, lang, hit_map)
+        }
         ModalState::CommandPalette { query, selected } => {
             render_command_palette(frame, full_area, query, *selected, state, hit_map);
         }
@@ -772,7 +775,9 @@ fn render_help_modal(
             Line::from(
                 "  代理页:   [/] 切组 | 方向键/hjkl 移动 | L 定位 | Enter 切换 | t/T 测速 | s 排序 | u 取消固定",
             ),
-            Line::from("  配置页:   Enter 激活 | a 导入 | u 更新 | U 全部更新 | v 校验 | d 删除"),
+            Line::from(
+                "  配置页:   Enter 激活 | a 导入 | n 节点同步 | u 更新 | U 全部更新 | v 校验 | d 删除",
+            ),
             Line::from(
                 "  请求页:   h/l 连接与DNS | n DNS查询 | x/X 断开 | s 排序 | Space 暂停 | / 过滤",
             ),
@@ -800,7 +805,7 @@ fn render_help_modal(
                 "  Proxies:   [/] Group | Arrows/hjkl Move | L Locate | Enter Select | t/T Delay | s Sort | u Unfix",
             ),
             Line::from(
-                "  Profiles:  Enter Activate | a Import | u Update | U All | v Validate | d Delete",
+                "  Profiles:  Enter Activate | a Import | n Sync | u Update | U All | v Validate | d Delete",
             ),
             Line::from(
                 "  Requests:  h/l Conn/DNS | n DNS Query | x/X Close | s Sort | Space Pause | / Filter",

@@ -1,6 +1,7 @@
 //! TEA 状态机（`AppState`）与纯归约函数（`reduce` / `apply_backend_event`）。
 //! 本模块不做任何网络或终端 I/O，所有异步操作均以 `Vec<Effect>` 返回。
 
+mod node_sync;
 mod palette;
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
@@ -650,6 +651,7 @@ pub struct AppState {
     pub overview: OverviewState,
     pub proxies: ProxiesState,
     pub profiles: ProfilesState,
+    node_sync_serial: u64,
     pub connections: ConnectionsState,
     pub requests: RequestsState,
     pub dns_records: VecDeque<DnsQueryRecord>,
@@ -705,6 +707,7 @@ impl AppState {
             terminal_size: (120, 36),
             overview: OverviewState::new(config),
             proxies: ProxiesState::from(&config.preferences.proxies),
+            node_sync_serial: 0,
             profiles: ProfilesState {
                 store_available: has_profile_store,
                 grid_columns: 3,
@@ -1000,6 +1003,9 @@ impl AppState {
     /// 判断当前是否处于文本编辑态（搜索输入或文本弹窗），用于屏蔽单键快捷操作。
     pub fn is_text_input_active(&self) -> bool {
         if let Some(modal) = &self.modal {
+            if let ModalState::NodeSync(dialog) = modal {
+                return dialog.cursor.searching;
+            }
             return matches!(
                 modal,
                 ModalState::CommandPalette { .. }
@@ -1201,6 +1207,11 @@ impl AppState {
                 } else {
                     self.modal = Some(ModalState::Help { scroll: 0 });
                 }
+            }
+            Action::DismissOverlay | Action::ModalCancel
+                if matches!(self.modal, Some(ModalState::NodeSync(_))) =>
+            {
+                self.node_action(crate::node_sync::NodeAction::Back, &mut effects);
             }
             Action::DismissOverlay => {
                 if self.modal.is_some() {
@@ -1477,7 +1488,10 @@ impl AppState {
             }
             Action::Paste(text) if self.is_text_input_active() => {
                 let text = text.replace("\r\n", "\n").replace('\r', "\n");
-                if let Some(ModalState::EditOverridesYaml { content, error, .. }) = &mut self.modal
+                if let Some(ModalState::NodeSync(dialog)) = &mut self.modal {
+                    dialog.paste(&text);
+                } else if let Some(ModalState::EditOverridesYaml { content, error, .. }) =
+                    &mut self.modal
                 {
                     if content.len().saturating_add(text.len()) > 65536
                         || text.chars().any(|c| c.is_control() && c != '\n')
@@ -1853,6 +1867,8 @@ impl AppState {
                     });
                 }
             }
+            Action::OpenNodeSync(index) => self.open_node_sync(index, &mut effects),
+            Action::NodeSync(action) => self.node_action(action, &mut effects),
             Action::SelectProfile { index, activate } => {
                 let len = self.profiles.filtered_entries().len();
                 if index < len {
@@ -3904,6 +3920,10 @@ impl AppState {
         match event {
             BackendEvent::ConfigChanged => {
                 effects.push(Effect::RefreshConfig);
+                if let Some(ModalState::NodeSync(dialog)) = &mut self.modal {
+                    dialog.needs_refresh = true;
+                    self.refresh_node_sync(&mut effects);
+                }
                 if self.active_tab == Tab::Tools
                     && !self.tools.config_overrides_dirty
                     && !self.tools.config_overrides_saving
@@ -4131,6 +4151,9 @@ impl AppState {
                     UiLanguage::ZhCn => format!("加载配置列表失败：{err}"),
                     UiLanguage::EnUs => format!("Failed to load profiles: {err}"),
                 }));
+            }
+            BackendEvent::NodeSync { serial, result } => {
+                self.receive_node_sync(serial, result, &mut effects);
             }
             BackendEvent::ProfileImported(Ok(entry)) => {
                 let name = entry.name.clone();
@@ -6387,6 +6410,9 @@ impl AppState {
     fn move_cursor(&mut self, delta: isize) {
         if let Some(modal) = &mut self.modal {
             match modal {
+                ModalState::NodeSync(dialog) => {
+                    dialog.input(crate::node_sync::NodeAction::Move(delta), self.language);
+                }
                 ModalState::CommandPalette { selected, .. } => {
                     let count = self.palette.len();
                     shift_index(selected, count, delta);
@@ -7495,6 +7521,9 @@ impl AppState {
             return;
         };
         match modal {
+            ModalState::NodeSync(_) => {
+                self.node_action(crate::node_sync::NodeAction::Open, effects)
+            }
             ModalState::Help { .. }
             | ModalState::TrafficItemDetail { .. }
             | ModalState::ValidationWarnings { .. }
@@ -8334,6 +8363,7 @@ impl AppState {
                     )));
                 }
             }
+            CommandId::ProfileNodeSync => self.open_node_sync(None, effects),
             CommandId::ProfileUpdateAll => self.trigger_update_all_profiles(effects),
             CommandId::CacheFlushDns => {
                 self.status = Some(StatusMessage::info(t(

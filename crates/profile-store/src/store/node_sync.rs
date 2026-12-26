@@ -391,7 +391,9 @@ impl FileProfileStore {
 }
 
 fn fingerprint(record: &StoredProfileRecord, yaml: &str) -> Result<String, ProfileStoreError> {
-    let metadata = serde_json::to_vec(record).map_err(|_| invalid("Invalid profile record"))?;
+    // 选组只改变独立的手选偏好。提交关联时在最新索引上合并，切换线路不应令预览过期。
+    let metadata = serde_json::to_vec(&(&record.entry, &record.extension, &record.node_sync))
+        .map_err(|_| invalid("Invalid profile record"))?;
     Ok(compute_sha256_hex(&metadata) + &compute_sha256_hex(yaml.as_bytes()))
 }
 

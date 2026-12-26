@@ -554,6 +554,7 @@ impl ProxyCardSize {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ModalState {
+    NodeSync(Box<crate::node_sync::Dialog>),
     CommandPalette {
         query: String,
         selected: usize,
@@ -770,6 +771,7 @@ pub enum CommandId {
     SysProxyToggle,
     DelayGroup,
     ProfileReload,
+    ProfileNodeSync,
     ProfileUpdateAll,
     CacheFlushDns,
     CacheFlushFakeip,
@@ -905,6 +907,12 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         name: "profile reload",
         description: "Rebuild and reload active profile",
         keywords: "profile reload config chongzai 重载 配置",
+    },
+    CommandSpec {
+        id: CommandId::ProfileNodeSync,
+        name: "profile node-sync",
+        description: "Sync local nodes from subscriptions",
+        keywords: "profile nodes sync link local subscription 节点同步 本地配置 关联 来源",
     },
     CommandSpec {
         id: CommandId::ProfileUpdateAll,
@@ -1091,6 +1099,8 @@ pub enum Action {
     },
 
     // Profiles 专属
+    OpenNodeSync(Option<usize>),
+    NodeSync(crate::node_sync::NodeAction),
     OpenImportProfileModal {
         prefer_local_file: bool,
     },
@@ -1335,6 +1345,10 @@ pub enum BackendEvent {
     ProfilesLoaded(Result<Vec<ProfileEntry>, BackendError>),
     ProfileImported(Result<ProfileEntry, BackendError>),
     ProfilesUpdated(Result<cordtui_domain::ProfileUpdateBatch, BackendError>),
+    NodeSync {
+        serial: u64,
+        result: Result<crate::node_sync::Response, BackendError>,
+    },
     ProfileDeletionChecked {
         id: String,
         result: Result<Option<cordtui_domain::NodeSyncImpact>, BackendError>,
@@ -1535,6 +1549,7 @@ pub enum Effect {
         name: String,
         path: String,
     },
+    NodeSync(crate::node_sync::Request),
     UpdateProfile {
         id: String,
     },

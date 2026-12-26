@@ -138,6 +138,7 @@ impl Audit {
         let mut extra = base.profiles.entries[0].clone();
         extra.id = "second".into();
         extra.active = false;
+        extra.source_url = None;
         base.profiles.entries.push(extra);
         base.logs.push(LogEntry {
             level: LogLevel::Warning,
@@ -166,8 +167,46 @@ impl Audit {
                     self.screen(s, size);
                 }
                 Tab::Profiles => {
+                    use cordtui_domain::{NodeBinding, NodeSource, NodeSyncView};
+                    use cordtui_tui::node_sync::{NodeAction, Response};
+                    let mut local = s.clone();
                     s.reduce(Action::OpenEditProfileModal);
                     self.screen(s, size);
+                    let serial = local
+                        .reduce(Action::OpenNodeSync(Some(1)))
+                        .into_iter()
+                        .find_map(|effect| {
+                            if let Effect::NodeSync(r) = effect {
+                                Some(r.serial)
+                            } else {
+                                None
+                            }
+                        })
+                        .unwrap();
+                    let mut view = NodeSyncView {
+                        id: "second".into(),
+                        local_nodes: vec!["Alias".into(), "Local".into()],
+                        ..Default::default()
+                    };
+                    let source = NodeSource {
+                        id: local.profiles.entries[0].id.clone(),
+                        name: "Source".into(),
+                    };
+                    view.sync.sources.push(source.id.clone());
+                    view.edit_binding(
+                        "Alias",
+                        Some(NodeBinding::new(source.id.clone(), "Remote".into())),
+                    );
+                    local.apply_backend_event(BackendEvent::NodeSync {
+                        serial,
+                        result: Ok(Response::Load(view, vec![source])),
+                    });
+                    self.screen(local.clone(), size);
+                    local.reduce(Action::NodeSync(NodeAction::Unlink));
+                    self.screen(local.clone(), size);
+                    local.reduce(Action::NodeSync(NodeAction::Back));
+                    local.reduce(Action::NodeSync(NodeAction::Sources));
+                    self.screen(local, size);
                 }
                 Tab::Requests => {
                     s.connections

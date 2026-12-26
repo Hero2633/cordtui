@@ -116,6 +116,46 @@ pub fn map_key_event(state: &AppState, key: KeyEvent) -> Action {
 
 fn map_modal_key(modal: &ModalState, key: KeyEvent) -> Action {
     match modal {
+        ModalState::NodeSync(dialog) => {
+            use crate::node_sync::NodeAction::*;
+            Action::NodeSync(match key.code {
+                KeyCode::Esc => Back,
+                KeyCode::Enter => Open,
+                KeyCode::Up => Move(-1),
+                KeyCode::Down => Move(1),
+                KeyCode::PageUp => Move(-8),
+                KeyCode::PageDown => Move(8),
+                KeyCode::Home => Home,
+                KeyCode::End => End,
+                KeyCode::Backspace => Erase,
+                KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => Clear,
+                KeyCode::Char(_)
+                    if key
+                        .modifiers
+                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                {
+                    return Action::Noop;
+                }
+                KeyCode::Char(c) if dialog.cursor.searching => Text(c),
+                KeyCode::Tab | KeyCode::BackTab | KeyCode::Right | KeyCode::Left => Focus,
+                KeyCode::Char('y') if dialog.confirming => Confirm,
+                KeyCode::Char('n') if dialog.confirming => Back,
+                KeyCode::Char('j') => Move(1),
+                KeyCode::Char('k') => Move(-1),
+                KeyCode::Char('K') => Promote,
+                KeyCode::Char('J') => Demote,
+                KeyCode::Char(' ') => Toggle,
+                KeyCode::Char('p') => Pause,
+                KeyCode::Char('u') => One,
+                KeyCode::Char('U') => All,
+                KeyCode::Char('a') => Sources,
+                KeyCode::Char('d') => Unlink,
+                KeyCode::Char('/') => Search,
+                KeyCode::Char('s') => Apply,
+                KeyCode::Char('r') => Reload,
+                _ => return Action::Noop,
+            })
+        }
         ModalState::CommandPalette { .. }
             if matches!(key.code, KeyCode::Tab | KeyCode::BackTab) =>
         {
@@ -422,6 +462,7 @@ fn map_page_specific_key(state: &AppState, key: KeyEvent) -> Action {
             _ => Action::Noop,
         },
         Tab::Profiles => match key.code {
+            KeyCode::Char('n') => Action::OpenNodeSync(Some(state.profiles.selected)),
             KeyCode::Char('a') => Action::OpenImportProfileModal {
                 prefer_local_file: false,
             },
@@ -783,6 +824,8 @@ pub fn map_mouse_event(
                 },
                 MouseTarget::ProfilesUpdateAllButton => Action::UpdateAllProfiles,
                 MouseTarget::ProfilesValidateButton => Action::ValidateSelectedProfile,
+                MouseTarget::NodeSync(action) => Action::NodeSync(*action),
+                MouseTarget::ProfileNodeSync(index) => Action::OpenNodeSync(Some(*index)),
                 MouseTarget::ProfileActivate(index) => Action::SelectProfile {
                     index: *index,
                     activate: true,
