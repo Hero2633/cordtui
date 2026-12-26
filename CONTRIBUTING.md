@@ -4,7 +4,7 @@
 
 ## 开发流程
 
-1. 从 `main` 切出特性或修复分支：
+1. 一般变更从 `main` 切分支。Phase 5 集成期间，设计任务从 `feat/modern-tui` 切出，按[阶段入口](docs/design/README.md)选择下一个任务并回到集成分支。可用分支名包括
    - `feat/<short-name>`
    - `fix/<short-name>`
    - `docs/<short-name>`
@@ -18,6 +18,10 @@
    cargo test --workspace
    ```
 4. 确认变更中不含任何本机绝对路径、用户名、邮箱、真实订阅 URL 或密钥。
+
+## TUI 设计变更
+
+先读[项目 Skill](.agents/skills/cordtui-design/SKILL.md)，按[功能矩阵](docs/design/baseline.md)复现相关任务，保存修改前的脱敏基线。对照[设计规范](docs/design/system.md)实施，按[评审表](docs/design/acceptance.md)交付前后图、按键和鼠标路径、资源成本及未验证项。选型和样板页两个决策点按[路线图](docs/roadmap.md)记录。验收后在同一提交更新任务状态和 AGENTS.md。
 
 ## Commit 规范
 

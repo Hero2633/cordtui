@@ -7,7 +7,8 @@
 - **项目名称**：`cordtui`（独立开源项目，`GPL-3.0-or-later`，与 Concord 及 FlClash 官方无隶属关系）。
 - **目标场景**：无头 Linux Server 终端代理客户端（Rust + `ratatui` + `crossterm` + `tokio`），驱动上游 Concord 内核，提供键盘快捷键 + 鼠标点击/滚轮 + 命令面板体验。
 - **单一架构**：`systemd` 托管 `cordd` 守护进程，经 Concord 原生 IPC / JSON-RPC 2.0 驱动受托管 `concord` 子进程，并通过 `/run/cordtui/ctl.sock` Unix Socket 向 `cordtui` 终端客户端提供控制面（零配置开箱即用、内置订阅定时更新、24h 持久化流量账本、实时 DNS 流、精确内核运行时长、引擎热启停、原生探针、MITM 与 Tailnet）。
-- **当前阶段**：Phase 4 的 FC-1 至 FC-12 已实现。常规设置位于「工具 → 设置 → 常规」，配置扩展使用单条配置的 YAML 编辑器。已交付范围以[路线图](docs/roadmap.md)与[差距矩阵第九节](docs/flclash-parity-gaps.md)为准，操作说明见[用户指南](docs/user-guide.md)。
+- **当前阶段**：Phase 5 准备完成，`feat/modern-tui` 从 UI-5.07～09 开始。先做三套独立原型，UI-5.10 待用户选型，仪表盘与代理完成后再次确认。详见[接手说明](docs/design/README.md)。
+- **稳定基线**：Phase 4 的 FC-1 至 FC-12 已实现。常规设置位于「工具 → 设置 → 常规」，配置扩展使用单条配置的 YAML 编辑器。已交付范围以[路线图](docs/roadmap.md)与[差距矩阵第九节](docs/flclash-parity-gaps.md)为准，操作说明见[用户指南](docs/user-guide.md)。
 
 ## 2. 新 Agent 按需阅读路径
 
@@ -17,6 +18,7 @@
 | 调整模块边界 / 依赖 / 守护进程架构 | [docs/architecture.md](docs/architecture.md) |
 | 编写具体 Crate / 状态机 / 测试 | [docs/implementation.md](docs/implementation.md) |
 | 对接 Concord 原生 IPC 与 `cordd` `ctl.sock` | [docs/concord-protocol.md](docs/concord-protocol.md) |
+| Phase 5 视觉、交互、渲染性能与验收 | 使用 [$cordtui-design](.agents/skills/cordtui-design/SKILL.md)，无法自动发现时直接读取。打开[设计入口](docs/design/README.md)并按任务读取规范与验收方法。 |
 | 实现 TUI 页面 / 快捷键 / 鼠标交互 | [docs/keybindings.md](docs/keybindings.md) |
 | 安装部署 / CLI 子命令 / FAQ | [docs/user-guide.md](docs/user-guide.md) |
 | 补齐 FlClash 对标功能 / 确认 UI 缺失项 | [docs/flclash-parity-gaps.md](docs/flclash-parity-gaps.md) |
@@ -58,6 +60,7 @@ crates/
 - **按需订阅与有界缓存**：连接流、`dns.watch`、日志流与 `mesh.watch` 仅在对应页面或子页激活时按需订阅，切离页面立即取消（经 `$/cancel` 退订内核流）；日志缓冲使用固定容量 `VecDeque`（默认 2000 条）。
 - **键盘与鼠标一等公民**：所有可交互组件渲染时必须注册 `HitMap`（`Rect -> MouseTarget`），弹窗层反向优先命中并拦截底层点击；所有交互统一派发至 `Action` 枚举。
 - **终端退出安全**：必须安装 `panic::set_hook` 与信号处理，任何异常退出前必须恢复终端 RawMode / AlternateScreen / MouseCapture。
+- **Phase 5 设计与性能**：默认舒适、分层配色、窄屏可达。UI 改动保留键鼠与双语，提供脱敏前后图、操作路径和同负载 CPU、RSS、终端输出比较。参照[验收标准](docs/design/acceptance.md)区分硬约束、性能目标和待验证项。
 
 ### 4.3 开源合规与信息脱敏红线
 - **严禁泄露隐私与本机信息**：代码、注释、文档、测试夹具、提交信息中绝不允许出现本机绝对路径、用户名、主机名、个人邮箱、真实订阅 URL、节点凭据或真实 `secret`。统一使用 `$HOME`、`$XDG_CONFIG_HOME`、仓库相对路径或 `example.com` / `<placeholder>`。

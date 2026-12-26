@@ -1,0 +1,4 @@
+interface:
+  display_name: "cordtui Design"
+  short_description: "Design and verify modern, low-overhead cordtui interfaces"
+  default_prompt: "Use $cordtui-design to review or implement the next cordtui design task."

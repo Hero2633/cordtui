@@ -29,3 +29,10 @@
 - `thiserror` / `anyhow` (MIT / Apache-2.0)
 - `hmac` / `sha2` / `hex` / `rand` (MIT / Apache-2.0)
 - `tracing` / `tracing-subscriber` (MIT)
+
+## 设计验证工具
+
+- [Pillow](https://github.com/python-pillow/Pillow)（MIT-CMU）仅供开发时将脱敏单元格绘制成 PNG。
+- [Fontconfig](https://www.freedesktop.org/wiki/Software/fontconfig/)（MIT 风格许可证）提供本机字体匹配。字体由开发环境提供，仓库不分发字体文件。
+
+这些工具不参与 cordtui 或 cordd 的构建和运行。
