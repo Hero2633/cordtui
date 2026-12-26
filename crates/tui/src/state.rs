@@ -1162,6 +1162,12 @@ impl AppState {
                 self.release_status = t(lang, "正在查询...", "Checking...").into();
                 effects.push(Effect::CheckRelease(self.general.mixed_port));
             }
+            Action::SetRefreshMode(mode) => {
+                if self.preferences.refresh_mode != mode {
+                    self.preferences.refresh_mode = mode;
+                    effects.push(Effect::Persist(self.preferences.clone()));
+                }
+            }
             Action::SetDensity(density) => {
                 if self.preferences.density != density {
                     self.preferences.density = density;

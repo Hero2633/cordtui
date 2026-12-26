@@ -409,6 +409,12 @@ fn parse_preferences(table: &toml::Table) -> Result<cordtui_tui::preferences::Pr
             .try_into()
             .context("invalid preferences.density")?;
     }
+    if let Some(value) = table.get("refresh_mode") {
+        prefs.refresh_mode = value
+            .clone()
+            .try_into()
+            .context("invalid preferences.refresh_mode")?;
+    }
     if let Some(proxies) = table.get("proxies") {
         prefs.proxies = proxies
             .clone()
@@ -433,6 +439,10 @@ fn preference_value(p: &cordtui_tui::preferences::Preferences) -> Result<toml::V
     }
     table.insert("today".into(), p.today.into());
     table.insert("density".into(), toml::Value::try_from(p.density)?);
+    table.insert(
+        "refresh_mode".into(),
+        toml::Value::try_from(p.refresh_mode)?,
+    );
     if let Some(language) = p.language {
         table.insert("language".into(), language.as_str().into());
     }
@@ -945,6 +955,7 @@ mod tests {
         let mut b = base.clone();
         b.proxies.hide_timeout_proxies = true;
         b.show_region_code = true;
+        b.refresh_mode = cordtui_tui::preferences::RefreshMode::Economy;
         std::thread::scope(|scope| {
             scope.spawn(|| update_preferences(&path, &base, &a).unwrap());
             scope.spawn(|| update_preferences(&path, &base, &b).unwrap());
@@ -954,6 +965,7 @@ mod tests {
         let saved = parse_preferences(&table).unwrap();
         assert_eq!(saved.palette, Palette::Jade);
         assert_eq!(saved.density, a.density);
+        assert_eq!(saved.refresh_mode, b.refresh_mode);
         assert_eq!(saved.language, Some(UiLanguage::EnUs));
         assert_eq!(saved.shortcuts, a.shortcuts);
         assert!(saved.show_region_code && saved.proxies.hide_timeout_proxies);
@@ -961,6 +973,19 @@ mod tests {
         assert!(update_preferences(&path, &base, &a).is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), "malformed=[");
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn refresh_modes_round_trip_with_old_and_invalid_preferences() {
+        use cordtui_tui::preferences::RefreshMode;
+        let mut prefs = parse_preferences(&"theme='Ocean'".parse().unwrap()).unwrap();
+        assert_eq!(prefs.refresh_mode, RefreshMode::Balanced);
+        for mode in RefreshMode::ALL {
+            prefs.refresh_mode = mode;
+            let saved = preference_value(&prefs).unwrap();
+            assert_eq!(parse_preferences(saved.as_table().unwrap()).unwrap(), prefs);
+        }
+        assert!(parse_preferences(&"refresh_mode='unknown'".parse().unwrap()).is_err());
     }
 
     #[test]

@@ -513,6 +513,7 @@ fn map_page_specific_key(state: &AppState, key: KeyEvent) -> Action {
                 KeyCode::Char(' ') | KeyCode::Enter | KeyCode::Right => Action::CyclePalette,
                 KeyCode::Char('d') => Action::ToggleToday,
                 KeyCode::Char('c') => Action::SetDensity(state.preferences.density.next()),
+                KeyCode::Char('f') => Action::SetRefreshMode(state.preferences.refresh_mode.next()),
                 _ => Action::Noop,
             },
             ToolsSubpage::About => match key.code {
@@ -726,6 +727,7 @@ pub fn map_mouse_event(
                 },
                 MouseTarget::Palette(p) => Action::SetPalette(*p),
                 MouseTarget::Density(d) => Action::SetDensity(*d),
+                MouseTarget::RefreshMode(mode) => Action::SetRefreshMode(*mode),
                 MouseTarget::ToggleExitFlag => Action::ToggleExitFlag,
                 MouseTarget::ShowToday(today) => Action::ShowToday(*today),
                 MouseTarget::Shortcut(i) => Action::ChooseShortcut(*i),

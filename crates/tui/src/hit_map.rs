@@ -49,6 +49,7 @@ pub enum ScrollRegion {
 pub enum MouseTarget {
     Palette(crate::preferences::Palette),
     Density(crate::preferences::Density),
+    RefreshMode(crate::preferences::RefreshMode),
     ShowToday(bool),
     ToggleExitFlag,
     CheckRelease,

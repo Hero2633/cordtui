@@ -87,7 +87,7 @@ flowchart TD
     TX["有界事件通道 (mpsc)"]
     NET["后台异步任务池 (Daemon 请求、并发测速、按需流订阅)"] --> TX
     TX --> LOOP["主循环 (AppState::reduce)"]
-    LOOP -- "输入即时绘制，后台合并 50ms" --> DRAW["ratatui 差异缓冲渲染 + 更新 HitMap"]
+    LOOP -- "输入即时绘制，按变化类型合并后台事件" --> DRAW["ratatui 差异缓冲渲染 + 更新 HitMap"]
     DRAW --> TERM["终端输出 (仅写变化单元格)"]
 ```
 

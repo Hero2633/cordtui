@@ -1573,7 +1573,7 @@ fn render_logs(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map:
 
 /// 二级子页 7：设置 -> 主题
 fn render_theme_info(frame: &mut Frame<'_>, area: Rect, state: &AppState, hits: &mut HitMap) {
-    use crate::preferences::{Density, Palette};
+    use crate::preferences::{Density, Palette, RefreshMode};
     let lang = state.language;
     let prefs = &state.preferences;
     let tall = area.height >= 23 && !prefs.density.compact();
@@ -1680,8 +1680,10 @@ fn render_theme_info(frame: &mut Frame<'_>, area: Rect, state: &AppState, hits: 
         4
     } else if settings.height >= 9 {
         3
-    } else {
+    } else if settings.height >= 5 {
         2
+    } else {
+        1
     };
     let row = |i| super::row(settings, i * stride);
     let label_w = if area.width >= 70 { 22 } else { 14 };
@@ -1710,7 +1712,22 @@ fn render_theme_info(frame: &mut Frame<'_>, area: Rect, state: &AppState, hits: 
             active,
         );
     }
-    label(frame, 1, t(lang, "d  仪表盘", "d  Dashboard"));
+    label(frame, 1, t(lang, "f  刷新策略", "f  Refresh"));
+    let mut x = area.x + label_w;
+    for mode in RefreshMode::ALL {
+        let active = prefs.refresh_mode == mode;
+        let name = format!(" {} {} ", if active { "✓" } else { " " }, mode.label(lang));
+        button(
+            frame,
+            hits,
+            &mut x,
+            row(1),
+            &name,
+            MouseTarget::RefreshMode(mode),
+            active,
+        );
+    }
+    label(frame, 2, t(lang, "d  仪表盘", "d  Dashboard"));
     let mut x = area.x + label_w;
     for (today, text) in [
         (false, t(lang, "内网地址", "Local IP")),
@@ -1722,13 +1739,20 @@ fn render_theme_info(frame: &mut Frame<'_>, area: Rect, state: &AppState, hits: 
             frame,
             hits,
             &mut x,
-            row(1),
+            row(2),
             &name,
             MouseTarget::ShowToday(today),
             active,
         );
     }
     if stride >= 3 {
+        let refresh_note = format!(
+            "{} {} ms   {} {} ms",
+            t(lang, "连接与日志", "Activity"),
+            prefs.refresh_mode.activity().as_millis(),
+            t(lang, "流量", "Traffic"),
+            prefs.refresh_mode.traffic().as_millis(),
+        );
         for (n, note) in [
             (
                 0,
@@ -1738,8 +1762,9 @@ fn render_theme_info(frame: &mut Frame<'_>, area: Rect, state: &AppState, hits: 
                     "Keeps your proxy grid and card size.",
                 ),
             ),
+            (1, refresh_note.as_str()),
             (
-                1,
+                2,
                 t(
                     lang,
                     "切换仪表盘摘要行的内容",

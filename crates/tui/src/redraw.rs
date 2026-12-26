@@ -84,7 +84,20 @@ impl AppState {
             PreferencesSaved(Ok(())) => false,
             _ => true,
         };
-        visible.then_some(RENDER_THROTTLE)
+        if !visible {
+            return None;
+        }
+        if recovering {
+            return Some(RENDER_THROTTLE);
+        }
+        // 每一帧显示所有最新数据。其他变更（尤其是输入）可以提前这次更新。
+        let mode = self.preferences.refresh_mode;
+        Some(match event {
+            TrafficStream(Data(_)) => mode.traffic(),
+            MemoryStream { event: Data(_), .. } => mode.memory(),
+            ConnectionsStream(Data(_)) | LogStream(Data(_)) | DnsStream(Data(_)) => mode.activity(),
+            _ => RENDER_THROTTLE,
+        })
     }
 }
 
@@ -98,6 +111,70 @@ mod tests {
         let mut state = AppState::new(&TuiConfig::default(), true, Default::default());
         state.apply_backend_event(BackendEvent::TrafficStream(Data(TrafficSample::default())));
         state
+    }
+
+    #[test]
+    fn modes_change_visible_refresh_intervals_without_dropping_samples_or_delaying_input() {
+        use crate::preferences::RefreshMode;
+        use cordtui_domain::{LogEntry, LogLevel};
+        for (mode, traffic_ms, activity_ms, memory_ms) in [
+            (RefreshMode::Economy, 2000, 500, 5000),
+            (RefreshMode::Balanced, 1000, 200, 2000),
+            (RefreshMode::Smooth, 500, 100, 1000),
+        ] {
+            let mut state = connected();
+            state.reduce(Action::SetRefreshMode(mode));
+            let traffic = || {
+                BackendEvent::TrafficStream(Data(TrafficSample {
+                    up_bytes_per_sec: 1,
+                    down_bytes_per_sec: 2,
+                }))
+            };
+            let memory = BackendEvent::MemoryStream {
+                event: Data(Default::default()),
+                app_bytes: 4096,
+            };
+            let activity = BackendEvent::ConnectionsStream(Data(ConnectionSnapshot {
+                connections: vec![Default::default()],
+                ..Default::default()
+            }));
+            let now = Instant::now();
+            let mut frames = Redraw::drawn(now);
+            for (event, ms) in [
+                (memory, memory_ms),
+                (traffic(), traffic_ms),
+                (activity, activity_ms),
+            ] {
+                let interval = state.redraw_interval(&event).unwrap();
+                assert_eq!(interval, Duration::from_millis(ms));
+                frames.request(interval);
+                assert!(frames.due(now + interval));
+                assert!(!frames.due(now + interval - Duration::from_millis(1)));
+            }
+            frames.request(Duration::ZERO);
+            assert!(frames.due(now));
+            for _ in 0..120 {
+                state.apply_backend_event(traffic());
+            }
+            assert_eq!(state.overview.session_upload_total, 120);
+            assert_eq!(state.overview.session_download_total, 240);
+            state.reduce(Action::OpenToolsSubpage(ToolsSubpage::Logs));
+            for i in 0..100 {
+                let event = BackendEvent::LogStream(Data(LogEntry {
+                    timestamp_rfc3339: None,
+                    level: LogLevel::Info,
+                    message: i.to_string(),
+                }));
+                assert_eq!(
+                    state.redraw_interval(&event),
+                    Some(Duration::from_millis(activity_ms))
+                );
+                state.apply_backend_event(event);
+            }
+            assert_eq!(state.logs.buffer.len(), 100);
+            state.connected = false;
+            assert_eq!(state.redraw_interval(&traffic()), Some(RENDER_THROTTLE));
+        }
     }
 
     #[test]

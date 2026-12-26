@@ -86,6 +86,61 @@ impl Density {
     }
 }
 
+/// 只影响实时数据触发的绘制期限，输入、配置和上游采样不受此选项限速。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RefreshMode {
+    Economy,
+    #[default]
+    Balanced,
+    Smooth,
+}
+
+impl RefreshMode {
+    pub const ALL: [Self; 3] = [Self::Economy, Self::Balanced, Self::Smooth];
+
+    pub fn label(self, lang: cordtui_domain::UiLanguage) -> &'static str {
+        use crate::i18n::t;
+        match self {
+            Self::Economy => t(lang, "省资源", "Eco"),
+            Self::Balanced => t(lang, "均衡", "Balanced"),
+            Self::Smooth => t(lang, "流畅", "Smooth"),
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::Economy => Self::Balanced,
+            Self::Balanced => Self::Smooth,
+            Self::Smooth => Self::Economy,
+        }
+    }
+
+    pub(crate) fn traffic(self) -> std::time::Duration {
+        std::time::Duration::from_millis(match self {
+            Self::Economy => 2000,
+            Self::Balanced => 1000,
+            Self::Smooth => 500,
+        })
+    }
+
+    pub(crate) fn activity(self) -> std::time::Duration {
+        std::time::Duration::from_millis(match self {
+            Self::Economy => 500,
+            Self::Balanced => 200,
+            Self::Smooth => 100,
+        })
+    }
+
+    pub(crate) fn memory(self) -> std::time::Duration {
+        std::time::Duration::from_secs(match self {
+            Self::Economy => 5,
+            Self::Balanced => 2,
+            Self::Smooth => 1,
+        })
+    }
+}
+
 pub const SHORTCUTS: [&str; 10] = [
     "dashboard",
     "proxies",
@@ -117,6 +172,7 @@ pub struct Preferences {
     pub proxies: ProxyPreferences,
     pub palette: Palette,
     pub density: Density,
+    pub refresh_mode: RefreshMode,
     pub today: bool,
     pub shortcuts: std::collections::BTreeMap<String, String>,
 }

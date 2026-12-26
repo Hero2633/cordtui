@@ -983,6 +983,7 @@ pub enum Action {
     SetPalette(crate::preferences::Palette),
     CyclePalette,
     SetDensity(crate::preferences::Density),
+    SetRefreshMode(crate::preferences::RefreshMode),
     ToggleToday,
     ShowToday(bool),
     ToggleExitFlag,

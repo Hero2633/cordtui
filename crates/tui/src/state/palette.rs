@@ -175,7 +175,7 @@ impl Palette {
             About,
         ] {
             let extra = if page == Theme {
-                "density\n密度\ncolor\n色板\nappearance"
+                "density\n密度\ncolor\n色板\nappearance\nrefresh rate\nrefresh mode\nrefresh_mode\n刷新策略\n刷新频率\n省资源\n流畅"
             } else {
                 ""
             };

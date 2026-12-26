@@ -78,6 +78,8 @@ impl Audit {
             self.clicks += 1;
             match t {
                 MouseTarget::Palette(p) => assert_eq!(next.preferences.palette, *p),
+                MouseTarget::RefreshMode(mode) => assert_eq!(next.preferences.refresh_mode, *mode),
+                MouseTarget::Density(density) => assert_eq!(next.preferences.density, *density),
                 MouseTarget::Tab(tab) => assert_eq!(next.active_tab, *tab),
                 MouseTarget::ToolsBackButton => assert_eq!(next.tools.subpage, ToolsSubpage::Menu),
                 MouseTarget::ToolsMenuRow(index) if *index != 10 => {
@@ -555,7 +557,7 @@ fn proxy_latency_keeps_its_color_next_to_protocol_text() {
 #[test]
 fn appearance_controls_survive_resizes_and_preserve_the_proxy_grid() {
     use crossterm::event::{KeyCode, KeyEvent};
-    use preferences::{Density, Palette};
+    use preferences::{Density, Palette, RefreshMode};
     let mut audit = Audit::default();
     let mut hits = HitMap::new();
     for lang in [UiLanguage::ZhCn, UiLanguage::EnUs] {
@@ -580,6 +582,7 @@ fn appearance_controls_survive_resizes_and_preserve_the_proxy_grid() {
                 for target in Density::ALL
                     .into_iter()
                     .map(MouseTarget::Density)
+                    .chain(RefreshMode::ALL.into_iter().map(MouseTarget::RefreshMode))
                     .chain(Palette::ALL.into_iter().map(MouseTarget::Palette))
                     .chain([MouseTarget::ShowToday(false), MouseTarget::ShowToday(true)])
                 {
@@ -603,6 +606,14 @@ fn appearance_controls_survive_resizes_and_preserve_the_proxy_grid() {
                 assert!(
                     matches!(effects.as_slice(),[Effect::Persist(p)] if p.density==density.next())
                 );
+                let old = app.preferences.refresh_mode;
+                let action =
+                    map_key_event(&app, KeyEvent::new(KeyCode::Char('f'), KeyModifiers::NONE));
+                let effects = app.reduce(action);
+                assert!(
+                    matches!(effects.as_slice(),[Effect::Persist(p)] if p.refresh_mode==old.next())
+                );
+                assert_eq!(app.preferences.density, density.next());
                 assert_eq!(app.proxies.layout, grid);
                 audit.screen(app.clone(), size);
                 for tab in Tab::ALL {

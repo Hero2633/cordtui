@@ -376,6 +376,16 @@ Geo 自动更新默认关闭，启用后每 10 分钟检查各文件是否到期
 
 在「工具 → 主题」按 `c` 或点击选择舒适、均衡或紧凑。也可以按 `Ctrl+P` 搜索 `density`。全局密度不覆盖代理页的网格列数与卡片大小。偏好键 `density` 接受 `comfortable`（默认）、`balanced` 和 `compact`。按 `j` / `k` 或滚轮移动色板焦点，按 Enter 应用。有勾选标记的色板为当前配色。
 
+「工具 → 主题」按 `f` 或点击切换刷新策略。也可在 Ctrl+P 搜索“刷新策略”或 `refresh mode`。低带宽 SSH 可用省资源，持续观察请求时可用流畅。选项写入用户偏好 `refresh_mode`。
+
+| 策略 | 流量 | 连接、DNS 与日志 | 内存 |
+| --- | ---: | ---: | ---: |
+| 省资源 `economy` | 2 秒 | 500 毫秒 | 5 秒 |
+| 均衡 `balanced`（默认） | 1 秒 | 200 毫秒 | 2 秒 |
+| 流畅 `smooth` | 500 毫秒 | 100 毫秒 | 1 秒 |
+
+表内为对应样本触发的画面合并间隔。键鼠操作立即显示最新值。若上游每秒提供一次流量，流畅档仍然只有每秒一个真实样本。没有可见变化时不会定时重绘。流量账本和日志缓冲独立于刷新策略。
+
 「主题」提供 Obsidian、Aurora、Ember、Amber、Ocean、Jade、OLED、Light 八套色板。旧配置保留原主题名。新版保存新色板时将名称写到 `modern_theme`，为旧客户端在 `theme` 写入兼容色板（Aurora 对应 Ocean，Obsidian 和 Ember 对应 Amber）。旧版重存偏好后按旧版选择显示。切换色板沿用同一套正式布局。按 `d` 可在仪表盘的内网地址与今日流量（UTC）之间切换。「快捷键管理」支持给页面和常用命令绑定 F1 至 F12 或 Alt 加小写字母。选择操作后按 Enter，再按新键或 Delete 清除，Esc 取消。用户偏好保存在 `$XDG_CONFIG_HOME/cordtui/preferences.toml`（默认 `$HOME/.config/cordtui/preferences.toml`），优先于 `app.toml` 的 `[ui.preferences]`。代理视图的 `[proxies]` 段包含策略组名称，分享文件前请脱敏。退出客户端后只删除该段即可重置代理视图。
 
 「关于」显示客户端及内核版本。按 `u` 使用 curl 查询 GitHub 最新正式版，仓库或发布页不可见时会提示查询失败。按 `e` 或执行命令面板的 `copyEnv` 显示当前混合端口对应的 shell 命令，供终端选取复制。不会修改父进程环境或覆盖剪贴板。
