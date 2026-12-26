@@ -78,6 +78,8 @@ pub enum MockCall {
     MitmModules,
     MitmFetchModule(Option<String>),
     MitmRunScript(String),
+    MitmExchangeDetail(i64),
+    MitmExchangeBody(i64, bool),
     StartEngine,
     StopEngine,
     DaemonSettings,
@@ -361,7 +363,7 @@ impl MockBackend {
                     ),
                 }),
                 recent_exchanges: vec![MitmExchangeSummary {
-                    id: "ex-1".into(),
+                    id: "1".into(),
                     method: "GET".into(),
                     host: "example.com".into(),
                     path: "/health".into(),
@@ -369,6 +371,11 @@ impl MockBackend {
                     duration_ms: Some(18),
                     timestamp: Some("2025-01-01T00:00:00Z".into()),
                     error: None,
+                    connection_id: Some(1),
+                    rewritten: false,
+                    content_type: Some("application/json".into()),
+                    request_size: 120,
+                    response_size: 256,
                 }],
             });
         }
@@ -1319,6 +1326,80 @@ impl CoreBackend for MockBackend {
             result: Some("{}".into()),
             error: None,
         })
+    }
+
+    async fn mitm_exchange_detail(
+        &self,
+        id: i64,
+    ) -> Result<Option<MitmExchangeDetail>, BackendError> {
+        let state = self.begin(MockCall::MitmExchangeDetail(id))?;
+        if !state.capabilities.supports_mitm {
+            return Err(BackendError::Unsupported("mitm exchange detail"));
+        }
+        let id_str = id.to_string();
+        let summary = state
+            .snapshot
+            .mitm
+            .as_ref()
+            .and_then(|m| m.recent_exchanges.iter().find(|e| e.id == id_str))
+            .cloned();
+        Ok(summary.map(|ex| MitmExchangeDetail {
+            id,
+            method: ex.method,
+            url: format!("https://{}{}", ex.host, ex.path),
+            original_url: None,
+            host: ex.host.clone(),
+            path: ex.path,
+            proto: "HTTP/2.0".into(),
+            status: ex.status,
+            reason: ex
+                .status
+                .map(|c| if c < 400 { "OK" } else { "Error" }.into()),
+            duration_ms: ex.duration_ms,
+            ttfb_ms: ex.duration_ms.map(|d| d / 2),
+            request_size: ex.request_size,
+            response_size: ex.response_size,
+            content_type: ex.content_type,
+            rewritten: ex.rewritten,
+            connection_id: ex.connection_id,
+            process: Some("curl".into()),
+            error: ex.error,
+            start: ex.timestamp,
+            request_headers: vec![
+                ("Host".into(), ex.host.clone()),
+                ("Accept".into(), "*/*".into()),
+            ],
+            response_headers: vec![("Content-Type".into(), "application/json".into())],
+            actions: Vec::new(),
+            route: Some(MitmExchangeRoute {
+                rule: Some("DOMAIN".into()),
+                rule_payload: Some(ex.host),
+                chains: vec!["Proxy".into()],
+            }),
+        }))
+    }
+
+    async fn mitm_exchange_body(
+        &self,
+        id: i64,
+        response: bool,
+    ) -> Result<Option<MitmBodyPreview>, BackendError> {
+        let state = self.begin(MockCall::MitmExchangeBody(id, response))?;
+        if !state.capabilities.supports_mitm {
+            return Err(BackendError::Unsupported("mitm exchange body"));
+        }
+        let text = if response {
+            format!("{{\"id\":{id},\"ok\":true}}")
+        } else {
+            format!("request-body-{id}")
+        };
+        Ok(Some(MitmBodyPreview {
+            size_bytes: text.len(),
+            text_preview: text,
+            truncated: false,
+            encoding: None,
+            is_binary: false,
+        }))
     }
 
     async fn start_engine(&self) -> Result<(), BackendError> {

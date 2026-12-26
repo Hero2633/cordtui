@@ -10,7 +10,8 @@ use cordtui_concord_ipc::types::{
     ApplyFallbackSource, ApplySource, ApplyWholeSource, ClientInfo, ConfigApplyParams,
     ConfigApplyResult, ConfigPatchParams, ConnectionDelta, CoreEvent, EngineStartParams,
     EngineState, EngineStatus, HelloParams, HelloResult, MeshLogin, MeshNetwork, MeshPath,
-    MeshPeer, MeshPingParams, MeshPingResult, MeshState, MeshStatus, MitmCertificateInfo,
+    MeshPeer, MeshPingParams, MeshPingResult, MeshState, MeshStatus, MitmBody, MitmBodyParams,
+    MitmBodyResult, MitmCertificateInfo, MitmExchange, MitmExchangeParams, MitmExchangeResult,
     MitmExchangeSummary, MitmFetchModuleParams, MitmIssue, MitmIssueKind, MitmModuleStatus,
     MitmModuleStatusList, MitmQueryAnswer, MitmRateBucket, MitmScriptOutput, MitmScriptParams,
     MitmScriptResult, MitmValidateParams, MitmValidateResult, Options, ProtocolRange, ProxyDelta,
@@ -561,5 +562,69 @@ fn mitm_extended_dtos_match_upstream_schema() {
             result: Some("{\"done\":true}".into()),
             error: None,
         }
+    );
+
+    let ex_params = serde_json::to_value(MitmExchangeParams { id: 42 }).unwrap();
+    assert_eq!(ex_params, serde_json::json!({ "id": 42 }));
+    let ex_props = defs["MitmExchange"]["properties"].as_object().unwrap();
+    let ex_json = serde_json::to_value(MitmExchange::default()).unwrap();
+    for key in ex_json.as_object().unwrap().keys() {
+        assert!(
+            ex_props.contains_key(key),
+            "MitmExchange key `{key}` not in schema"
+        );
+    }
+    let ex_res: MitmExchangeResult = serde_json::from_value(serde_json::json!({
+        "result": {
+            "id": 42,
+            "start": "2026-01-01T00:00:00Z",
+            "duration": 25,
+            "method": "GET",
+            "url": "https://example.com/api",
+            "status": 200,
+            "request-size": 120,
+            "response-size": 512,
+            "host": "example.com",
+            "path": "/api",
+            "status-class": "2xx",
+            "kind": "json",
+            "proto": "HTTP/2.0",
+            "ttfb": 12,
+            "connection-id": 7,
+            "request-header": { "Accept": ["application/json"] },
+            "response-header": { "Content-Type": ["application/json"] },
+            "actions": [{ "kind": "header-rewrite", "phase": "response", "detail": "ok" }],
+            "route": { "rule": "DOMAIN", "rule-payload": "example.com", "chains": ["Proxy"] }
+        }
+    }))
+    .expect("decode MitmExchangeResult");
+    let ex = ex_res.result.expect("exchange present");
+    assert_eq!(ex.connection_id, Some(7));
+    assert_eq!(ex.proto, "HTTP/2.0");
+
+    let body_params = serde_json::to_value(MitmBodyParams {
+        id: 42,
+        response: true,
+    })
+    .unwrap();
+    assert_eq!(
+        body_params,
+        serde_json::json!({ "id": 42, "response": true })
+    );
+    let body_res: MitmBodyResult = serde_json::from_value(serde_json::json!({
+        "result": {
+            "data": "aGVsbG8=",
+            "truncated": false,
+            "encoding": ""
+        }
+    }))
+    .expect("decode MitmBodyResult");
+    assert_eq!(
+        body_res.result,
+        Some(MitmBody {
+            data: "aGVsbG8=".into(),
+            truncated: false,
+            encoding: String::new(),
+        })
     );
 }

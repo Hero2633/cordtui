@@ -257,7 +257,7 @@ pub fn bottom_hint(tab: Tab, tools_subpage: ToolsSubpage, lang: UiLanguage) -> &
             "Enter 激活  a 导入  e 编辑  p 预览  x 导出  K/J 排序  u 更新  v 校验  d 删除"
         }
         (Tab::Requests, _, UiLanguage::ZhCn) => {
-            "h/l 连接与DNS  n DNS查询  s 排序  / 过滤  Space 暂停  x 断开  X 全断"
+            "h/l 连接/HTTP/DNS  Enter/i 详情  n DNS查询  / 过滤  Space 暂停  x 断开  X 全断"
         }
         (Tab::Traffic, _, UiLanguage::ZhCn) => "v 切换日/周/月  [/] 翻页周期  r 刷新快照",
         (Tab::Tools, ToolsSubpage::Menu, UiLanguage::ZhCn) => {
@@ -301,7 +301,7 @@ pub fn bottom_hint(tab: Tab, tools_subpage: ToolsSubpage, lang: UiLanguage) -> &
             "Enter Act  a Import  e Edit  p Preview  x Export  K/J Move  u Upd  v Val  d Del"
         }
         (Tab::Requests, _, UiLanguage::EnUs) => {
-            "h/l Conn/DNS  n DNS Query  s Sort  / Filter  Space Pause  x Close  X All"
+            "h/l Conn/HTTP/DNS  Enter/i Detail  n DNS Query  / Filter  Space Pause  x Close  X All"
         }
         (Tab::Traffic, _, UiLanguage::EnUs) => "v Day/Week/Month  [/] Prev/Next Period  r Refresh",
         (Tab::Tools, ToolsSubpage::Menu, UiLanguage::EnUs) => {

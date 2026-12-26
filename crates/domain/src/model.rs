@@ -1510,6 +1510,106 @@ pub struct MitmExchangeSummary {
     pub timestamp: Option<String>,
     #[serde(default)]
     pub error: Option<String>,
+    #[serde(default)]
+    pub connection_id: Option<u64>,
+    #[serde(default)]
+    pub rewritten: bool,
+    #[serde(default)]
+    pub content_type: Option<String>,
+    #[serde(default)]
+    pub request_size: u64,
+    #[serde(default)]
+    pub response_size: u64,
+}
+
+/// 单条 MITM 交换命中动作记录。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MitmExchangeAction {
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub phase: Option<String>,
+    #[serde(default)]
+    pub detail: Option<String>,
+    #[serde(default)]
+    pub module: Option<String>,
+}
+
+/// 单条 MITM 交换路由命中信息。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MitmExchangeRoute {
+    #[serde(default)]
+    pub rule: Option<String>,
+    #[serde(default)]
+    pub rule_payload: Option<String>,
+    #[serde(default)]
+    pub chains: Vec<String>,
+}
+
+/// 单条 MITM HTTP 交换详情（对应 `mitm.exchange`）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MitmExchangeDetail {
+    #[serde(default)]
+    pub id: i64,
+    #[serde(default)]
+    pub method: String,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub original_url: Option<String>,
+    #[serde(default)]
+    pub host: String,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub proto: String,
+    #[serde(default)]
+    pub status: Option<u16>,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub duration_ms: Option<u32>,
+    #[serde(default)]
+    pub ttfb_ms: Option<u32>,
+    #[serde(default)]
+    pub request_size: u64,
+    #[serde(default)]
+    pub response_size: u64,
+    #[serde(default)]
+    pub content_type: Option<String>,
+    #[serde(default)]
+    pub rewritten: bool,
+    #[serde(default)]
+    pub connection_id: Option<u64>,
+    #[serde(default)]
+    pub process: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub start: Option<String>,
+    #[serde(default)]
+    pub request_headers: Vec<(String, String)>,
+    #[serde(default)]
+    pub response_headers: Vec<(String, String)>,
+    #[serde(default)]
+    pub actions: Vec<MitmExchangeAction>,
+    #[serde(default)]
+    pub route: Option<MitmExchangeRoute>,
+}
+
+/// MITM 请求/响应体解码预览（对应 `mitm.body`）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MitmBodyPreview {
+    #[serde(default)]
+    pub text_preview: String,
+    #[serde(default)]
+    pub size_bytes: usize,
+    #[serde(default)]
+    pub truncated: bool,
+    #[serde(default)]
+    pub encoding: Option<String>,
+    #[serde(default)]
+    pub is_binary: bool,
 }
 
 /// MITM 抓包总体状态、CA 信息与近期请求摘要。

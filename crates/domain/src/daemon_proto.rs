@@ -106,6 +106,8 @@ fn static_capability_label(capability: &str) -> &'static str {
         "mitm modules" => "mitm modules",
         "mitm fetch module" => "mitm fetch module",
         "mitm run script" => "mitm run script",
+        "mitm exchange detail" => "mitm exchange detail",
+        "mitm exchange body" => "mitm exchange body",
         "engine control" => "engine control",
         "daemon settings" => "daemon settings",
         "core memory detail" => "core memory detail",
@@ -328,6 +330,13 @@ pub enum CtlRequest {
     MitmRunScript {
         name: String,
     },
+    MitmExchangeDetail {
+        id: i64,
+    },
+    MitmExchangeBody {
+        id: i64,
+        response: bool,
+    },
     GetDaemonSettings,
     SetDaemonSettings {
         settings: DaemonSettings,
@@ -433,6 +442,8 @@ pub enum CtlResponse {
     },
     MitmModules(Vec<MitmModuleStatus>),
     MitmScriptOutput(MitmScriptRunResult),
+    MitmExchangeDetail(Option<Box<MitmExchangeDetail>>),
+    MitmExchangeBody(Option<MitmBodyPreview>),
     DaemonSettings(DaemonSettings),
     CoreMemoryDetail(Box<CoreMemoryDetail>),
     BackupExported(BackupExportReport),
@@ -610,6 +621,11 @@ mod tests {
             CtlRequest::MitmRunScript {
                 name: "demo-script".into(),
             },
+            CtlRequest::MitmExchangeDetail { id: 1 },
+            CtlRequest::MitmExchangeBody {
+                id: 1,
+                response: true,
+            },
             CtlRequest::GetDaemonSettings,
             CtlRequest::SetDaemonSettings {
                 settings: DaemonSettings {
@@ -782,6 +798,11 @@ mod tests {
                     duration_ms: Some(45),
                     timestamp: Some("2025-01-01T00:00:00Z".into()),
                     error: None,
+                    connection_id: Some(1),
+                    rewritten: false,
+                    content_type: Some("application/json".into()),
+                    request_size: 128,
+                    response_size: 512,
                 }],
             }),
             CtlResponse::ActiveConfig {

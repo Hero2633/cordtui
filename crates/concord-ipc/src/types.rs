@@ -1783,6 +1783,98 @@ pub struct MitmScriptResult {
     pub result: MitmScriptOutput,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MitmAction {
+    pub kind: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub phase: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub detail: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub module: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct MitmRouteNote {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub rule: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub rule_payload: String,
+    pub chains: Vec<String>,
+}
+
+/// `mitm.exchange` 参数（对应上游 `MitmExchangeParams`）。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MitmExchangeParams {
+    pub id: i64,
+}
+
+/// 单条完整 MITM HTTP 交换详情（对应上游 `MitmExchange`）。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct MitmExchange {
+    pub id: i64,
+    pub start: String,
+    pub pending: bool,
+    pub duration: i64,
+    pub method: String,
+    pub url: String,
+    pub status: i32,
+    pub request_size: i64,
+    pub response_size: i64,
+    pub error: String,
+    pub host: String,
+    pub path: String,
+    pub content_type: String,
+    pub status_class: MitmStatus,
+    pub kind: MitmKind,
+    pub rewritten: bool,
+    pub action_kinds: Vec<String>,
+    pub answer: Option<MitmAnswer>,
+    pub connection_id: Option<u64>,
+    pub app: Option<MitmApp>,
+    pub connection: String,
+    pub original_url: String,
+    pub proto: String,
+    pub reason: String,
+    pub ttfb: i64,
+    pub request_header: BTreeMap<String, Vec<String>>,
+    pub response_header: Option<BTreeMap<String, Vec<String>>>,
+    pub actions: Vec<MitmAction>,
+    pub route: Option<MitmRouteNote>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MitmExchangeResult {
+    pub result: Option<MitmExchange>,
+}
+
+/// `mitm.body` 参数（对应上游 `MitmBodyParams`）。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MitmBodyParams {
+    pub id: i64,
+    #[serde(default)]
+    pub response: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MitmBody {
+    pub data: String,
+    pub truncated: bool,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub encoding: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MitmBodyResult {
+    pub result: Option<MitmBody>,
+}
+
 fn is_false(value: &bool) -> bool {
     !*value
 }

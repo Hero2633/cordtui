@@ -53,28 +53,34 @@ fn render_left_pane(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit
         return;
     }
 
-    // 顶部双段大胶囊：[  连接  ] [  DNS  ]
+    // 顶部三段大胶囊：[ 连接 ] [ HTTP ] [ DNS ]
     let tab_row = Rect::new(inner.x, inner.y, inner.width, 1);
     let tabs = Layout::default()
         .direction(Direction::Horizontal)
         .spacing(1)
-        .constraints([Constraint::Ratio(1, 2), Constraint::Ratio(1, 2)])
+        .constraints([
+            Constraint::Ratio(1, 3),
+            Constraint::Ratio(1, 3),
+            Constraint::Ratio(1, 3),
+        ])
         .split(tab_row);
 
     let conn_label = format!(
-        "[ {} ({}) ]",
-        t(lang, "连接", "Conns"),
+        "{} {}",
+        t(lang, "连接", "Conn"),
         state.connections.snapshot.connections.len()
     );
-    let dns_label = format!(
-        "[ {} ({}) ]",
-        t(lang, "DNS", "DNS"),
-        state.dns_records.len()
-    );
+    let http_count = state
+        .mitm_status
+        .as_ref()
+        .map_or(0, |s| s.recent_exchanges.len());
+    let http_label = format!("HTTP {http_count}");
+    let dns_label = format!("DNS {}", state.dns_records.len());
 
     for (rect, tab, label) in [
         (tabs[0], RequestsLeftTab::Connections, conn_label),
-        (tabs[1], RequestsLeftTab::Dns, dns_label),
+        (tabs[1], RequestsLeftTab::Http, http_label),
+        (tabs[2], RequestsLeftTab::Dns, dns_label),
     ] {
         let style = if state.requests.left_tab == tab {
             theme::pill_accent_style()
@@ -103,7 +109,204 @@ fn render_left_pane(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit
     );
     match state.requests.left_tab {
         RequestsLeftTab::Connections => render_left_connections(frame, body, state, hit_map),
+        RequestsLeftTab::Http => render_left_http(frame, body, state, hit_map),
         RequestsLeftTab::Dns => render_left_dns(frame, body, state, hit_map),
+    }
+}
+
+fn render_left_http(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map: &mut HitMap) {
+    let lang = state.language;
+    if area.height == 0 || area.width == 0 {
+        return;
+    }
+
+    let sub_bar = Rect::new(area.x, area.y, area.width, 1);
+    let capturing = state
+        .mitm_status
+        .as_ref()
+        .is_some_and(|st| st.capture_enabled);
+    let cap_label = if !state.capabilities.supports_mitm {
+        format!("[ {} ]", t(lang, "MITM 未启用", "MITM Off"))
+    } else if capturing {
+        format!("[ {} ]", t(lang, "抓包: 开", "Capture: ON"))
+    } else {
+        format!("[ {} ]", t(lang, "抓包: 关", "Capture: OFF"))
+    };
+    let cap_w = (theme::display_width(&cap_label) as u16).min(sub_bar.width);
+    if cap_w > 0 {
+        let cap_rect = Rect::new(sub_bar.x, sub_bar.y, cap_w, 1);
+        let style = if capturing {
+            theme::pill_accent_style()
+        } else {
+            theme::pill_subtle_style()
+        };
+        frame.render_widget(Paragraph::new(Span::styled(cap_label, style)), cap_rect);
+        if state.capabilities.supports_mitm {
+            hit_map.register(cap_rect, MouseTarget::ToolsMitmToggleCaptureButton);
+        }
+    }
+
+    let mut right_x = sub_bar.x.saturating_add(sub_bar.width);
+    if !state.connections.search_query.is_empty() {
+        let clr = format!("[ {} ]", t(lang, "清筛选", "Clear"));
+        let cw = theme::display_width(&clr) as u16;
+        if right_x > sub_bar.x + cap_w + cw + 1 {
+            let rect = Rect::new(right_x - cw, sub_bar.y, cw, 1);
+            frame.render_widget(
+                Paragraph::new(Span::styled(clr, theme::pill_subtle_style())),
+                rect,
+            );
+            hit_map.register(rect, MouseTarget::RequestsClearFilterButton);
+            right_x = rect.x.saturating_sub(1);
+        }
+    }
+    let info_x = sub_bar.x + cap_w + 1;
+    if right_x > info_x {
+        let held = state.mitm_status.as_ref().map_or(0, |s| s.total_exchanges);
+        let info = if !state.connections.search_query.is_empty() {
+            format!("/{} ({held})", state.connections.search_query)
+        } else {
+            match lang {
+                crate::UiLanguage::ZhCn => format!("保留 {held} 条"),
+                crate::UiLanguage::EnUs => format!("Held {held}"),
+            }
+        };
+        frame.render_widget(
+            Paragraph::new(Span::styled(
+                theme::truncate_display(&info, usize::from(right_x - info_x)),
+                theme::muted_style(),
+            ))
+            .style(theme::card_style()),
+            Rect::new(info_x, sub_bar.y, right_x - info_x, 1),
+        );
+    }
+
+    if area.height < 2 {
+        return;
+    }
+    let list_gap = u16::from(area.height >= 5);
+    let list_y = area.y.saturating_add(1 + list_gap);
+    let list_area = Rect::new(
+        area.x,
+        list_y,
+        area.width,
+        area.y.saturating_add(area.height).saturating_sub(list_y),
+    );
+    hit_map.register(
+        list_area,
+        MouseTarget::ScrollArea(ScrollRegion::RequestsHttp),
+    );
+
+    let rows: Vec<cordtui_domain::MitmExchangeSummary> = state
+        .filtered_http_exchanges()
+        .into_iter()
+        .cloned()
+        .collect();
+    let total = rows.len();
+    if total == 0 {
+        let hint = if !state.capabilities.supports_mitm {
+            t(
+                lang,
+                "当前内核未启用 MITM 抓包能力",
+                "MITM capture is not enabled in the current core",
+            )
+        } else if !state.connections.search_query.is_empty() {
+            t(lang, "无匹配的 HTTP 交换记录", "No matching HTTP exchanges")
+        } else {
+            t(
+                lang,
+                "暂无 HTTP 抓包记录（点击上方开关或到 Tools -> MITM 开启）",
+                "No HTTP exchanges yet (toggle capture above)",
+            )
+        };
+        frame.render_widget(
+            Paragraph::new(Span::styled(hint, theme::muted_style())).style(theme::card_style()),
+            Rect::new(list_area.x, list_area.y, list_area.width, 1),
+        );
+        return;
+    }
+
+    let item_h: u16 = if list_area.height >= 6 { 2 } else { 1 };
+    let visible = usize::from(list_area.height / item_h).max(1);
+    let selected = state.requests.http_selected.min(total - 1);
+    let scroll = compute_scroll_offset(selected, state.requests.http_scroll, visible, total);
+    state.requests.http_selected = selected;
+    state.requests.http_scroll = scroll;
+
+    for (idx, ex) in rows.iter().enumerate().skip(scroll).take(visible) {
+        let y = list_area.y.saturating_add(((idx - scroll) as u16) * item_h);
+        if y >= list_area.y.saturating_add(list_area.height) {
+            break;
+        }
+        let actual_h = item_h.min(list_area.y + list_area.height - y);
+        let item_rect = Rect::new(list_area.x, y, list_area.width, actual_h);
+        let is_sel = idx == selected;
+        let bg = if is_sel {
+            theme::BG_ACTIVE_TINT
+        } else {
+            theme::BG_CARD_INNER
+        };
+        let bg_style = Style::default().fg(theme::TEXT_PRIMARY).bg(bg);
+        frame.render_widget(Block::default().style(bg_style), item_rect);
+        hit_map.register(item_rect, MouseTarget::RequestsHttpRow(idx));
+        if is_sel {
+            frame.render_widget(
+                Block::default().style(Style::default().bg(theme::ACCENT)),
+                Rect::new(item_rect.x, item_rect.y, 1, actual_h),
+            );
+        }
+
+        let cx = item_rect.x + 2;
+        let cw = item_rect.width.saturating_sub(3);
+        if cw == 0 {
+            continue;
+        }
+        let w = usize::from(cw);
+        let (st_str, st_color) = match (ex.status, ex.error.as_deref()) {
+            (Some(c), _) if c < 400 => (format!("{c}"), theme::SUCCESS),
+            (Some(c), _) if c < 500 => (format!("{c}"), theme::WARNING),
+            (Some(c), _) => (format!("{c}"), theme::DANGER),
+            (None, Some(_)) => ("ERR".into(), theme::DANGER),
+            (None, None) => ("...".into(), theme::TEXT_MUTED),
+        };
+        let rw_tag = if ex.rewritten { " RW" } else { "" };
+        let ms = ex
+            .duration_ms
+            .map_or_else(|| "-".into(), |m| format!("{m}ms"));
+        let right = format!("{st_str}{rw_tag} {ms}");
+        let left_budget = w.saturating_sub(theme::display_width(&right) + 1);
+        let left = theme::truncate_display(&format!("{} {}", ex.method, ex.host), left_budget);
+        let gap = w.saturating_sub(theme::display_width(&left) + theme::display_width(&right));
+        let line1 = Line::from(vec![
+            Span::styled(
+                left,
+                Style::default()
+                    .fg(theme::TEXT_PRIMARY)
+                    .bg(bg)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(" ".repeat(gap), bg_style),
+            Span::styled(right, Style::default().fg(st_color).bg(bg)),
+        ]);
+        frame.render_widget(
+            Paragraph::new(line1).style(bg_style),
+            Rect::new(cx, item_rect.y, cw, 1),
+        );
+        if actual_h >= 2 {
+            let sub = ex
+                .error
+                .as_deref()
+                .map(|e| format!("ERR: {e}"))
+                .unwrap_or_else(|| ex.path.clone());
+            frame.render_widget(
+                Paragraph::new(Span::styled(
+                    theme::truncate_display(&sub, w),
+                    Style::default().fg(theme::TEXT_SECONDARY).bg(bg),
+                ))
+                .style(bg_style),
+                Rect::new(cx, item_rect.y + 1, cw, 1),
+            );
+        }
     }
 }
 
@@ -541,6 +744,10 @@ fn render_right_pane(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_ma
     if area.height < 6 || area.width < 12 {
         return;
     }
+    if state.requests.detail_open {
+        crate::views::requests_detail::render(frame, area, state, hit_map);
+        return;
+    }
     let (r1, r2) = if area.height >= 28 {
         (6, 7)
     } else if area.height >= 24 {
@@ -561,13 +768,18 @@ fn render_right_pane(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_ma
         ])
         .split(area);
 
-    render_capture_overview(frame, rows[0], state);
+    render_capture_overview(frame, rows[0], state, hit_map);
     render_throughput_and_split(frame, rows[1], state);
     render_hot_hosts_card(frame, rows[2], state, hit_map);
 }
 
-/// 右栏行 1：抓包概览（4 等分微卡 + MITM 状态胶囊）
-fn render_capture_overview(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
+/// 右栏行 1：抓包概览（4 等分微卡 + MITM 状态胶囊 + [ 详情 ] 切换按钮）
+fn render_capture_overview(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    state: &AppState,
+    hit_map: &mut HitMap,
+) {
     let lang = state.language;
     let block = theme::card_block();
     let inner = block.inner(area);
@@ -609,8 +821,21 @@ fn render_capture_overview(frame: &mut Frame<'_>, area: Rect, state: &AppState) 
             theme::TEXT_MUTED,
         )
     };
+    let detail_btn = format!("[ {} ]", t(lang, "详情", "Detail"));
+    let detail_w = theme::display_width(&detail_btn) as u16;
+    let mut header_w = inner.width;
+    if header_w > detail_w + 14 {
+        let btn_rect = Rect::new(inner.x + inner.width - detail_w, inner.y, detail_w, 1);
+        frame.render_widget(
+            Paragraph::new(Span::styled(detail_btn, theme::pill_subtle_style())),
+            btn_rect,
+        );
+        hit_map.register(btn_rect, MouseTarget::RequestsToggleDetailButton);
+        header_w = header_w.saturating_sub(detail_w + 1);
+    }
+
     let title = t(lang, "抓包概览", "Capture Overview");
-    let w = usize::from(inner.width);
+    let w = usize::from(header_w);
     let bw = theme::display_width(&badge_text);
     let tw = theme::display_width(title);
     let header_line = if tw + bw < w {
@@ -630,7 +855,7 @@ fn render_capture_overview(frame: &mut Frame<'_>, area: Rect, state: &AppState) 
     };
     frame.render_widget(
         Paragraph::new(header_line).style(theme::card_style()),
-        Rect::new(inner.x, inner.y, inner.width, 1),
+        Rect::new(inner.x, inner.y, header_w, 1),
     );
 
     if inner.height < 2 {
@@ -682,10 +907,15 @@ fn render_capture_overview(frame: &mut Frame<'_>, area: Rect, state: &AppState) 
         )
     };
 
-    let dns_sub = if state.capabilities.supports_dns_watch {
-        t(lang, "实时流", "Live Stream")
-    } else {
-        t(lang, "交互查询", "Manual")
+    let dns_sub = match state.dns_cache_hit_rate_pct() {
+        Some(pct) => match lang {
+            crate::UiLanguage::ZhCn => format!("缓存 {pct}%"),
+            crate::UiLanguage::EnUs => format!("Cache {pct}%"),
+        },
+        None if state.capabilities.supports_dns_watch => {
+            t(lang, "实时流", "Live Stream").to_owned()
+        }
+        None => t(lang, "交互查询", "Manual").to_owned(),
     };
     let closed_sub = if state.capabilities.supports_incremental_streams {
         t(lang, "内核统计", "Core")
@@ -928,25 +1158,65 @@ fn render_split_quality_card(frame: &mut Frame<'_>, area: Rect, state: &AppState
     }
 
     if inner.height >= 4 {
-        let dns_avg = match state.average_dns_delay_ms() {
-            Some(ms) => format!("{ms} ms"),
-            None => "--".to_owned(),
-        };
-        let quality_line = format!(
-            "{}: {dns_avg}   {}   {}: {}",
-            t(lang, "DNS 平均耗时", "DNS Avg"),
-            icons::PIPE,
-            t(lang, "模式", "Mode"),
-            i18n::tunnel_mode_label(state.general.mode, lang)
-        );
-        frame.render_widget(
-            Paragraph::new(Span::styled(
-                theme::truncate_display(&quality_line, w),
-                theme::muted_style(),
-            ))
-            .style(theme::card_style()),
-            Rect::new(inner.x, inner.y + inner.height - 1, inner.width, 1),
-        );
+        let dns_avg = state
+            .average_dns_delay_ms()
+            .map_or_else(|| "--".to_owned(), |ms| format!("{ms}ms"));
+        let dns_hit = state
+            .dns_cache_hit_rate_pct()
+            .map_or_else(|| "--".to_owned(), |pct| format!("{pct}%"));
+        let http_ok = state
+            .http_success_rate_pct()
+            .map_or_else(|| "--".to_owned(), |pct| format!("{pct}%"));
+        let http_avg = state
+            .average_http_duration_ms()
+            .map_or_else(|| "--".to_owned(), |ms| format!("{ms}ms"));
+        if inner.height >= 5 {
+            let dns_line = match lang {
+                crate::UiLanguage::ZhCn => {
+                    format!("DNS 均 {dns_avg} {} 缓存 {dns_hit}", icons::PIPE)
+                }
+                crate::UiLanguage::EnUs => {
+                    format!("DNS Avg {dns_avg} {} Hit {dns_hit}", icons::PIPE)
+                }
+            };
+            let http_line = match lang {
+                crate::UiLanguage::ZhCn => {
+                    format!("HTTP 成功 {http_ok} {} 均 {http_avg}", icons::PIPE)
+                }
+                crate::UiLanguage::EnUs => {
+                    format!("HTTP OK {http_ok} {} Avg {http_avg}", icons::PIPE)
+                }
+            };
+            frame.render_widget(
+                Paragraph::new(Span::styled(
+                    theme::truncate_display(&dns_line, w),
+                    theme::muted_style(),
+                ))
+                .style(theme::card_style()),
+                Rect::new(inner.x, inner.y + inner.height - 2, inner.width, 1),
+            );
+            frame.render_widget(
+                Paragraph::new(Span::styled(
+                    theme::truncate_display(&http_line, w),
+                    theme::muted_style(),
+                ))
+                .style(theme::card_style()),
+                Rect::new(inner.x, inner.y + inner.height - 1, inner.width, 1),
+            );
+        } else {
+            let quality_line = format!(
+                "D:{dns_avg}/{dns_hit} {} H:{http_ok}/{http_avg}",
+                icons::PIPE
+            );
+            frame.render_widget(
+                Paragraph::new(Span::styled(
+                    theme::truncate_display(&quality_line, w),
+                    theme::muted_style(),
+                ))
+                .style(theme::card_style()),
+                Rect::new(inner.x, inner.y + inner.height - 1, inner.width, 1),
+            );
+        }
     }
 }
 
@@ -1012,21 +1282,25 @@ fn render_hot_hosts_card(
         .hot_hosts(state.requests.hot_hosts_by_traffic);
     let w = usize::from(inner.width);
 
-    // 列宽自适应分配（严格按 display_width 对齐）
-    let col_bytes = 10usize;
-    let col_conns = 6usize;
-    let col_exit = 14usize.min(w / 4);
+    // 列宽自适应分配（补齐 MITM 标记与耗时列，严格按 display_width 对齐）
+    let col_bytes = 9usize;
+    let col_lat = 7usize;
+    let col_conns = 5usize;
+    let col_mitm = 4usize;
+    let col_exit = 12usize.min(w / 5);
     let col_host = w
-        .saturating_sub(col_exit + col_conns + col_bytes + 3)
+        .saturating_sub(col_exit + col_mitm + col_conns + col_lat + col_bytes + 5)
         .max(8);
 
     // 表头行
     let header_line = format!(
-        "{} {} {} {}",
+        "{} {} {} {} {} {}",
         theme::pad_left_display(t(lang, "主机", "HOST"), col_host),
         theme::pad_left_display(t(lang, "出口", "EXIT"), col_exit),
-        theme::pad_right_display(t(lang, "连接", "CONNS"), col_conns),
-        theme::pad_right_display(t(lang, "流量", "TRAFFIC"), col_bytes),
+        theme::pad_left_display("MITM", col_mitm),
+        theme::pad_right_display(t(lang, "连接", "CONN"), col_conns),
+        theme::pad_right_display(t(lang, "耗时", "TIME"), col_lat),
+        theme::pad_right_display(t(lang, "流量", "TRAF"), col_bytes),
     );
     frame.render_widget(
         Paragraph::new(Span::styled(
@@ -1056,15 +1330,32 @@ fn render_hot_hosts_card(
 
     for (idx, item) in hosts.iter().take(avail).enumerate() {
         let row_rect = Rect::new(inner.x, body_y + idx as u16, inner.width, 1);
+        let has_mitm = state.host_has_mitm_capture(&item.host);
+        let mitm_tag = if has_mitm { "MITM" } else { "-" };
+        let lat_str = state
+            .host_latency_ms(&item.host)
+            .map_or_else(|| "-".to_owned(), |ms| format!("{ms}ms"));
         let bytes_str = theme::format_bytes_compact(item.total_bytes);
+        let is_filtered = !state.connections.search_query.is_empty()
+            && state
+                .connections
+                .search_query
+                .eq_ignore_ascii_case(&item.host);
+        let bg = if is_filtered {
+            theme::BG_ACTIVE_TINT
+        } else {
+            theme::BG_CARD
+        };
         let row_text = format!(
-            "{} {} {} {}",
+            "{} {} {} {} {} {}",
             theme::pad_left_display(&item.host, col_host),
             theme::pad_left_display(&item.exit, col_exit),
+            theme::pad_left_display(mitm_tag, col_mitm),
             theme::pad_right_display(&item.connection_count.to_string(), col_conns),
+            theme::pad_right_display(&lat_str, col_lat),
             theme::pad_right_display(&bytes_str, col_bytes),
         );
-        let fg: Color = if idx == 0 {
+        let fg: Color = if idx == 0 || is_filtered {
             theme::ACCENT
         } else {
             theme::TEXT_PRIMARY
@@ -1072,10 +1363,11 @@ fn render_hot_hosts_card(
         frame.render_widget(
             Paragraph::new(Span::styled(
                 theme::truncate_display(&row_text, w),
-                Style::default().fg(fg),
+                Style::default().fg(fg).bg(bg),
             ))
-            .style(theme::card_style()),
+            .style(Style::default().bg(bg)),
             row_rect,
         );
+        hit_map.register(row_rect, MouseTarget::RequestsHotHostRow(item.host.clone()));
     }
 }

@@ -580,6 +580,11 @@ pub fn mitm_summary_from_ipc(summary: &ipc::MitmExchangeSummary) -> MitmExchange
             .flatten(),
         timestamp: (!summary.start.is_empty()).then(|| summary.start.clone()),
         error: (!summary.error.is_empty()).then(|| summary.error.clone()),
+        connection_id: summary.connection_id,
+        rewritten: summary.rewritten,
+        content_type: (!summary.content_type.is_empty()).then(|| summary.content_type.clone()),
+        request_size: u64::try_from(summary.request_size).unwrap_or(0),
+        response_size: u64::try_from(summary.response_size).unwrap_or(0),
     }
 }
 

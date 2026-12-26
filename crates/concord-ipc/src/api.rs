@@ -8,7 +8,8 @@ use crate::types::{
     DnsQueryParams, DnsQueryResult, DnsWatchParams, Empty, EngineStartParams, EngineStateParams,
     EngineStatus, EventsWatchParams, GeneralState, GeoUpdateParams, HelloParams, HelloResult,
     LogEntry, LogWatchParams, MeshExitNodeParams, MeshParams, MeshPingParams, MeshPingResult,
-    MeshStatus, MeshWatchParams, MitmCertificate, MitmExchangesParams, MitmExchangesResult,
+    MeshStatus, MeshWatchParams, MitmBodyParams, MitmBodyResult, MitmCertificate,
+    MitmExchangeParams, MitmExchangeResult, MitmExchangesParams, MitmExchangesResult,
     MitmFetchModuleParams, MitmModuleStatusList, MitmQueryAnswer, MitmQueryParams,
     MitmScriptParams, MitmScriptResult, MitmValidateParams, MitmValidateResult, OutboundIp,
     OutboundIpParams, ProviderList, ProviderNameParams, ProxyDelta, ProxyGroups, ProxySelectParams,
@@ -265,6 +266,16 @@ pub const SUPPORTED_METHODS: &[MethodDescriptor] = &[
     },
     MethodDescriptor {
         name: "mitm.query",
+        kind: "unary",
+        policy: None,
+    },
+    MethodDescriptor {
+        name: "mitm.exchange",
+        kind: "unary",
+        policy: None,
+    },
+    MethodDescriptor {
+        name: "mitm.body",
         kind: "unary",
         policy: None,
     },
@@ -590,6 +601,17 @@ impl IpcClient {
 
     pub async fn mitm_query(&self, params: &MitmQueryParams) -> Result<MitmQueryAnswer, IpcError> {
         self.call("mitm.query", params).await
+    }
+
+    pub async fn mitm_exchange(
+        &self,
+        params: &MitmExchangeParams,
+    ) -> Result<MitmExchangeResult, IpcError> {
+        self.call("mitm.exchange", params).await
+    }
+
+    pub async fn mitm_body(&self, params: &MitmBodyParams) -> Result<MitmBodyResult, IpcError> {
+        self.call("mitm.body", params).await
     }
 
     pub async fn mitm_validate(

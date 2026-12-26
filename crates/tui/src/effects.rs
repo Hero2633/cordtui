@@ -202,6 +202,9 @@ impl EffectExecutor {
                         if caps.supports_mitm || caps.supports_incremental_streams {
                             self.spawn_capture_overview_load();
                         }
+                        if caps.supports_mitm {
+                            self.spawn_mitm_status_load();
+                        }
                     }
                     Tab::Traffic => {
                         // 进入流量统计页时拉取一次轻量连接快照补充应用/域名/节点三榜，不开常驻 /connections WS。
@@ -733,6 +736,33 @@ impl EffectExecutor {
                 tokio::spawn(async move {
                     let result = backend.mitm_run_script(&name).await;
                     let _ = tx.send(BackendEvent::MitmScriptExecuted(result)).await;
+                });
+            }
+            Effect::LoadMitmExchangeDetail(id) => {
+                let backend = Arc::clone(&self.backend);
+                let tx = self.event_tx.clone();
+                tokio::spawn(async move {
+                    let result = backend
+                        .mitm_exchange_detail(id)
+                        .await
+                        .map(|opt| opt.map(Box::new));
+                    let _ = tx
+                        .send(BackendEvent::MitmExchangeDetailLoaded { id, result })
+                        .await;
+                });
+            }
+            Effect::LoadMitmExchangeBody { id, response } => {
+                let backend = Arc::clone(&self.backend);
+                let tx = self.event_tx.clone();
+                tokio::spawn(async move {
+                    let result = backend.mitm_exchange_body(id, response).await;
+                    let _ = tx
+                        .send(BackendEvent::MitmExchangeBodyLoaded {
+                            id,
+                            response,
+                            result,
+                        })
+                        .await;
                 });
             }
             Effect::LoadDaemonSettings => {

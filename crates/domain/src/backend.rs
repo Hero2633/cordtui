@@ -292,6 +292,21 @@ pub trait CoreBackend: Send + Sync {
         Err(BackendError::Unsupported("mitm run script"))
     }
 
+    async fn mitm_exchange_detail(
+        &self,
+        _id: i64,
+    ) -> Result<Option<MitmExchangeDetail>, BackendError> {
+        Err(BackendError::Unsupported("mitm exchange detail"))
+    }
+
+    async fn mitm_exchange_body(
+        &self,
+        _id: i64,
+        _response: bool,
+    ) -> Result<Option<MitmBodyPreview>, BackendError> {
+        Err(BackendError::Unsupported("mitm exchange body"))
+    }
+
     async fn start_engine(&self) -> Result<(), BackendError> {
         Err(BackendError::Unsupported("engine control"))
     }

@@ -369,6 +369,8 @@ fn map_page_specific_key(state: &AppState, key: KeyEvent) -> Action {
             KeyCode::Char('s') => Action::CycleConnectionSort,
             KeyCode::Char(' ') => Action::ToggleConnectionsPause,
             KeyCode::Char('n') => Action::OpenDnsQueryModal,
+            KeyCode::Char('i') => Action::ToggleRequestsDetail,
+            KeyCode::Char('c') => Action::ClearRequestsFilter,
             _ => Action::Noop,
         },
         Tab::Traffic => match key.code {
@@ -617,6 +619,26 @@ pub fn map_mouse_event(
                 MouseTarget::RequestsNewDnsQueryButton => Action::OpenDnsQueryModal,
                 MouseTarget::RequestsHotHostSort(by_traffic) => {
                     Action::SetHotHostsSortByTraffic(*by_traffic)
+                }
+                MouseTarget::RequestsHotHostRow(host) => Action::FilterRequestsByHost(host.clone()),
+                MouseTarget::RequestsHttpRow(index) => Action::SelectHttpExchange { index: *index },
+                MouseTarget::RequestsToggleDetailButton => Action::ToggleRequestsDetail,
+                MouseTarget::RequestsFilterByHost(host) => {
+                    Action::FilterRequestsByHost(host.clone())
+                }
+                MouseTarget::RequestsClearFilterButton => Action::ClearRequestsFilter,
+                MouseTarget::RequestsJumpRelatedConnection {
+                    connection_id,
+                    host,
+                } => Action::JumpToRelatedConnection {
+                    connection_id: *connection_id,
+                    host: host.clone(),
+                },
+                MouseTarget::RequestsLoadHttpBody { id, response } => {
+                    Action::LoadMitmExchangeBody {
+                        id: *id,
+                        response: *response,
+                    }
                 }
                 MouseTarget::ConnectionsSortButton => Action::CycleConnectionSort,
                 MouseTarget::ConnectionsPauseButton => Action::ToggleConnectionsPause,

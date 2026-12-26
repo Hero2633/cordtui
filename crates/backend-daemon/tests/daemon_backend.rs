@@ -460,6 +460,15 @@ async fn handle_unary(
             backend.mitm_run_script(&name).await,
             CtlResponse::MitmScriptOutput,
         ),
+        CtlRequest::MitmExchangeDetail { id } => {
+            to_resp(backend.mitm_exchange_detail(id).await, |d| {
+                CtlResponse::MitmExchangeDetail(d.map(Box::new))
+            })
+        }
+        CtlRequest::MitmExchangeBody { id, response } => to_resp(
+            backend.mitm_exchange_body(id, response).await,
+            CtlResponse::MitmExchangeBody,
+        ),
         CtlRequest::SetMitmCapture { enabled } => to_ack(backend.set_mitm_capture(enabled).await),
         CtlRequest::MitmGenerateCa => {
             to_resp(backend.mitm_generate_ca().await, CtlResponse::MitmCa)

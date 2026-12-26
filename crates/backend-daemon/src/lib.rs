@@ -19,10 +19,11 @@ use cordtui_domain::{
     ConfigReloadSource, ConnectionSnapshot, CoreBackend, CoreMemoryDetail, CoreRuntimeInfo,
     CoreVersion, CtlRequest, CtlResponse, CtlStreamFrame, CtlStreamKind, DaemonSettings,
     DnsQueryRecord, DnsQueryResult, ExitIpInfo, GeneralConfig, GeneralPatch, LogEntry, LogLevel,
-    MemorySample, MitmCaInfo, MitmConfig, MitmModuleStatus, MitmScriptRunResult, MitmStatus,
-    MitmTrustCheck, MitmValidationIssue, ProviderCatalog, ProxyCatalog, RuleItem,
-    ServiceProbeResult, ServiceProbeTarget, StreamSubscription, TailnetConfig, TailnetConfigUpdate,
-    TailnetPingResult, TailnetStatus, TrafficRange, TrafficSample, TrafficStatsReport,
+    MemorySample, MitmBodyPreview, MitmCaInfo, MitmConfig, MitmExchangeDetail, MitmModuleStatus,
+    MitmScriptRunResult, MitmStatus, MitmTrustCheck, MitmValidationIssue, ProviderCatalog,
+    ProxyCatalog, RuleItem, ServiceProbeResult, ServiceProbeTarget, StreamSubscription,
+    TailnetConfig, TailnetConfigUpdate, TailnetPingResult, TailnetStatus, TrafficRange,
+    TrafficSample, TrafficStatsReport,
 };
 use tracing::warn;
 
@@ -667,6 +668,30 @@ impl CoreBackend for DaemonBackend {
         {
             CtlResponse::MitmScriptOutput(output) => Ok(output),
             other => Err(frame::unexpected_response("MitmScriptOutput", &other)),
+        }
+    }
+
+    async fn mitm_exchange_detail(
+        &self,
+        id: i64,
+    ) -> Result<Option<MitmExchangeDetail>, BackendError> {
+        match self.call(CtlRequest::MitmExchangeDetail { id }).await? {
+            CtlResponse::MitmExchangeDetail(detail) => Ok(detail.map(|d| *d)),
+            other => Err(frame::unexpected_response("MitmExchangeDetail", &other)),
+        }
+    }
+
+    async fn mitm_exchange_body(
+        &self,
+        id: i64,
+        response: bool,
+    ) -> Result<Option<MitmBodyPreview>, BackendError> {
+        match self
+            .call(CtlRequest::MitmExchangeBody { id, response })
+            .await?
+        {
+            CtlResponse::MitmExchangeBody(body) => Ok(body),
+            other => Err(frame::unexpected_response("MitmExchangeBody", &other)),
         }
     }
 

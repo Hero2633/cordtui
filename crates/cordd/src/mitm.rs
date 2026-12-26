@@ -9,7 +9,8 @@ use std::path::{Component, Path, PathBuf};
 
 use cordtui_concord_ipc::types as ipc;
 use cordtui_domain::{
-    BackendError, MitmCaInfo, MitmModuleResourceStatus, MitmModuleStatus, MitmScriptRunResult,
+    BackendError, MitmBodyPreview, MitmCaInfo, MitmExchangeAction, MitmExchangeDetail,
+    MitmExchangeRoute, MitmModuleResourceStatus, MitmModuleStatus, MitmScriptRunResult,
     MitmTrustCheck, MitmTrustState, MitmValidationIssue,
 };
 
@@ -288,6 +289,153 @@ pub fn script_result_from_ipc(name: &str, res: &ipc::MitmScriptResult) -> MitmSc
     }
 }
 
+pub fn exchange_detail_from_ipc(ex: &ipc::MitmExchange) -> MitmExchangeDetail {
+    let flatten_headers = |map: &std::collections::BTreeMap<String, Vec<String>>| {
+        let mut out = Vec::new();
+        for (k, vals) in map {
+            out.push((k.clone(), vals.join(", ")));
+        }
+        out
+    };
+    let request_headers = flatten_headers(&ex.request_header);
+    let response_headers = ex
+        .response_header
+        .as_ref()
+        .map(flatten_headers)
+        .unwrap_or_default();
+    let actions = ex
+        .actions
+        .iter()
+        .map(|a| MitmExchangeAction {
+            kind: a.kind.clone(),
+            phase: (!a.phase.is_empty()).then(|| a.phase.clone()),
+            detail: (!a.detail.is_empty()).then(|| a.detail.clone()),
+            module: (!a.module.is_empty()).then(|| a.module.clone()),
+        })
+        .collect();
+    let route = ex.route.as_ref().map(|r| MitmExchangeRoute {
+        rule: (!r.rule.is_empty()).then(|| r.rule.clone()),
+        rule_payload: (!r.rule_payload.is_empty()).then(|| r.rule_payload.clone()),
+        chains: r.chains.clone(),
+    });
+
+    MitmExchangeDetail {
+        id: ex.id,
+        method: ex.method.clone(),
+        url: ex.url.clone(),
+        original_url: (!ex.original_url.is_empty()).then(|| ex.original_url.clone()),
+        host: ex.host.clone(),
+        path: ex.path.clone(),
+        proto: ex.proto.clone(),
+        status: (ex.status > 0)
+            .then(|| u16::try_from(ex.status).ok())
+            .flatten(),
+        reason: (!ex.reason.is_empty()).then(|| ex.reason.clone()),
+        duration_ms: (ex.duration >= 0)
+            .then(|| u32::try_from(ex.duration).ok())
+            .flatten(),
+        ttfb_ms: (ex.ttfb >= 0)
+            .then(|| u32::try_from(ex.ttfb).ok())
+            .flatten(),
+        request_size: u64::try_from(ex.request_size).unwrap_or(0),
+        response_size: u64::try_from(ex.response_size).unwrap_or(0),
+        content_type: (!ex.content_type.is_empty()).then(|| ex.content_type.clone()),
+        rewritten: ex.rewritten,
+        connection_id: ex.connection_id,
+        process: ex
+            .app
+            .as_ref()
+            .filter(|a| !a.process.is_empty())
+            .map(|a| a.process.clone()),
+        error: (!ex.error.is_empty()).then(|| ex.error.clone()),
+        start: (!ex.start.is_empty()).then(|| ex.start.clone()),
+        request_headers,
+        response_headers,
+        actions,
+        route,
+    }
+}
+
+/// 预览正文最大字节数（4 KiB），防止巨型响应体撑爆 TUI 渲染内存。
+const BODY_PREVIEW_MAX_BYTES: usize = 4096;
+
+/// 零依赖标准 Base64 解码（忽略空白字符，非法字符返回 `None`）。
+fn decode_base64_standard(input: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(input.len() * 3 / 4);
+    let mut buf = [0u8; 4];
+    let mut len = 0usize;
+    let mut pad = 0usize;
+
+    for b in input.bytes() {
+        if b.is_ascii_whitespace() {
+            continue;
+        }
+        if b == b'=' {
+            pad += 1;
+            buf[len] = 0;
+            len += 1;
+        } else {
+            if pad > 0 {
+                return None;
+            }
+            let val = match b {
+                b'A'..=b'Z' => b - b'A',
+                b'a'..=b'z' => b - b'a' + 26,
+                b'0'..=b'9' => b - b'0' + 52,
+                b'+' => 62,
+                b'/' => 63,
+                _ => return None,
+            };
+            buf[len] = val;
+            len += 1;
+        }
+        if len == 4 {
+            out.push((buf[0] << 2) | (buf[1] >> 4));
+            if pad < 2 {
+                out.push((buf[1] << 4) | (buf[2] >> 2));
+            }
+            if pad == 0 {
+                out.push((buf[2] << 6) | buf[3]);
+            }
+            len = 0;
+            pad = 0;
+        }
+    }
+    if len != 0 {
+        return None;
+    }
+    Some(out)
+}
+
+pub fn body_preview_from_ipc(body: &ipc::MitmBody) -> MitmBodyPreview {
+    let raw = decode_base64_standard(&body.data).unwrap_or_default();
+    let size_bytes = raw.len();
+    let encoding = (!body.encoding.is_empty()).then(|| body.encoding.clone());
+    let slice_len = raw.len().min(BODY_PREVIEW_MAX_BYTES);
+    let truncated = body.truncated || raw.len() > BODY_PREVIEW_MAX_BYTES;
+
+    let sample = &raw[..slice_len];
+    let is_binary = sample
+        .iter()
+        .any(|&b| b == 0 || (b < 0x09) || (b > 0x0D && b < 0x20));
+    let text_preview = if is_binary {
+        format!("<binary {size_bytes} bytes>")
+    } else {
+        match std::str::from_utf8(sample) {
+            Ok(s) => s.to_owned(),
+            Err(_) => String::from_utf8_lossy(sample).into_owned(),
+        }
+    };
+
+    MitmBodyPreview {
+        text_preview,
+        size_bytes,
+        truncated,
+        encoding,
+        is_binary,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -330,5 +478,29 @@ mod tests {
     fn export_ca_rejects_traversal_and_empty_path() {
         assert!(export_ca_pem("", "PEM").is_err());
         assert!(export_ca_pem("../escape.pem", "PEM").is_err());
+    }
+
+    #[test]
+    fn body_preview_decodes_utf8_and_flags_binary() {
+        let text_body = ipc::MitmBody {
+            data: "aGVsbG8gd29ybGQ=".into(),
+            truncated: false,
+            encoding: String::new(),
+        };
+        let preview = body_preview_from_ipc(&text_body);
+        assert_eq!(preview.text_preview, "hello world");
+        assert_eq!(preview.size_bytes, 11);
+        assert!(!preview.is_binary);
+        assert!(!preview.truncated);
+
+        let bin_body = ipc::MitmBody {
+            data: "AAECAw==".into(),
+            truncated: true,
+            encoding: "gzip".into(),
+        };
+        let bin_preview = body_preview_from_ipc(&bin_body);
+        assert!(bin_preview.is_binary);
+        assert!(bin_preview.truncated);
+        assert_eq!(bin_preview.encoding.as_deref(), Some("gzip"));
     }
 }

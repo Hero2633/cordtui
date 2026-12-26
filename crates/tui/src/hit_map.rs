@@ -21,8 +21,10 @@ pub enum ScrollRegion {
     ProxyNodes,
     Profiles,
     RequestsConnections,
+    RequestsHttp,
     RequestsDns,
     DashboardGroups,
+    RequestsDetail,
     ToolsMenu,
     ToolsNetwork,
     ToolsRules,
@@ -138,6 +140,19 @@ pub enum MouseTarget {
     RequestsLeftTab(RequestsLeftTab),
     RequestsNewDnsQueryButton,
     RequestsHotHostSort(bool),
+    RequestsHotHostRow(String),
+    RequestsHttpRow(usize),
+    RequestsToggleDetailButton,
+    RequestsFilterByHost(String),
+    RequestsClearFilterButton,
+    RequestsJumpRelatedConnection {
+        connection_id: Option<u64>,
+        host: String,
+    },
+    RequestsLoadHttpBody {
+        id: i64,
+        response: bool,
+    },
     ConnectionsSortButton,
     ConnectionsPauseButton,
     ConnectionsSearchButton,
@@ -299,6 +314,7 @@ impl HitMap {
                 | MouseTarget::ProfileCardValidate(_)
                 | MouseTarget::ProfileCardDelete(_) => return Some(ScrollRegion::Profiles),
                 MouseTarget::ConnectionRow(_) => return Some(ScrollRegion::RequestsConnections),
+                MouseTarget::RequestsHttpRow(_) => return Some(ScrollRegion::RequestsHttp),
                 MouseTarget::DnsRecordRow(_) => return Some(ScrollRegion::RequestsDns),
                 MouseTarget::ToolsMenuRow(_) | MouseTarget::ToolsLanguageOption(_) => {
                     return Some(ScrollRegion::ToolsMenu);

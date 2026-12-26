@@ -10,13 +10,14 @@ use cordtui_domain::{
     BackupScope, CaptureOverview, ConfigReloadSource, ConnectionItem, ConnectionSnapshot,
     ConnectionSortField, CoreMemoryDetail, CoreRuntimeInfo, CoreVersion, DaemonSettings,
     DnsQueryRecord, ExitIpInfo, GeneralConfig, GeneralPatch, LogEntry, LogLevel, MemorySample,
-    MitmConfig, MitmModuleStatus, MitmScriptRunResult, MitmStatus, MitmTrustCheck,
-    MitmValidationIssue, ProfileEntry, ProfilePatch, ProviderCatalog, ProviderItem, ProxyCatalog,
-    ProxyMemberView, ProxySortOrder, RestoreStrategy, RuleItem, ServiceProbeResult,
-    ServiceProbeTarget, StreamEvent, SystemProxyStatus, TailnetConfig, TailnetConfigUpdate,
-    TailnetInboundPorts, TailnetPingResult, TailnetStatus, TrafficRange, TrafficSample,
-    TrafficStatsReport, TunPatch, TunnelMode, UiLanguage, parse_tailnet_port_list,
-    validate_tailnet_control_url, validate_tailnet_dialer_proxy, validate_tailnet_inbound,
+    MitmBodyPreview, MitmConfig, MitmExchangeDetail, MitmExchangeSummary, MitmModuleStatus,
+    MitmScriptRunResult, MitmStatus, MitmTrustCheck, MitmValidationIssue, ProfileEntry,
+    ProfilePatch, ProviderCatalog, ProviderItem, ProxyCatalog, ProxyMemberView, ProxySortOrder,
+    RestoreStrategy, RuleItem, ServiceProbeResult, ServiceProbeTarget, StreamEvent,
+    SystemProxyStatus, TailnetConfig, TailnetConfigUpdate, TailnetInboundPorts, TailnetPingResult,
+    TailnetStatus, TrafficRange, TrafficSample, TrafficStatsReport, TunPatch, TunnelMode,
+    UiLanguage, parse_tailnet_port_list, validate_tailnet_control_url,
+    validate_tailnet_dialer_proxy, validate_tailnet_inbound,
 };
 
 use crate::TuiConfig;
@@ -370,9 +371,16 @@ impl ConnectionsState {
 #[derive(Debug, Clone, Default)]
 pub struct RequestsState {
     pub left_tab: RequestsLeftTab,
+    pub http_selected: usize,
+    pub http_scroll: usize,
     pub dns_selected: usize,
     pub dns_scroll: usize,
     pub hot_hosts_by_traffic: bool,
+    pub detail_open: bool,
+    pub detail_scroll: usize,
+    pub exchange_detail: Option<MitmExchangeDetail>,
+    pub exchange_detail_loading: bool,
+    pub exchange_body: Option<(bool, MitmBodyPreview)>,
 }
 
 /// Traffic 流量统计大屏专属视图状态。
@@ -688,6 +696,8 @@ impl AppState {
             .as_ref()
             .map_or(0, |status| status.recent_exchanges.len());
         clamp_index(&mut self.tools.mitm_selected, exchange_len);
+        let http_len = self.filtered_http_exchanges().len();
+        clamp_index(&mut self.requests.http_selected, http_len);
         clamp_index(
             &mut self.tools.mitm_module_selected,
             self.mitm_modules.len(),
@@ -715,12 +725,137 @@ impl AppState {
             .collect()
     }
 
+    pub fn filtered_http_exchanges(&self) -> Vec<&MitmExchangeSummary> {
+        let Some(status) = &self.mitm_status else {
+            return Vec::new();
+        };
+        let query = self.connections.search_query.trim().to_lowercase();
+        status
+            .recent_exchanges
+            .iter()
+            .filter(|ex| {
+                query.is_empty()
+                    || ex.host.to_lowercase().contains(&query)
+                    || ex.path.to_lowercase().contains(&query)
+                    || ex.method.to_lowercase().contains(&query)
+                    || ex
+                        .error
+                        .as_deref()
+                        .is_some_and(|e| e.to_lowercase().contains(&query))
+            })
+            .collect()
+    }
+
+    pub fn selected_http_exchange(&self) -> Option<&MitmExchangeSummary> {
+        let rows = self.filtered_http_exchanges();
+        rows.get(self.requests.http_selected).copied()
+    }
+
+    pub fn selected_dns_record(&self) -> Option<&DnsQueryRecord> {
+        let rows = self.filtered_dns_records();
+        rows.get(self.requests.dns_selected).copied()
+    }
+
     pub fn average_dns_delay_ms(&self) -> Option<u32> {
         if self.dns_records.is_empty() {
             return None;
         }
         let sum: u64 = self.dns_records.iter().map(|r| u64::from(r.delay_ms)).sum();
         Some((sum / self.dns_records.len() as u64) as u32)
+    }
+
+    /// 基于当前观测 DNS 记录计算真实缓存命中率百分比。
+    pub fn dns_cache_hit_rate_pct(&self) -> Option<u8> {
+        if self.dns_records.is_empty() {
+            return None;
+        }
+        let hits = self.dns_records.iter().filter(|r| r.cached).count();
+        Some(((hits * 100) / self.dns_records.len()) as u8)
+    }
+
+    /// 基于真实 MITM HTTP 抓包交换记录计算 HTTP 成功率（2xx/3xx 且无错误）。
+    pub fn http_success_rate_pct(&self) -> Option<u8> {
+        let exchanges = &self.mitm_status.as_ref()?.recent_exchanges;
+        if exchanges.is_empty() {
+            return None;
+        }
+        let ok = exchanges
+            .iter()
+            .filter(|e| e.error.is_none() && e.status.is_some_and(|code| code < 400))
+            .count();
+        Some(((ok * 100) / exchanges.len()) as u8)
+    }
+
+    /// 基于真实 MITM HTTP 抓包交换记录计算平均响应耗时（毫秒）。
+    pub fn average_http_duration_ms(&self) -> Option<u32> {
+        let exchanges = &self.mitm_status.as_ref()?.recent_exchanges;
+        let mut sum: u64 = 0;
+        let mut count: u64 = 0;
+        for ex in exchanges {
+            if let Some(ms) = ex.duration_ms {
+                sum = sum.saturating_add(u64::from(ms));
+                count += 1;
+            }
+        }
+        (count > 0).then(|| (sum / count) as u32)
+    }
+
+    /// 判断某主机是否存在 MITM 抓包记录（用于热点主机 MITM 标记）。
+    pub fn host_has_mitm_capture(&self, host: &str) -> bool {
+        self.mitm_status.as_ref().is_some_and(|st| {
+            st.recent_exchanges
+                .iter()
+                .any(|ex| ex.host.eq_ignore_ascii_case(host))
+        })
+    }
+
+    /// 获取某主机的真实观测耗时：优先取 MITM HTTP 交换均值，次取 DNS 记录均值，均无返回 `None`。
+    pub fn host_latency_ms(&self, host: &str) -> Option<u32> {
+        if let Some(st) = &self.mitm_status {
+            let mut sum: u64 = 0;
+            let mut count: u64 = 0;
+            for ex in &st.recent_exchanges {
+                if ex.host.eq_ignore_ascii_case(host)
+                    && let Some(ms) = ex.duration_ms
+                {
+                    sum = sum.saturating_add(u64::from(ms));
+                    count += 1;
+                }
+            }
+            if let Some(avg) = sum.checked_div(count) {
+                return Some(avg as u32);
+            }
+        }
+        let mut sum: u64 = 0;
+        let mut count: u64 = 0;
+        for rec in &self.dns_records {
+            if rec.domain.eq_ignore_ascii_case(host) {
+                sum = sum.saturating_add(u64::from(rec.delay_ms));
+                count += 1;
+            }
+        }
+        (count > 0).then(|| (sum / count) as u32)
+    }
+
+    fn trigger_load_selected_http_detail(&mut self, effects: &mut Vec<Effect>) {
+        if !self.capabilities.supports_mitm {
+            return;
+        }
+        if let Some(ex) = self.selected_http_exchange()
+            && let Ok(id) = ex.id.parse::<i64>()
+        {
+            if self
+                .requests
+                .exchange_detail
+                .as_ref()
+                .is_some_and(|d| d.id == id)
+            {
+                return;
+            }
+            self.requests.exchange_detail_loading = true;
+            self.requests.exchange_body = None;
+            effects.push(Effect::LoadMitmExchangeDetail(id));
+        }
     }
 
     fn mark_connected(&mut self) {
@@ -856,6 +991,9 @@ impl AppState {
                     self.modal = None;
                 } else if self.exit_search_mode() {
                     // 退出搜索保留当前过滤结果；再次 Esc 清除过滤。
+                } else if self.active_tab == Tab::Requests && self.requests.detail_open {
+                    self.requests.detail_open = false;
+                    self.requests.detail_scroll = 0;
                 } else if self.clear_active_search_query() {
                     self.status = Some(StatusMessage::info(t(
                         lang,
@@ -1602,12 +1740,32 @@ impl AppState {
             }
             Action::SetRequestsLeftTab(tab) => {
                 self.requests.left_tab = tab;
+                self.requests.detail_scroll = 0;
+                if tab == RequestsLeftTab::Http && self.capabilities.supports_mitm {
+                    effects.push(Effect::LoadMitmStatus);
+                    if self.requests.detail_open {
+                        self.trigger_load_selected_http_detail(&mut effects);
+                    }
+                }
             }
             Action::SelectConnection { index } => {
                 let len = self.connections.visible_rows().len();
                 if index < len {
                     self.requests.left_tab = RequestsLeftTab::Connections;
                     self.connections.selected = index;
+                    self.requests.detail_scroll = 0;
+                }
+            }
+            Action::SelectHttpExchange { index } => {
+                let len = self.filtered_http_exchanges().len();
+                if index < len {
+                    self.requests.left_tab = RequestsLeftTab::Http;
+                    self.requests.http_selected = index;
+                    self.requests.detail_scroll = 0;
+                    self.requests.exchange_body = None;
+                    if self.requests.detail_open {
+                        self.trigger_load_selected_http_detail(&mut effects);
+                    }
                 }
             }
             Action::SelectDnsRecord { index } => {
@@ -1615,6 +1773,87 @@ impl AppState {
                 if index < len {
                     self.requests.left_tab = RequestsLeftTab::Dns;
                     self.requests.dns_selected = index;
+                    self.requests.detail_scroll = 0;
+                }
+            }
+            Action::ToggleRequestsDetail => {
+                self.requests.detail_open = !self.requests.detail_open;
+                self.requests.detail_scroll = 0;
+                if self.requests.detail_open && self.requests.left_tab == RequestsLeftTab::Http {
+                    self.trigger_load_selected_http_detail(&mut effects);
+                }
+            }
+            Action::FilterRequestsByHost(host) => {
+                let trimmed = host.trim().to_owned();
+                if !trimmed.is_empty() {
+                    if self.connections.search_query.eq_ignore_ascii_case(&trimmed) {
+                        self.connections.search_query.clear();
+                        self.status = Some(StatusMessage::info(t(
+                            lang,
+                            "已取消主机过滤",
+                            "Host filter cleared",
+                        )));
+                    } else {
+                        self.connections.search_query = trimmed.clone();
+                        self.status = Some(StatusMessage::info(match lang {
+                            UiLanguage::ZhCn => format!("已按主机筛选：{trimmed}"),
+                            UiLanguage::EnUs => format!("Filtered by host: {trimmed}"),
+                        }));
+                    }
+                    self.connections.searching = false;
+                    self.clamp_active_tab();
+                }
+            }
+            Action::ClearRequestsFilter => {
+                if !self.connections.search_query.is_empty() {
+                    self.connections.search_query.clear();
+                    self.connections.searching = false;
+                    self.clamp_active_tab();
+                    self.status = Some(StatusMessage::info(t(
+                        lang,
+                        "已清除请求筛选",
+                        "Request filter cleared",
+                    )));
+                }
+            }
+            Action::JumpToRelatedConnection {
+                connection_id,
+                host,
+            } => {
+                self.requests.left_tab = RequestsLeftTab::Connections;
+                self.connections.searching = false;
+                let mut matched_idx = None;
+                if let Some(cid) = connection_id {
+                    let cid_str = cid.to_string();
+                    self.connections.search_query.clear();
+                    matched_idx = self
+                        .connections
+                        .visible_rows()
+                        .iter()
+                        .position(|c| c.id == cid_str);
+                }
+                if let Some(idx) = matched_idx {
+                    self.connections.selected = idx;
+                } else if !host.trim().is_empty() {
+                    self.connections.search_query = host.trim().to_owned();
+                    self.connections.clamp_selection();
+                }
+                self.requests.detail_scroll = 0;
+            }
+            Action::LoadMitmExchangeBody { id, response } => {
+                if !self.capabilities.supports_mitm {
+                    self.status = Some(StatusMessage::warning(t(
+                        lang,
+                        "当前后端不支持读取 HTTP 报文体",
+                        "Active backend does not support HTTP body inspection",
+                    )));
+                } else {
+                    self.status = Some(StatusMessage::info(if response {
+                        t(lang, "正在加载响应体预览...", "Loading response body...")
+                    } else {
+                        t(lang, "正在加载请求体预览...", "Loading request body...")
+                    }));
+                    effects.push(Effect::LoadMitmExchangeBody { id, response });
                 }
             }
             Action::SetHotHostsSortByTraffic(by_traffic) => {
@@ -4049,6 +4288,56 @@ impl AppState {
                     }));
                 }
             },
+            BackendEvent::MitmExchangeDetailLoaded { id, result } => {
+                self.requests.exchange_detail_loading = false;
+                match result {
+                    Ok(Some(detail)) => {
+                        self.requests.exchange_detail = Some(*detail);
+                    }
+                    Ok(None) => {
+                        self.status = Some(StatusMessage::warning(match lang {
+                            UiLanguage::ZhCn => format!("抓包缓冲中已不再保留交换 #{id}"),
+                            UiLanguage::EnUs => {
+                                format!("Exchange #{id} is no longer held in capture")
+                            }
+                        }));
+                    }
+                    Err(err) => {
+                        self.status = Some(StatusMessage::error(match lang {
+                            UiLanguage::ZhCn => format!("加载 HTTP 交换详情失败：{err}"),
+                            UiLanguage::EnUs => {
+                                format!("Failed to load HTTP exchange detail: {err}")
+                            }
+                        }));
+                    }
+                }
+            }
+            BackendEvent::MitmExchangeBodyLoaded {
+                id,
+                response,
+                result,
+            } => match result {
+                Ok(Some(preview)) => {
+                    self.requests.exchange_body = Some((response, preview));
+                    self.status = Some(StatusMessage::success(if response {
+                        t(lang, "响应体预览已加载", "Response body loaded")
+                    } else {
+                        t(lang, "请求体预览已加载", "Request body loaded")
+                    }));
+                }
+                Ok(None) => {
+                    self.status = Some(StatusMessage::warning(match lang {
+                        UiLanguage::ZhCn => format!("抓包缓冲中未保留 #{id} 的正文内容"),
+                        UiLanguage::EnUs => format!("Body for #{id} is no longer held"),
+                    }));
+                }
+                Err(err) => {
+                    self.status = Some(StatusMessage::error(match lang {
+                        UiLanguage::ZhCn => format!("读取报文体失败：{err}"),
+                        UiLanguage::EnUs => format!("Failed to load body: {err}"),
+                    }));
+                }
+            },
             BackendEvent::DaemonSettingsLoaded(Ok(settings)) => {
                 self.daemon_settings = settings;
             }
@@ -4805,6 +5094,8 @@ impl AppState {
             Tab::Profiles => self.profiles.clamp_selection(),
             Tab::Requests => {
                 self.connections.clamp_selection();
+                let http_len = self.filtered_http_exchanges().len();
+                clamp_index(&mut self.requests.http_selected, http_len);
                 let dns_len = self.filtered_dns_records().len();
                 clamp_index(&mut self.requests.dns_selected, dns_len);
             }
@@ -4929,6 +5220,11 @@ impl AppState {
                 RequestsLeftTab::Connections => {
                     let len = self.connections.visible_rows().len();
                     shift_index(&mut self.connections.selected, len, delta);
+                }
+                RequestsLeftTab::Http => {
+                    let len = self.filtered_http_exchanges().len();
+                    shift_index(&mut self.requests.http_selected, len, delta);
+                    self.requests.exchange_body = None;
                 }
                 RequestsLeftTab::Dns => {
                     let len = self.filtered_dns_records().len();
@@ -5091,6 +5387,11 @@ impl AppState {
                     let len = self.connections.visible_rows().len();
                     self.connections.selected = if top || len == 0 { 0 } else { len - 1 };
                 }
+                RequestsLeftTab::Http => {
+                    let len = self.filtered_http_exchanges().len();
+                    self.requests.http_selected = if top || len == 0 { 0 } else { len - 1 };
+                    self.requests.exchange_body = None;
+                }
                 RequestsLeftTab::Dns => {
                     let len = self.filtered_dns_records().len();
                     self.requests.dns_selected = if top || len == 0 { 0 } else { len - 1 };
@@ -5150,7 +5451,20 @@ impl AppState {
                 shift_index(&mut self.profiles.selected, len, if left { -1 } else { 1 });
             }
             Tab::Requests => {
-                self.requests.left_tab = self.requests.left_tab.toggle();
+                self.requests.left_tab = if left {
+                    self.requests.left_tab.prev()
+                } else {
+                    self.requests.left_tab.next()
+                };
+                self.requests.detail_scroll = 0;
+                if self.requests.left_tab == RequestsLeftTab::Http
+                    && self.capabilities.supports_mitm
+                {
+                    effects.push(Effect::LoadMitmStatus);
+                    if self.requests.detail_open {
+                        self.trigger_load_selected_http_detail(effects);
+                    }
+                }
             }
             Tab::Traffic => {
                 if left {
@@ -5238,6 +5552,11 @@ impl AppState {
                 let len = self.connections.visible_rows().len();
                 shift_index(&mut self.connections.selected, len, delta);
             }
+            ScrollRegion::RequestsHttp => {
+                let len = self.filtered_http_exchanges().len();
+                shift_index(&mut self.requests.http_selected, len, delta);
+                self.requests.exchange_body = None;
+            }
             ScrollRegion::RequestsDns => {
                 let len = self.filtered_dns_records().len();
                 shift_index(&mut self.requests.dns_selected, len, delta);
@@ -5247,6 +5566,9 @@ impl AppState {
                 let step = if delta > 0 { 1 } else { -1 };
                 self.overview.groups_scroll =
                     shift_scroll(self.overview.groups_scroll, total, step);
+            }
+            ScrollRegion::RequestsDetail => {
+                self.requests.detail_scroll = shift_scroll(self.requests.detail_scroll, 256, delta);
             }
             ScrollRegion::ToolsMenu => {
                 shift_index(&mut self.tools.menu_selected, TOOLS_MENU_COUNT, delta);
@@ -5327,7 +5649,13 @@ impl AppState {
             Tab::Profiles => {
                 self.activate_selected_profile(effects);
             }
-            Tab::Requests => {}
+            Tab::Requests => {
+                self.requests.detail_open = true;
+                self.requests.detail_scroll = 0;
+                if self.requests.left_tab == RequestsLeftTab::Http {
+                    self.trigger_load_selected_http_detail(effects);
+                }
+            }
             Tab::Tools => match self.tools.subpage {
                 ToolsSubpage::Menu => {
                     let idx = self.tools.menu_selected;

@@ -3589,3 +3589,158 @@ async fn profiles_edit_reorder_preview_export_and_active_delete_warning() {
 
     executor.shutdown();
 }
+
+#[tokio::test]
+async fn fc5_requests_http_tab_detail_pane_body_preview_and_hot_host_filter() {
+    use cordtui_domain::DnsQueryRecord;
+
+    let mut snap = MockBackend::with_daemon_sample_data().snapshot();
+    snap.recent_dns = vec![
+        DnsQueryRecord {
+            id: 1,
+            domain: "example.com".into(),
+            record_type: "A".into(),
+            answers: vec!["93.184.216.34".into()],
+            delay_ms: 12,
+            cached: true,
+            route_tag: "DIRECT".into(),
+            timestamp_rfc3339: "2026-01-01T00:00:00Z".into(),
+        },
+        DnsQueryRecord {
+            id: 2,
+            domain: "api.github.com".into(),
+            record_type: "A".into(),
+            answers: vec!["140.82.114.6".into()],
+            delay_ms: 28,
+            cached: false,
+            route_tag: "Proxy".into(),
+            timestamp_rfc3339: "2026-01-01T00:00:01Z".into(),
+        },
+    ];
+    let backend = MockBackend::from_snapshot(snap);
+    let profile_store = MockProfileStore::new();
+    let config = TuiConfig::default();
+    let (tx, mut rx) = mpsc::channel(128);
+    let mut state = AppState::new(&config, true, backend.capabilities());
+    let executor = EffectExecutor::new(
+        Arc::new(backend.clone()),
+        Some(Arc::new(profile_store)),
+        config,
+        tx,
+    );
+
+    let mut terminal = Terminal::new(TestBackend::new(120, 36)).expect("test terminal");
+    let mut hit_map = HitMap::default();
+    let mut dbl = DoubleClickTracker::default();
+    let t0 = Instant::now();
+
+    // 1) 切入 Requests 页，确认三段页签（连接 / HTTP / DNS）、DNS 缓存命中率、HTTP 成功率与热点主机 MITM 标记
+    let effects = state.reduce(Action::SwitchTab(Tab::Requests));
+    executor.dispatch_all(effects);
+    drain_events(&mut state, &executor, &mut rx, 120).await;
+
+    let overview_screen = render_test_frame(&mut terminal, &mut state, &mut hit_map);
+    assert!(
+        overview_screen.contains("HTTP 1"),
+        "overview:\n{overview_screen}"
+    );
+    assert!(
+        overview_screen.contains("缓存 50%"),
+        "overview:\n{overview_screen}"
+    );
+    assert!(
+        overview_screen.contains("HTTP 成功 100% | 均 18ms"),
+        "overview:\n{overview_screen}"
+    );
+    assert!(
+        overview_screen.contains("MITM"),
+        "overview:\n{overview_screen}"
+    );
+    assert_buffer_has_zero_forbidden_chars(&terminal, "FC5/RequestsOverview");
+
+    // 2) 点击热点主机行联动筛选左侧连接列表
+    let target_host = state
+        .connections
+        .snapshot
+        .hot_hosts(false)
+        .first()
+        .expect("demo hot host")
+        .host
+        .clone();
+    let (hx, hy) = hit_map
+        .center_of(&MouseTarget::RequestsHotHostRow(target_host.clone()))
+        .expect("RequestsHotHostRow registered");
+    state.reduce(map_mouse_event(&hit_map, &mut dbl, mouse_click(hx, hy), t0));
+    assert_eq!(state.connections.search_query, target_host);
+
+    // 再次点击热点主机取消过滤
+    state.reduce(map_mouse_event(
+        &hit_map,
+        &mut dbl,
+        mouse_click(hx, hy),
+        t0 + Duration::from_millis(400),
+    ));
+    assert!(state.connections.search_query.is_empty());
+
+    // 3) 点击 [ HTTP ] 页签，查看交换列表并按 Enter 打开右侧详情面板，按需加载头部与响应体
+    let (tab_x, tab_y) = hit_map
+        .center_of(&MouseTarget::RequestsLeftTab(RequestsLeftTab::Http))
+        .expect("RequestsLeftTab(Http) registered");
+    let effects = state.reduce(map_mouse_event(
+        &hit_map,
+        &mut dbl,
+        mouse_click(tab_x, tab_y),
+        t0 + Duration::from_millis(800),
+    ));
+    executor.dispatch_all(effects);
+    drain_events(&mut state, &executor, &mut rx, 80).await;
+    assert_eq!(state.requests.left_tab, RequestsLeftTab::Http);
+
+    let effects = state.reduce(map_key_event(&state, key(KeyCode::Enter)));
+    executor.dispatch_all(effects);
+    drain_events(&mut state, &executor, &mut rx, 80).await;
+    assert!(state.requests.detail_open);
+    let detail_screen = render_test_frame(&mut terminal, &mut state, &mut hit_map);
+    assert!(detail_screen.contains("HTTP 交换详情"));
+    assert!(detail_screen.contains("HTTP/2.0"));
+    assert!(detail_screen.contains("application/json"));
+    assert_buffer_has_zero_forbidden_chars(&terminal, "FC5/HttpDetail");
+
+    let (bx, by) = hit_map
+        .center_of(&MouseTarget::RequestsLoadHttpBody {
+            id: 1,
+            response: true,
+        })
+        .expect("RequestsLoadHttpBody registered");
+    let effects = state.reduce(map_mouse_event(
+        &hit_map,
+        &mut dbl,
+        mouse_click(bx, by),
+        t0 + Duration::from_millis(1200),
+    ));
+    executor.dispatch_all(effects);
+    drain_events(&mut state, &executor, &mut rx, 80).await;
+    let body_screen = render_test_frame(&mut terminal, &mut state, &mut hit_map);
+    assert!(body_screen.contains("响应体预览"));
+    assert!(body_screen.contains("\"ok\":true"));
+
+    // 4) 点击 [ 关联连接 ] 跳转至 Connections 页签；按 Esc 退回概览模式
+    let (lx, ly) = hit_map
+        .center_of(&MouseTarget::RequestsJumpRelatedConnection {
+            connection_id: Some(1),
+            host: "example.com".into(),
+        })
+        .expect("RequestsJumpRelatedConnection registered");
+    state.reduce(map_mouse_event(
+        &hit_map,
+        &mut dbl,
+        mouse_click(lx, ly),
+        t0 + Duration::from_millis(1600),
+    ));
+    assert_eq!(state.requests.left_tab, RequestsLeftTab::Connections);
+
+    state.reduce(Action::DismissOverlay);
+    assert!(!state.requests.detail_open);
+
+    executor.shutdown();
+}

@@ -2849,6 +2849,32 @@ impl DaemonHub {
                     crate::mitm::script_result_from_ipc(&name, &res),
                 ))
             }
+            CtlRequest::MitmExchangeDetail { id } => {
+                if !self.mirror.read().await.capabilities.supports_mitm {
+                    return Err(BackendError::Unsupported("mitm exchange detail"));
+                }
+                let client = self.require_client().await?;
+                let res = client
+                    .mitm_exchange(&ipc::MitmExchangeParams { id })
+                    .await
+                    .map_err(ipc_error_to_backend)?;
+                Ok(CtlResponse::MitmExchangeDetail(res.result.as_ref().map(
+                    |ex| Box::new(crate::mitm::exchange_detail_from_ipc(ex)),
+                )))
+            }
+            CtlRequest::MitmExchangeBody { id, response } => {
+                if !self.mirror.read().await.capabilities.supports_mitm {
+                    return Err(BackendError::Unsupported("mitm exchange body"));
+                }
+                let client = self.require_client().await?;
+                let res = client
+                    .mitm_body(&ipc::MitmBodyParams { id, response })
+                    .await
+                    .map_err(ipc_error_to_backend)?;
+                Ok(CtlResponse::MitmExchangeBody(
+                    res.result.as_ref().map(crate::mitm::body_preview_from_ipc),
+                ))
+            }
 
             // ProfileStore 远程串行代理
             CtlRequest::ProfileList => Ok(CtlResponse::Profiles(

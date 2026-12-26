@@ -7,12 +7,12 @@ use cordtui_domain::{
     BackupRestoreReport, BackupRestoreRequest, BackupScope, CaptureOverview, ConfigReloadSource,
     ConnectionSnapshot, CoreMemoryDetail, CoreRuntimeInfo, CoreVersion, DaemonSettings,
     DnsQueryRecord, DnsQueryResult, ExitIpInfo, GeneralConfig, GeneralPatch, LogEntry, LogLevel,
-    MemorySample, MitmCaInfo, MitmConfig, MitmModuleStatus, MitmScriptRunResult, MitmStatus,
-    MitmTrustCheck, MitmValidationIssue, ProfileEntry, ProfileExportResult, ProfilePatch,
-    ProfilePreview, ProfileValidationReport, ProviderCatalog, ProxyCatalog, RestoreStrategy,
-    RuleItem, ServiceProbeResult, ServiceProbeTarget, StreamEvent, SystemProxyStatus,
-    TailnetConfig, TailnetConfigUpdate, TailnetPingResult, TailnetStatus, TrafficRange,
-    TrafficSample, TrafficStatsReport, TunnelMode, UiLanguage, ValidationWarning,
+    MemorySample, MitmBodyPreview, MitmCaInfo, MitmConfig, MitmExchangeDetail, MitmModuleStatus,
+    MitmScriptRunResult, MitmStatus, MitmTrustCheck, MitmValidationIssue, ProfileEntry,
+    ProfileExportResult, ProfilePatch, ProfilePreview, ProfileValidationReport, ProviderCatalog,
+    ProxyCatalog, RestoreStrategy, RuleItem, ServiceProbeResult, ServiceProbeTarget, StreamEvent,
+    SystemProxyStatus, TailnetConfig, TailnetConfigUpdate, TailnetPingResult, TailnetStatus,
+    TrafficRange, TrafficSample, TrafficStatsReport, TunnelMode, UiLanguage, ValidationWarning,
 };
 
 use crate::hit_map::ScrollRegion;
@@ -91,20 +91,34 @@ pub enum DashboardActivityTab {
     DnsQueries,
 }
 
-/// Requests 左栏双段切换（连接 / DNS）。
+/// Requests 左栏三段切换（连接 / HTTP / DNS）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum RequestsLeftTab {
     #[default]
     Connections,
+    Http,
     Dns,
 }
 
 impl RequestsLeftTab {
-    pub fn toggle(self) -> Self {
+    pub fn next(self) -> Self {
         match self {
-            Self::Connections => Self::Dns,
+            Self::Connections => Self::Http,
+            Self::Http => Self::Dns,
             Self::Dns => Self::Connections,
         }
+    }
+
+    pub fn prev(self) -> Self {
+        match self {
+            Self::Connections => Self::Dns,
+            Self::Http => Self::Connections,
+            Self::Dns => Self::Http,
+        }
+    }
+
+    pub fn toggle(self) -> Self {
+        self.next()
     }
 }
 
@@ -822,8 +836,22 @@ pub enum Action {
     SelectConnection {
         index: usize,
     },
+    SelectHttpExchange {
+        index: usize,
+    },
     SelectDnsRecord {
         index: usize,
+    },
+    ToggleRequestsDetail,
+    FilterRequestsByHost(String),
+    ClearRequestsFilter,
+    JumpToRelatedConnection {
+        connection_id: Option<u64>,
+        host: String,
+    },
+    LoadMitmExchangeBody {
+        id: i64,
+        response: bool,
     },
     SetHotHostsSortByTraffic(bool),
     OpenDnsQueryModal,
@@ -1085,6 +1113,15 @@ pub enum BackendEvent {
         result: Result<(), BackendError>,
     },
     MitmScriptExecuted(Result<MitmScriptRunResult, BackendError>),
+    MitmExchangeDetailLoaded {
+        id: i64,
+        result: Result<Option<Box<MitmExchangeDetail>>, BackendError>,
+    },
+    MitmExchangeBodyLoaded {
+        id: i64,
+        response: bool,
+        result: Result<Option<MitmBodyPreview>, BackendError>,
+    },
     DaemonSettingsLoaded(Result<DaemonSettings, BackendError>),
     DaemonSettingsSaved {
         settings: DaemonSettings,
@@ -1218,6 +1255,11 @@ pub enum Effect {
     LoadMitmModules,
     FetchMitmModule(Option<String>),
     RunMitmScript(String),
+    LoadMitmExchangeDetail(i64),
+    LoadMitmExchangeBody {
+        id: i64,
+        response: bool,
+    },
     LoadDaemonSettings,
     SetDaemonSettings(DaemonSettings),
     ExportBackup(BackupExportRequest),
