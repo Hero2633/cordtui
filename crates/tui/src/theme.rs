@@ -136,8 +136,12 @@ impl Colors {
     }
 }
 
-fn emphasis() -> Modifier {
-    if TERMINAL.get() == Some(&TerminalColor::Mono) {
+pub(crate) fn monochrome() -> bool {
+    TERMINAL.get() == Some(&TerminalColor::Mono)
+}
+
+pub(crate) fn emphasis() -> Modifier {
+    if monochrome() {
         Modifier::REVERSED
     } else {
         Modifier::empty()

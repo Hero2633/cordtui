@@ -1282,7 +1282,8 @@ fn render_warnings_modal(
     frame.render_widget(
         Paragraph::new(Span::styled(
             close_label,
-            theme::pill_badge_style(theme::colors().text_on_accent, theme::colors().warning),
+            theme::pill_badge_style(theme::colors().text_on_accent, theme::colors().warning)
+                .add_modifier(theme::emphasis()),
         )),
         btn_rect,
     );
@@ -1651,6 +1652,7 @@ pub(crate) fn render_cancel_confirm_buttons(
             let cancel_rect = Rect::new(confirm_x - cancel_w - 1, area.y, cancel_w, 1);
             let style = if !focus_confirm {
                 theme::pill_badge_style(theme::colors().text_on_accent, theme::colors().warning)
+                    .add_modifier(theme::emphasis())
             } else {
                 theme::pill_subtle_style()
             };

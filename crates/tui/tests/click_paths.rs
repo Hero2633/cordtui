@@ -732,3 +732,47 @@ fn folded_lists_follow_the_keyboard_and_keep_only_visible_click_targets() {
         }
     }
 }
+
+#[test]
+fn confirm_focus_survives_palette_density_and_width_changes() {
+    use preferences::{Density, Palette};
+    for lang in [UiLanguage::ZhCn, UiLanguage::EnUs] {
+        let mut state = support::sample(lang);
+        state.reduce(Action::ToggleEngine);
+        let mut hits = HitMap::new();
+        for palette in Palette::ALL {
+            state.preferences.palette = palette;
+            for density in [Density::Comfortable, Density::Balanced, Density::Compact] {
+                state.preferences.density = density;
+                for (w, h) in [
+                    (60, 20),
+                    (80, 24),
+                    (100, 30),
+                    (120, 36),
+                    (140, 42),
+                    (160, 45),
+                    (200, 55),
+                ] {
+                    let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+                    state.terminal_size = (w, h);
+                    terminal
+                        .draw(|frame| render(frame, &mut state, &mut hits))
+                        .unwrap();
+                    assert!(matches!(
+                        state.modal,
+                        Some(ModalState::Confirm {
+                            focus_confirm: false,
+                            ..
+                        })
+                    ));
+                    for button in [MouseTarget::ModalConfirm, MouseTarget::ModalCancel] {
+                        assert!(hits.center_of(&button).is_some());
+                    }
+                    assert!(hits.scroll_target(0, 0).is_none());
+                }
+            }
+        }
+        assert!(state.reduce(Action::ModalCancel).is_empty());
+        assert!(state.modal.is_none());
+    }
+}

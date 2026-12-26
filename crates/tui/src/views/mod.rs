@@ -684,8 +684,20 @@ fn render_bottom_bar(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_ma
                 .bg(theme::colors().bg_sidebar)
                 .add_modifier(Modifier::BOLD),
         };
-        let text = theme::truncate_display(&status.text, usize::from(left_w.saturating_sub(2)));
-        Line::from(Span::styled(format!(" {text}"), style))
+        let prefix = if theme::monochrome() {
+            match status.tone {
+                StatusTone::Info => "",
+                StatusTone::Success => t(lang, "[成功] ", "[OK] "),
+                StatusTone::Warning => t(lang, "[警告] ", "[WARN] "),
+                StatusTone::Error => t(lang, "[错误] ", "[ERROR] "),
+            }
+        } else {
+            ""
+        };
+        let budget =
+            usize::from(left_w.saturating_sub(2)).saturating_sub(theme::display_width(prefix));
+        let text = theme::truncate_display(&status.text, budget);
+        Line::from(Span::styled(format!(" {prefix}{text}"), style))
     } else {
         let hint = if state.active_tab == Tab::Requests && state.connections.showing_closed() {
             t(
