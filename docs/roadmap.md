@@ -154,7 +154,7 @@
 v0.1.1 已包含[编辑与弹窗](design/interaction.md)、部分反馈修复与终端色彩降级。未完成的全选项复验继续保留。此次发版不执行 8 小时长稳。
 
 - [ ] UI-5.23 统一弹窗、编辑、通知、危险操作和保存反馈（P1）。 [回执隔离与确认实测](design/interaction.md)，全选项复验待补。
-- [ ] UI-5.24 补齐空态、加载、断连重试与双语文案（P1）。 [配置空态与断连实测](design/interaction.md)。
+- [ ] UI-5.24 补齐空态、加载、断连重试与双语文案（P1）。 [配置空态与断连实测](design/interaction.md)。 [资源与代理复验](design/vm-checks.md)。
 - [ ] UI-5.25 多语言、窗口、主题与终端能力适配。 [单色和尺寸实测](design/interaction.md)。
 - [ ] UI-5.49 验证色彩对比、无色辨识与纯键盘可达性。 [单色和尺寸实测](design/interaction.md)。
 - [x] UI-5.26 优化渲染热点及 CPU、内存实际开销。
