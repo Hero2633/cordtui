@@ -470,3 +470,31 @@ fn dialog_fields_and_preview_endpoints_stay_visible_on_resize() {
         }
     }
 }
+
+#[test]
+fn late_success_and_unrelated_queue_errors_leave_drafts_alone() {
+    let mut state = AppState::new(
+        &TuiConfig::default(),
+        true,
+        BackendCapabilities::daemon_native(),
+    );
+    state.tools.config_overrides_saving = true;
+    state.apply_backend_event(BackendEvent::ControlQueueFull);
+    assert!(state.tools.config_overrides_saving);
+    state.apply_backend_event(BackendEvent::OverridesQueueFull);
+    assert!(!state.tools.config_overrides_saving);
+    state.reduce(Action::OpenCommandPalette);
+    state.apply_backend_event(BackendEvent::ProfileExported(Ok(
+        cordtui_domain::ProfileExportResult {
+            id: "old".into(),
+            name: "old".into(),
+            path: "old.yaml".into(),
+            byte_len: 0,
+            sha256: String::new(),
+        },
+    )));
+    assert!(matches!(
+        state.modal,
+        Some(ModalState::CommandPalette { .. })
+    ));
+}

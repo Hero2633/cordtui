@@ -856,8 +856,8 @@ fn render_providers_list(
             Paragraph::new(Span::styled(
                 t(
                     lang,
-                    "暂无代理集或规则集（Enter/u 更新，t 健康检查）",
-                    "No proxy or rule providers configured",
+                    "暂无外部集合。内联规则请在配置预览中查看。",
+                    "No external providers. See profile preview for inline rules.",
                 ),
                 theme::muted_style(),
             ))

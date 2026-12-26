@@ -48,6 +48,102 @@ pub struct Colors {
     pub download: Color,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TerminalColor {
+    True,
+    Indexed,
+    Mono,
+}
+
+static TERMINAL: std::sync::OnceLock<TerminalColor> = std::sync::OnceLock::new();
+
+pub(crate) fn init_terminal() {
+    TERMINAL.get_or_init(|| {
+        let term = std::env::var("TERM").unwrap_or_default();
+        let color = std::env::var("COLORTERM").unwrap_or_default();
+        if std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty()) || term == "dumb" {
+            TerminalColor::Mono
+        } else if term.ends_with("256color") && !matches!(color.as_str(), "truecolor" | "24bit") {
+            TerminalColor::Indexed
+        } else {
+            TerminalColor::True
+        }
+    });
+}
+
+fn adapt_color(color: Color, mode: TerminalColor) -> Color {
+    if mode == TerminalColor::Mono {
+        return Color::Reset;
+    }
+    let Color::Rgb(r, g, b) = color else {
+        return color;
+    };
+    if mode == TerminalColor::True {
+        return color;
+    }
+    // xterm 色立方体和 24 阶灰度中选择距离较小的色值。只转换语义色板。
+    let cube = |v: u8| {
+        if v < 48 {
+            0
+        } else if v < 115 {
+            1
+        } else {
+            (v - 35) / 40
+        }
+    };
+    let index = 16 + 36 * cube(r) + 6 * cube(g) + cube(b);
+    let channel = |v: u8| if cube(v) == 0 { 0 } else { 55 + 40 * cube(v) };
+    let gray = ((i32::from(r) + i32::from(g) + i32::from(b) - 9) / 30).clamp(0, 23) as u8;
+    let diff = |a: u8, b: u8| i32::from(a.abs_diff(b)).pow(2);
+    let error = |f: &dyn Fn(u8) -> u8| [r, g, b].iter().map(|&v| diff(v, f(v))).sum::<i32>();
+    Color::Indexed(if error(&|_| 8 + 10 * gray) < error(&channel) {
+        232 + gray
+    } else {
+        index
+    })
+}
+
+impl Colors {
+    fn terminal(mut self, mode: TerminalColor) -> Self {
+        if mode != TerminalColor::True {
+            for color in [
+                &mut self.bg_sidebar,
+                &mut self.bg_canvas,
+                &mut self.bg_divider,
+                &mut self.bg_card,
+                &mut self.bg_card_inner,
+                &mut self.bg_active_tint,
+                &mut self.bg_modal,
+                &mut self.bg_track,
+                &mut self.border_subtle,
+                &mut self.accent,
+                &mut self.accent_soft,
+                &mut self.success,
+                &mut self.warning,
+                &mut self.danger,
+                &mut self.info,
+                &mut self.text_primary,
+                &mut self.text_secondary,
+                &mut self.text_muted,
+                &mut self.text_on_accent,
+                &mut self.upload,
+                &mut self.download,
+            ] {
+                *color = adapt_color(*color, mode);
+            }
+        }
+        self
+    }
+}
+
+fn emphasis() -> Modifier {
+    if TERMINAL.get() == Some(&TerminalColor::Mono) {
+        Modifier::REVERSED
+    } else {
+        Modifier::empty()
+    }
+}
+
 impl Palette {
     pub const fn colors(self) -> Colors {
         self.for_layer(false)
@@ -55,6 +151,7 @@ impl Palette {
 
     pub(crate) fn swatch(self) -> Colors {
         self.for_layer(CURRENT.get().1)
+            .terminal(*TERMINAL.get().unwrap_or(&TerminalColor::True))
     }
 
     const fn for_layer(self, backdrop: bool) -> Colors {
@@ -111,7 +208,14 @@ pub(crate) fn with_palette<R>(palette: Palette, backdrop: bool, draw: impl FnOnc
             CURRENT.set(self.0);
         }
     }
-    let _restore = Restore(CURRENT.replace((palette.for_layer(backdrop), backdrop)));
+    let _restore = Restore(
+        CURRENT.replace((
+            palette
+                .for_layer(backdrop)
+                .terminal(*TERMINAL.get().unwrap_or(&TerminalColor::True)),
+            backdrop,
+        )),
+    );
     draw()
 }
 
@@ -206,6 +310,7 @@ pub fn inner_card_style() -> Style {
 
 pub fn active_tint_style() -> Style {
     Style::default()
+        .add_modifier(emphasis())
         .fg(colors().text_primary)
         .bg(colors().bg_active_tint)
 }
@@ -279,6 +384,7 @@ pub fn soft_bar_span() -> Span<'static> {
 /// 胶囊按钮样式。
 pub fn pill_accent_style() -> Style {
     Style::default()
+        .add_modifier(emphasis())
         .fg(colors().text_on_accent)
         .bg(colors().accent)
         .add_modifier(Modifier::BOLD)
@@ -332,6 +438,7 @@ pub fn status_info_style() -> Style {
 pub fn selected_row_style(focused: bool) -> Style {
     if focused {
         Style::default()
+            .add_modifier(emphasis())
             .fg(colors().text_primary)
             .bg(colors().bg_active_tint)
             .add_modifier(Modifier::BOLD)
@@ -713,6 +820,20 @@ mod tests {
         assert_eq!(display_width(&pad_left_display("目标地址", 28)), 28);
         assert_eq!(display_width(&pad_right_display("下载", 9)), 9);
         assert_eq!(display_width(&pad_left_display("HOST", 28)), 28);
+    }
+
+    #[test]
+    fn terminal_modes_keep_ink_distinct_or_use_default_colors() {
+        for p in Palette::ALL {
+            let colors = p.colors().terminal(TerminalColor::Indexed);
+            assert_ne!(colors.text_primary, colors.bg_card);
+            assert_ne!(colors.text_on_accent, colors.accent);
+            assert!(matches!(colors.accent, Color::Indexed(_)));
+            assert_eq!(
+                p.colors().terminal(TerminalColor::Mono).accent,
+                Color::Reset
+            );
+        }
     }
 
     #[test]

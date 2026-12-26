@@ -1314,6 +1314,7 @@ pub enum Action {
 pub enum BackendEvent {
     ConfigChanged,
     ControlQueueFull,
+    OverridesQueueFull,
     ReleaseChecked(Result<String, String>),
     PreferencesSaved(Result<(), String>),
     VersionLoaded(Result<CoreVersion, BackendError>),
@@ -1391,6 +1392,7 @@ pub enum BackendEvent {
         toggles: HashMap<usize, bool>,
         result: Result<(), BackendError>,
     },
+    ProviderRecheckDue,
     ProvidersLoaded(Result<ProviderCatalog, BackendError>),
     ProviderActionFinished {
         label: String,
@@ -1515,6 +1517,8 @@ pub enum Effect {
     Persist(crate::preferences::Preferences),
     LoadInitialData,
     RefreshConfig,
+    ScheduleProviderRecheck,
+    RefreshProviders,
     RefreshTab(Tab),
     SyncStreams {
         tab: Tab,

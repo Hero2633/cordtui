@@ -201,6 +201,7 @@ pub async fn run(
     sysproxy: Option<Arc<dyn SystemProxyController>>,
     config: TuiConfig,
 ) -> Result<(), TuiError> {
+    theme::init_terminal();
     let mut guard = TerminalGuard::enter(config.mouse_enabled)?;
     let events = EventStream::new();
     let _state = run_with_events(

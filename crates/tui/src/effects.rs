@@ -65,6 +65,10 @@ enum Read {
     Proxies,
     Profiles,
     ProfileDocument,
+    ProviderPreview,
+    ProviderTimer,
+    QueueNotice,
+    OverrideNotice,
     Deletion,
     NodeSync,
     Settings,
@@ -204,8 +208,27 @@ impl EffectExecutor {
     // 按操作顺序提交。多个独立 spawn 的调度顺序不能用来判断用户最后选择了哪个节点。
     fn write(&self, op: impl Future<Output = ()> + Send + 'static) {
         if !Self::enqueue(&self.control_writer, op) {
-            let _ = self.event_tx.try_send(BackendEvent::ControlQueueFull);
+            self.report_full(false);
         }
+    }
+
+    fn write_overrides(&self, op: impl Future<Output = ()> + Send + 'static) {
+        if !Self::enqueue(&self.control_writer, op) {
+            self.report_full(true);
+        }
+    }
+
+    // 写队列和事件队列可能同时已满。每类只保留一个待发送通知，不能误解锁另一项保存。
+    fn report_full(&self, overrides: bool) {
+        let tx = self.event_tx.clone();
+        let (kind, event) = if overrides {
+            (Read::OverrideNotice, BackendEvent::OverridesQueueFull)
+        } else {
+            (Read::QueueNotice, BackendEvent::ControlQueueFull)
+        };
+        self.latest(kind, async move {
+            let _ = tx.send(event).await;
+        });
     }
 
     fn enqueue(
@@ -309,6 +332,15 @@ impl EffectExecutor {
                 if caps.supports_mitm {
                     self.spawn_mitm_status_load();
                 }
+            }
+            Effect::RefreshProviders => self.spawn_providers_load(),
+            Effect::ScheduleProviderRecheck => {
+                // HTTP 集合首次下载晚于热重载完成。合并连续导入，计时不占用写队列。
+                let tx = self.event_tx.clone();
+                self.latest(Read::ProviderTimer, async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(1250)).await;
+                    let _ = tx.send(BackendEvent::ProviderRecheckDue).await;
+                });
             }
             Effect::RefreshConfig => {
                 self.spawn_general_load();
@@ -702,7 +734,7 @@ impl EffectExecutor {
             Effect::PreviewRuleProvider { name } => {
                 let backend = Arc::clone(&self.backend);
                 let tx = self.event_tx.clone();
-                tokio::spawn(async move {
+                self.latest(Read::ProviderPreview, async move {
                     let result = backend.preview_rule_provider(&name).await;
                     let _ = tx.send(BackendEvent::RuleSetPreviewLoaded(result)).await;
                 });
@@ -1054,7 +1086,7 @@ impl EffectExecutor {
             } => {
                 let store = self.profiles.clone();
                 let tx = self.event_tx.clone();
-                self.write(async move {
+                self.write_overrides(async move {
                     let result = match store {
                         Some(store) => store
                             .save_profile_extension_checked(&id, expected, content)
@@ -1110,7 +1142,7 @@ impl EffectExecutor {
             Effect::SaveConfigOverrides(overrides) => {
                 let backend = Arc::clone(&self.backend);
                 let tx = self.event_tx.clone();
-                self.write(async move {
+                self.write_overrides(async move {
                     let result = backend
                         .save_config_overrides(*overrides)
                         .await
@@ -1121,7 +1153,7 @@ impl EffectExecutor {
             Effect::ImportProviderYaml(raw_yaml) => {
                 let backend = Arc::clone(&self.backend);
                 let tx = self.event_tx.clone();
-                self.write(async move {
+                self.write_overrides(async move {
                     let result = backend.import_provider_yaml(raw_yaml).await.map(Box::new);
                     let _ = tx.send(BackendEvent::ConfigOverridesSaved(result)).await;
                 });
@@ -1129,7 +1161,7 @@ impl EffectExecutor {
             Effect::SaveRawOverridesYaml { raw_yaml, expected } => {
                 let backend = Arc::clone(&self.backend);
                 let tx = self.event_tx.clone();
-                self.write(async move {
+                self.write_overrides(async move {
                     let result = backend
                         .save_raw_overrides_checked(expected, raw_yaml)
                         .await
@@ -1491,7 +1523,7 @@ impl EffectExecutor {
                 let result = store.update_profiles(&ids).await;
                 let _ = tx.send(BackendEvent::ProfilesUpdated(result)).await;
             }) {
-                let _ = self.event_tx.try_send(BackendEvent::ControlQueueFull);
+                self.report_full(false);
             }
         }
     }

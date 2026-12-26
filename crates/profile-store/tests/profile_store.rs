@@ -489,7 +489,10 @@ async fn import_url_and_update_profile_with_mock_http_server() {
     for req_headers in &headers {
         assert_eq!(
             req_headers.get("user-agent").map(String::as_str),
-            Some("clash.meta/1.18.0 cordtui/0.1.0")
+            Some(concat!(
+                "clash.meta/1.18.0 cordtui/",
+                env!("CARGO_PKG_VERSION")
+            ))
         );
     }
 }
@@ -531,7 +534,10 @@ async fn import_url_accepts_valid_yaml_with_text_html_content_type() {
     let headers = server.recorded_headers();
     assert_eq!(
         headers[0].get("user-agent").map(String::as_str),
-        Some("clash.meta/1.18.0 cordtui/0.1.0")
+        Some(concat!(
+            "clash.meta/1.18.0 cordtui/",
+            env!("CARGO_PKG_VERSION")
+        ))
     );
 }
 

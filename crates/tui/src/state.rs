@@ -1371,8 +1371,8 @@ impl AppState {
             Action::RefreshCurrentView => {
                 let title = i18n::page_title(self.active_tab, lang);
                 self.status = Some(StatusMessage::info(match lang {
-                    UiLanguage::ZhCn => format!("正在刷新 {title}..."),
-                    UiLanguage::EnUs => format!("Refreshing {title}..."),
+                    UiLanguage::ZhCn => format!("已请求刷新{title}"),
+                    UiLanguage::EnUs => format!("Refresh requested for {title}"),
                 }));
                 if self.active_tab == Tab::Dashboard && self.probe_exit_ip_enabled {
                     self.overview.exit_ip_probing = true;
@@ -3969,8 +3969,15 @@ impl AppState {
                     effects.push(Effect::LoadConfigOverrides);
                 }
             }
-            BackendEvent::ControlQueueFull => {
+            BackendEvent::OverridesQueueFull => {
                 self.tools.config_overrides_saving = false;
+                self.status = Some(StatusMessage::error(t(
+                    lang,
+                    "保存队列已满，请稍后重试",
+                    "Save queue full. Retry shortly.",
+                )));
+            }
+            BackendEvent::ControlQueueFull => {
                 self.status = Some(StatusMessage::error(t(
                     lang,
                     "操作过多，本次未提交。请稍后重试",
@@ -4320,13 +4327,15 @@ impl AppState {
             BackendEvent::ProfileValidated { name, result } => match result {
                 Ok(report) => {
                     if report.has_warnings() {
-                        self.modal = Some(ModalState::ValidationWarnings {
-                            profile_name: name.clone(),
-                            warnings: report.warnings,
-                            scroll: 0,
-                            reloaded: false,
-                            ephemeral_payload: false,
-                        });
+                        if self.modal.is_none() {
+                            self.modal = Some(ModalState::ValidationWarnings {
+                                profile_name: name.clone(),
+                                warnings: report.warnings,
+                                scroll: 0,
+                                reloaded: false,
+                                ephemeral_payload: false,
+                            });
+                        }
                         self.status = Some(StatusMessage::warning(match lang {
                             UiLanguage::ZhCn => format!("配置 '{name}' 校验发现告警"),
                             UiLanguage::EnUs => {
@@ -4355,7 +4364,7 @@ impl AppState {
                     self.profiles.clamp_selection();
                     let warning_count = report.warning_count();
                     let ephemeral = matches!(source, ConfigReloadSource::Payload(_));
-                    if report.has_warnings() {
+                    if report.has_warnings() && self.modal.is_none() {
                         self.modal = Some(ModalState::ValidationWarnings {
                             profile_name: name.clone(),
                             warnings: report.warnings,
@@ -4514,6 +4523,13 @@ impl AppState {
                         "Rule state updated",
                     )));
                 }
+                Err(BackendError::Unsupported(_)) => {
+                    self.status = Some(StatusMessage::warning(t(
+                        lang,
+                        "内核不支持逐条开关，请在配置扩展中调整规则",
+                        "Read-only rules. Edit the profile extension instead.",
+                    )));
+                }
                 Err(err) => {
                     self.status = Some(StatusMessage::error(match lang {
                         UiLanguage::ZhCn => format!("规则切换失败：{err}"),
@@ -4521,6 +4537,14 @@ impl AppState {
                     }));
                 }
             },
+            BackendEvent::ProviderRecheckDue => {
+                if self.active_tab == Tab::Tools
+                    && self.tools.subpage == ToolsSubpage::Resources
+                    && self.tools.resources_tab == ResourcesTab::Providers
+                {
+                    effects.push(Effect::RefreshProviders);
+                }
+            }
             BackendEvent::ProvidersLoaded(Ok(providers)) => {
                 self.tools.providers = providers;
                 self.tools.clamp_selection();
@@ -4633,6 +4657,11 @@ impl AppState {
                         && self.tools.resources_tab == ResourcesTab::Providers
                         && self.modal.is_none()
                     {
+                        self.status = Some(StatusMessage::success(t(
+                            lang,
+                            "规则集已加载",
+                            "Rule provider loaded",
+                        )));
                         self.modal = Some(ModalState::RuleSetPreview { preview, scroll: 0 });
                     }
                 }
@@ -5473,7 +5502,9 @@ impl AppState {
                     self.tools.last_backup_notice = Some(msg.clone());
                     self.tools.last_backup_is_error = false;
                     self.status = Some(StatusMessage::success(msg));
-                    self.modal = None;
+                    if matches!(self.modal, Some(ModalState::BackupExport { .. })) {
+                        self.modal = None;
+                    }
                 }
                 Err(err) => {
                     let msg = match lang {
@@ -5579,7 +5610,9 @@ impl AppState {
                     } else {
                         StatusMessage::warning(msg)
                     });
-                    self.modal = None;
+                    if matches!(self.modal, Some(ModalState::BackupRestore { .. })) {
+                        self.modal = None;
+                    }
                     effects.push(Effect::RefreshTab(Tab::Profiles));
                     effects.push(Effect::LoadDaemonSettings);
                     if report.reloaded {
@@ -5615,7 +5648,9 @@ impl AppState {
                     {
                         *slot = entry.clone();
                     }
-                    self.modal = None;
+                    if matches!(self.modal, Some(ModalState::EditProfile { .. })) {
+                        self.modal = None;
+                    }
                     self.status = Some(StatusMessage::success(match lang {
                         UiLanguage::ZhCn => format!("已保存配置 '{}' 的元数据", entry.name),
                         UiLanguage::EnUs => format!("Saved metadata for '{}'", entry.name),
@@ -5673,7 +5708,9 @@ impl AppState {
             BackendEvent::ProfileExported(result) => match result {
                 Ok(exported) => {
                     let sha_short: String = exported.sha256.chars().take(12).collect();
-                    self.modal = None;
+                    if matches!(self.modal, Some(ModalState::ExportProfile { .. })) {
+                        self.modal = None;
+                    }
                     self.status = Some(StatusMessage::success(match lang {
                         UiLanguage::ZhCn => format!(
                             "已导出 '{}' 至 {} (sha256:{sha_short}...)",
@@ -5718,6 +5755,11 @@ impl AppState {
                 self.tools.config_overrides_saving = false;
                 match result {
                     Ok(saved) => {
+                        if saved.reload_applied
+                            && matches!(&self.modal,Some(ModalState::EditOverridesYaml {editor}) if editor.source==Source::Providers)
+                        {
+                            effects.push(Effect::ScheduleProviderRecheck);
+                        }
                         self.tools.config_overrides = saved.overrides;
                         self.tools.config_overrides_dirty = false;
                         if matches!(&self.modal,Some(ModalState::EditOverridesYaml { editor }) if !matches!(editor.source,Source::Extension(_)))

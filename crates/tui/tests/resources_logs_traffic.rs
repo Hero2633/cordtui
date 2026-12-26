@@ -209,3 +209,21 @@ fn general_theme_shortcuts_and_copy_env_are_reachable() {
         matches!(state.modal,Some(ModalState::RuleSetPreview{preview,..}) if preview.text.contains("socks5h://127.0.0.1:17890"))
     );
 }
+
+#[test]
+fn a_delayed_provider_refresh_only_reads_the_visible_catalog() {
+    use cordtui_tui::action::BackendEvent;
+    let mut state = app();
+    state.reduce(Action::OpenToolsSubpage(ToolsSubpage::Resources));
+    press(&mut state, KeyCode::Right);
+    assert_eq!(
+        state.apply_backend_event(BackendEvent::ProviderRecheckDue),
+        vec![Effect::RefreshProviders]
+    );
+    state.reduce(Action::DismissOverlay);
+    assert!(
+        state
+            .apply_backend_event(BackendEvent::ProviderRecheckDue)
+            .is_empty()
+    );
+}

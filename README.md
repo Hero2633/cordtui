@@ -1,92 +1,78 @@
 # cordtui
 
-面向无头 Linux Server 的高性能终端代理客户端，基于 Rust (`ratatui`) 构建，通过常驻守护进程 `cordd` 与原生 IPC / JSON-RPC 2.0 驱动 [Concord](https://github.com/concord-net/concord) 内核。
+A terminal proxy client for Linux servers. Import a subscription over SSH, choose a route and inspect live connections without opening a web dashboard. The systemd service keeps your proxy running after you disconnect.
 
-> 默认采用 Obsidian。宽屏左侧导航，窄屏顶部导航。按 `1` 到 `6` 依次进入仪表盘、代理、配置、请求、流量和工具。支持中文和英文，可在运行时切换。
->
-> 本项目为独立开源项目，采用 **GPL-3.0-or-later** 协议发布，与 Concord 及 FlClash 官方无隶属关系。
+[Download v0.1.1](https://github.com/Hero2633/cordtui/releases/tag/v0.1.1) · [中文使用手册](docs/user-guide.md) · [Keyboard and mouse](docs/keybindings.md) · [Changelog](CHANGELOG.md)
 
-当前开发版支持保留模式、TUN 与各订阅的手动选组。升级前请阅读[旧版设置迁移和重启验证](docs/persistence.md)。
+![Obsidian proxy view showing a tested group of 1,002 entries](docs/images/proxies.png)
 
-![Obsidian 仪表盘，脱敏示例](docs/design/obsidian/120x36/Dashboard.png)
+## Install
 
-[查看六个页面、常规设置和窄屏对照](docs/design/obsidian.md)
+Use a Linux host with systemd on x86-64 or ARM64. The installer downloads the client, the daemon and a compatible Concord engine, creates a service account and starts `cordd.service`. Review the [installer](scripts/install.sh) before running it as root.
 
-## 特性亮点
-
-- **常规与个性化**：按 `6` 进入「工具 → 设置 → 常规」。支持八套色板、快捷键绑定、今日流量卡片和代理环境变量输出。配置页按 `E` 可编辑单条订阅的规则、脚本、节点与代理组，详见[用户指南](docs/user-guide.md)。
-
-- **零配置开箱即用**：一条命令自动安装 `concord`、`cordd`、`cordtui` 与 `cordd.service` 并立即启动服务；无需编辑配置文件或命令行导入订阅，直接运行 `cordtui` 在「配置」页导入订阅即可。
-- **专为无头 Linux 设计**：脱离桌面与图形库依赖，后台由 `systemd` 托管 `cordd.service`，TUI 随时附着与退出不中断代理。
-- **纯 Unix Socket 安全隔离**：`cordd` 通过私有 `core.sock` 与双向 HMAC 握手托管 `concord` 子进程，自动剥离外部 HTTP 控制器；客户端经 `/run/cordtui/ctl.sock`（`0660`，属组 `cordtui`）通信。
-- **现代终端交互**：支持键盘快捷键、鼠标点击/滚轮与模糊搜索命令面板，提供六个主页面（仪表盘、代理节点单击切换与并发测速、多订阅配置管理、请求分析与实时连接/DNS 流、24h 持久化流量统计、工具二级子页含资源/网络/DNS/日志/Tailscale/MITM/设置）。
-- **低资源占用**：事件驱动差异渲染、按需流式订阅（退订自动 `$/cancel`）、异步并发测速。
-
-## 快速开始
-
-### 1. 一键安装
-
-仓库需要认证时，请在有访问权限的本地克隆中使用下方源码安装命令，或用 `gh release download v0.1.0` 下载四个平台的包和校验清单，执行 `sha256sum -c SHA256SUMS` 后解压对应平台的包。匿名安装与在线版本检查需要仓库允许公开读取。
-
-安装脚本会自动识别架构（`x86_64` / `aarch64`）、安装并校验上游 `concord` 内核（自动兼容新旧 glibc 环境，必要时拉取独立 Alpine musl 运行库零污染运行）、安装 `cordtui` 与 `cordd`、创建 `cordtui` 系统用户/组与目录权限、自动将 `$SUDO_USER` 加入 `cordtui` 组，并安装且启用 `cordd.service`：
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/Hero2633/cordtui/main/scripts/install.sh | sudo bash
-
-# 或在已克隆仓库本地从源码构建安装
-sudo ./scripts/install.sh --from-source
+```sh
+curl -fsSLo install-cordtui.sh https://raw.githubusercontent.com/Hero2633/cordtui/v0.1.1/scripts/install.sh
+sudo bash install-cordtui.sh --cordtui-version v0.1.1
 ```
 
-> 若通过 `sudo` 由非 root 用户安装，脚本会自动将该用户加入 `cordtui` 组，**重新登录 SSH（或执行 `newgrp cordtui`）** 后即可免 `sudo` 运行 `cordtui`；root 用户直接可用。
+If you installed with sudo, reconnect over SSH to apply membership in the `cordtui` group. Only add trusted operators to this group. They can change routing and access subscription data.
 
-### 2. 启动使用
-
-无需编辑任何配置文件：
-
-```bash
+```sh
+cordtui status
 cordtui
 ```
 
-首次使用时可按以下步骤操作。
+For manual installation, the [release](https://github.com/Hero2633/cordtui/releases/tag/v0.1.1) includes GNU and musl archives and a SHA-256 manifest. Each archive contains `cordtui` and `cordd`. Install Concord separately if you skip the installer.
 
-1. 在仪表盘按 `a` 或点击「导入订阅」。用 `Tab` 切换名称与来源，输入订阅链接或本地 YAML 路径。提交后检查所选配置，按 `Enter` 或点击「启用」。
-2. 需要自动更新时，在「工具 → 备份与恢复」选择间隔，`cordd` 会按计划更新。
+## First connection
 
-首次尚未导入订阅时，仪表盘仅显示轻量提示，不会弹出阻断式窗口。
+1. Press **a** on the dashboard. Enter a name, press **Tab** and paste a subscription URL or a local YAML path. Press **Enter** to import.
+2. Review the selected profile. Press **Enter** to activate it. The initial fallback configuration does not forward traffic.
+3. Press **2** to choose a proxy group. Press **T** to test the group, then click a node or use the arrow keys and **Enter**.
+4. Press **Ctrl+P**, type `copyEnv` and copy the displayed exports into the shell where you need the proxy. Press **4** to inspect requests. Press **q** to leave the client.
 
-完整的安装选项、手动构建与 `musl` 静态编译、TUI 交互、CLI 子命令参考与 FAQ，请阅读 [**用户使用手册（docs/user-guide.md）**](docs/user-guide.md)。
+Keep a second management session available when changing TUN routes over SSH.
 
-## 升级与卸载
+## What you can do
 
-安装完成后，升级与卸载均直接通过 `cordtui` CLI 子命令完成：
+| Page | Controls |
+| --- | --- |
+| **1 · Dashboard** | Check the current exit, change routing mode, toggle TUN and inspect service latency. |
+| **2 · Proxies** | Switch between grouped lists and cards, filter results, test latency and unpin automatic groups. |
+| **3 · Profiles** | Schedule updates, preview merged YAML and sync selected nodes into local profiles with **n**. |
+| **4 · Requests** | Inspect live connections, the last 64 closed connections, DNS queries and optional HTTP captures. |
+| **5 · Traffic** | Compare periods and drill down by application, domain or node. |
+| **6 · Tools** | Edit network settings, inspect logs, manage backups, change language and tune display density or refresh behavior. |
 
-```bash
-# 一键升级 cordtui、cordd 与上游 concord 内核（校验 SHA256 后原子替换）
-sudo cordtui upgrade
+Click the tabs and controls or press **?** for shortcuts. **Ctrl+P** searches commands, groups, nodes, profiles and settings. English and Simplified Chinese are available.
+
+| Dashboard | Profiles |
+| --- | --- |
+| [![Dashboard with live traffic](docs/images/dashboard.png)](docs/images/dashboard.png) | [![Remote and local profiles](docs/images/profiles.png)](docs/images/profiles.png) |
+| **Requests** | **Traffic** |
+| [![Live connections and routing details](docs/images/requests.png)](docs/images/requests.png) | [![Traffic history and rankings](docs/images/traffic.png)](docs/images/traffic.png) |
+
+[View the tools menu](docs/images/tools.png) · [Node sync walkthrough](docs/design/node-sync.md) · [YAML editor](docs/design/interaction.md)
+
+Screenshots show the release candidate in a real terminal with isolated loopback services and synthetic profiles. Public exit and service probes are unavailable in this lab.
+
+## Upgrades and recovery
+
+Before upgrading from v0.1.0, record your current TUN state, mode and manual selections. Older builds kept some choices only in memory. Reapply any missing values once after upgrading both binaries. Subsequent restarts restore explicit choices per profile and leave automatic groups free to select a healthy node.
+
+```sh
 sudo cordtui upgrade --dry-run
-
-# 安全卸载（默认保留配置目录与订阅数据）
-sudo cordtui uninstall
-
-# 彻底卸载（含配置目录、订阅数据与 cordtui 系统用户；非交互管道需加 --yes）
-sudo cordtui uninstall --purge
+sudo cordtui upgrade
 ```
 
-更多选项与手动步骤见 [用户使用手册 · 升级与卸载指南](docs/user-guide.md#7-升级与卸载指南)。
+Back up the configuration before downgrading. Older versions may drop newer node sync settings when saving. To remove the installation while retaining configuration, run `sudo cordtui uninstall`. See [persistence and recovery](docs/persistence.md) for storage locations and restart behavior.
 
-## 文档索引
+## How it works
 
-- [用户使用手册（安装 / 使用 / FAQ / 卸载）](docs/user-guide.md)
-- [项目规划（Roadmap）](docs/roadmap.md)
-- [架构设计（Architecture）](docs/architecture.md)
-- [实现方案（Implementation）](docs/implementation.md)
-- [Concord 原生 IPC 与 `ctl.sock` 协议速查手册](docs/concord-protocol.md)
-- [快捷键与鼠标交互规范](docs/keybindings.md)
-- [FlClash 功能与 UI 选项差距对照（Phase 4 队列）](docs/flclash-parity-gaps.md)
-- [开发与 Agent 协作规范（AGENTS.md）](AGENTS.md)
-- [贡献指南（CONTRIBUTING.md）](CONTRIBUTING.md)
+`cordtui` connects to `cordd` through a local Unix socket. The daemon owns the Concord process and speaks its native IPC protocol. Profile updates and traffic accounting continue when no terminal is attached. The client redraws on events and subscribes to page-specific data as needed.
 
-## 开源协议与致谢
+[Architecture](docs/architecture.md) · [IPC contract](docs/concord-protocol.md) · [Performance measurements](docs/design/performance.md) · [Roadmap](docs/roadmap.md) · [Contributing](CONTRIBUTING.md)
 
-- 本项目遵循 [GNU General Public License v3.0 or later](LICENSE)。
-- 第三方组件与上游致谢详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+## License
+
+[GPL-3.0-or-later](LICENSE). cordtui is an independent project with no official affiliation with Concord or FlClash. See [third-party notices](THIRD_PARTY_NOTICES.md).
