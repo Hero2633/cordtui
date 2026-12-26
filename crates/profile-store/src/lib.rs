@@ -38,6 +38,7 @@ pub use mitm_override::{
     apply_mitm_override_yaml, parse_mitm_override_yaml, read_mitm_override_file,
     write_mitm_override_file,
 };
+pub use store::node_sync::{NodeSyncChange, NodeSyncOperation};
 pub use store::{FileProfileStore, PendingImport, ProfileStoreConfig, ProfileUpdate};
 pub use userinfo::parse_subscription_userinfo;
 

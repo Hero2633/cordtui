@@ -1,3 +1,7 @@
+mod candidate;
+mod splice;
+pub use candidate::{NodeSyncChange, NodeSyncOperation};
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use cordtui_domain::{BackendError, NodeBinding, NodeSource, NodeSourcePage, NodeSyncView};

@@ -106,6 +106,23 @@ impl NodeSyncView {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeSyncEdit {
+    pub version: String,
+    pub sync: NodeSync,
+    #[serde(default)]
+    pub confirm_unlink: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeSyncStats {
+    pub updated: usize,
+    pub unchanged: usize,
+    pub missing: usize,
+    pub skipped: usize,
+    pub failed: usize,
+}
+
 /// 可选 Age 私钥更新意图，自定义 `Debug` 确保密钥永远不会进入日志。
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "mode", content = "value", rename_all = "snake_case")]

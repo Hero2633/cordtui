@@ -18,6 +18,7 @@
 
 - `regex` (MIT / Apache-2.0)
 - `rquickjs` / QuickJS-NG (MIT)
+- `saphyr-parser` (MIT / Apache-2.0)
 - `ratatui` (MIT)
 - `crossterm` (MIT)
 - `tokio` / `tokio-util` (MIT)

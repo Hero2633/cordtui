@@ -1606,3 +1606,148 @@ async fn node_sync_preview_is_exact_read_only_and_never_moves_existing_bindings(
             .contains("Duplicate local")
     );
 }
+
+async fn local_pair(
+    dir: &TestDir,
+    local_yaml: &str,
+    remote_yaml: &str,
+) -> (FileProfileStore, String, String, PathBuf, PathBuf, PathBuf) {
+    let file = dir.write_file("input/local.yaml", local_yaml);
+    let server = MockHttpServer::start(vec![MockHttpResponse {
+        status_line: "200 OK",
+        headers: vec![],
+        body: remote_yaml.into(),
+    }])
+    .await;
+    let store = make_store(dir, "unused".into());
+    let local = store
+        .import_local_file("Local", &file)
+        .await
+        .expect("local import")
+        .id;
+    let remote = store
+        .import_url("Remote", &server.url("/test"))
+        .await
+        .expect("remote import")
+        .id;
+    let paths = dir.store_paths();
+    let managed = paths.sources_dir().join(format!("{local}.yaml"));
+    let downloaded = paths.sources_dir().join(format!("{remote}.yaml"));
+    (store, local, remote, file, managed, downloaded)
+}
+
+#[tokio::test]
+async fn node_sync_splices_only_bound_nodes_and_recovers_missing_without_rewriting() {
+    use cordtui_domain::{NodeBinding, NodeMatch, NodeSyncEdit};
+    use cordtui_profile_store::NodeSyncOperation::{All, Save};
+    let dir = TestDir::new("splice");
+    let original = concat!(
+        "# 🏔\nproxies:\n",
+        "  - name: Local 🚀\n    type: http\n    server: example.com\n    port: 10 # note\n",
+        "  - {name: Self, type: direct} # handmade\n",
+        "  - {name: B, type: direct}\n",
+        "proxy-groups: [{name: Group, proxies: ['Local 🚀', Self, B]}]\n",
+        "dns: {enable: false}\nproxy-providers: {}\nrules: [MATCH]\n"
+    );
+    let feed = "proxies: [{name: A, type: http}, {name: B, type: reject}, {name: A, type: direct}, {name: EXTRA}]\n";
+    let (store, local, remote, file, managed, downloaded) = local_pair(&dir, original, feed).await;
+    let mut preview = store
+        .node_sync_view(&local, Some(vec![remote.clone()]))
+        .await
+        .expect("suggest");
+    preview.edit_binding(
+        "Local 🚀",
+        Some(NodeBinding::new(remote.clone(), "A".into())),
+    );
+    preview.sync.enabled = true;
+    let edit = NodeSyncEdit {
+        version: preview.version,
+        sync: preview.sync,
+        confirm_unlink: false,
+    };
+    let first = store
+        .apply_node_sync(&local, Save(edit.clone()))
+        .await
+        .expect("sync");
+    assert_eq!(first.stats.updated, 2);
+    let changed = fs::read_to_string(&managed).expect("managed");
+    assert!(changed.starts_with("# 🏔\nproxies:\n  - "));
+    assert!(changed.contains(" # note\n  - {name: Self, type: direct} # handmade\n  - "));
+    assert!(changed.ends_with(&original[original.find("proxy-groups").expect("groups")..]));
+    let doc: Value = serde_yaml_ng::from_str(&changed).expect("changed");
+    assert_eq!(doc["proxies"].as_sequence().expect("list").len(), 3);
+    assert_eq!(doc["proxies"][0]["name"], "Local 🚀");
+    assert_eq!(doc["proxies"][0]["type"], "direct");
+    assert!(doc["proxies"][0].get("port").is_none());
+    assert!(doc["proxies"][0].get("server").is_none());
+    assert_eq!(doc["proxies"][2]["type"], "reject");
+    assert!(matches!(
+        store.apply_node_sync(&local, Save(edit)).await,
+        Err(BackendError::Rejected {
+            status: Some(409),
+            ..
+        })
+    ));
+    let modified = fs::metadata(&managed)
+        .expect("stat")
+        .modified()
+        .expect("mtime");
+    fs::write(&downloaded, "proxies: [{name: A, type: direct}]\n").expect("missing");
+    let second = store.apply_node_sync(&local, All).await.expect("missing");
+    assert_eq!((second.stats.missing, second.stats.unchanged), (1, 1));
+    let view = store.node_sync_view(&local, None).await.expect("view");
+    assert_eq!(view.sync.bindings["B"].status, NodeMatch::Missing);
+    fs::write(&downloaded, feed).expect("restore");
+    assert_eq!(
+        store
+            .apply_node_sync(&local, All)
+            .await
+            .expect("again")
+            .stats
+            .unchanged,
+        2
+    );
+    let view = store.node_sync_view(&local, None).await.expect("view");
+    assert_eq!(view.sync.bindings["B"].status, NodeMatch::Matched);
+    assert_eq!(
+        fs::metadata(&managed)
+            .expect("stat")
+            .modified()
+            .expect("mtime"),
+        modified
+    );
+    assert_eq!(fs::read_to_string(&managed).expect("managed"), changed);
+    assert_eq!(fs::read_to_string(file).expect("original"), original);
+}
+
+#[tokio::test]
+async fn unsafe_target_or_invalid_source_fails_without_changing_either_file() {
+    use cordtui_domain::NodeSyncEdit;
+    use cordtui_profile_store::NodeSyncOperation::Save;
+    let dir = TestDir::new("refuse-splice");
+    let yaml = "proxies:\n- &node {name: A, type: direct}\nshared: *node\n";
+    let (store, local, remote, _, managed, downloaded) =
+        local_pair(&dir, yaml, "proxies: [{name: A, type: reject}]\n").await;
+    let index = dir.store_paths().profiles_index_path();
+    let before = fs::read(&index).expect("index");
+    let mut view = store
+        .node_sync_view(&local, Some(vec![remote]))
+        .await
+        .expect("view");
+    view.sync.enabled = true;
+    let edit = NodeSyncEdit {
+        version: view.version,
+        sync: view.sync,
+        confirm_unlink: false,
+    };
+    assert!(
+        store
+            .apply_node_sync(&local, Save(edit.clone()))
+            .await
+            .is_err()
+    );
+    fs::write(downloaded, "proxies: [").expect("broken");
+    assert!(store.apply_node_sync(&local, Save(edit)).await.is_err());
+    assert_eq!(fs::read(index).expect("index"), before);
+    assert_eq!(fs::read_to_string(managed).expect("source"), yaml);
+}
