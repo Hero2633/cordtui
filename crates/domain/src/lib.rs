@@ -33,10 +33,10 @@ pub use mock::{
 };
 pub use model::*;
 pub use profile::{
-    AgeKeyPatch, NodeBinding, NodeMatch, NodeSource, NodeSourcePage, NodeSync, NodeSyncEdit,
-    NodeSyncReport, NodeSyncResult, NodeSyncStats, NodeSyncView, ProfileEntry, ProfileExportResult,
-    ProfilePatch, ProfilePreview, ProfileStore, ProfileUpdateBatch, ProfileUpdateResult,
-    ProfileValidationReport, ValidationWarning,
+    AgeKeyPatch, BindingImpact, NodeBinding, NodeMatch, NodeSource, NodeSourcePage, NodeSync,
+    NodeSyncEdit, NodeSyncImpact, NodeSyncReport, NodeSyncResult, NodeSyncStats, NodeSyncView,
+    ProfileEntry, ProfileExportResult, ProfilePatch, ProfilePreview, ProfileStore,
+    ProfileUpdateBatch, ProfileUpdateResult, ProfileValidationReport, ValidationWarning,
 };
 pub use stats::*;
 pub use sysproxy::{SystemProxyController, SystemProxyStatus};

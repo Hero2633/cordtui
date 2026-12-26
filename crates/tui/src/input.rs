@@ -273,6 +273,10 @@ fn map_modal_key(modal: &ModalState, key: KeyEvent) -> Action {
             _ => Action::Noop,
         },
         ModalState::Confirm { focus_confirm, .. } => match key.code {
+            KeyCode::Up => Action::MoveUp,
+            KeyCode::Down => Action::MoveDown,
+            KeyCode::PageDown => Action::PageDown,
+            KeyCode::PageUp => Action::PageUp,
             KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N') => Action::ModalCancel,
             KeyCode::Char('y') | KeyCode::Char('Y') => Action::ModalConfirm,
             KeyCode::Tab | KeyCode::BackTab | KeyCode::Left | KeyCode::Right => {

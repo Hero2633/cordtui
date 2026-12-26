@@ -64,6 +64,7 @@ enum Read {
     General,
     Proxies,
     Profiles,
+    Deletion,
     Settings,
     Overrides,
     Runtime,
@@ -487,11 +488,22 @@ impl EffectExecutor {
             }
             Effect::UpdateProfile { id } => self.update_profiles(vec![id]),
             Effect::UpdateAllRemoteProfiles { ids } => self.update_profiles(ids),
-            Effect::DeleteProfile { id } => {
+            Effect::CheckProfileDeletion { id } => {
+                if let Some(store) = self.profiles.as_ref().map(Arc::clone) {
+                    let tx = self.event_tx.clone();
+                    self.latest(Read::Deletion, async move {
+                        let result = store.deletion_impact(&id).await;
+                        let _ = tx
+                            .send(BackendEvent::ProfileDeletionChecked { id, result })
+                            .await;
+                    });
+                }
+            }
+            Effect::DeleteProfile { id, version } => {
                 if let Some(store) = self.profiles.as_ref().map(Arc::clone) {
                     let tx = self.event_tx.clone();
                     self.write(async move {
-                        let result = store.delete_profile(&id).await;
+                        let result = store.delete_profile_checked(&id, version).await;
                         let _ = tx.send(BackendEvent::ProfileDeleted { id, result }).await;
                     });
                 }

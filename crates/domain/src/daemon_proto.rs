@@ -443,6 +443,13 @@ pub enum CtlRequest {
     ProfileUpdate {
         id: String,
     },
+    ProfileDeletePreview {
+        id: String,
+    },
+    ProfileDeleteConfirmed {
+        id: String,
+        version: String,
+    },
     ProfileDelete {
         id: String,
     },
@@ -540,6 +547,7 @@ pub enum CtlResponse {
     ConfigOverrides(Box<ConfigOverrides>),
     ConfigOverrideSaved(Box<ConfigOverrideSaveResult>),
     Profiles(Vec<ProfileEntry>),
+    ProfileDeleteImpact(Option<crate::NodeSyncImpact>),
     ProfileNodeSyncView(NodeSyncView),
     ProfileNodeSyncSources(NodeSourcePage),
     ProfileNodeSyncResult(NodeSyncResult),

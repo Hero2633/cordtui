@@ -23,7 +23,9 @@ impl DaemonHub {
         use CtlRequest::*;
         let files = match &request {
             ProfileActivate { .. } | ProfileBuildActiveConfig { .. } => vec![Active, Index],
-            ProfileDelete { id } => vec![Source(id.clone()), Active, Index],
+            ProfileDelete { id } | ProfileDeleteConfirmed { id, .. } => {
+                vec![Source(id.clone()), Active, Index]
+            }
             ProfileUpdate { id } => {
                 let _download = self.subscription_update.lock().await;
                 let updated = self.update_source(id).await?;
@@ -79,6 +81,7 @@ impl DaemonHub {
             General
             | Proxies
             | ProfileList
+            | ProfileDeletePreview { .. }
             | ProfileNodeSyncGet { .. }
             | ProfileNodeSyncSources { .. }
             | ProfileNodeSyncPreview { .. }

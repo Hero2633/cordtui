@@ -169,6 +169,19 @@ impl ProfileUpdateBatch {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeSyncImpact {
+    pub version: String,
+    pub targets: Vec<BindingImpact>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BindingImpact {
+    pub id: String,
+    pub name: String,
+    pub bindings: usize,
+}
+
 /// 可选 Age 私钥更新意图，自定义 `Debug` 确保密钥永远不会进入日志。
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "mode", content = "value", rename_all = "snake_case")]
@@ -344,6 +357,19 @@ pub trait ProfileStore: Send + Sync {
         _local: Option<String>,
     ) -> Result<NodeSyncResult, BackendError> {
         Err(BackendError::Unsupported("node sync"))
+    }
+    async fn deletion_impact(&self, _id: &str) -> Result<Option<NodeSyncImpact>, BackendError> {
+        Ok(None)
+    }
+    async fn delete_profile_checked(
+        &self,
+        id: &str,
+        version: Option<String>,
+    ) -> Result<(), BackendError> {
+        if version.is_some() {
+            return Err(BackendError::Unsupported("node sync"));
+        }
+        self.delete_profile(id).await
     }
     async fn delete_profile(&self, id: &str) -> Result<(), BackendError>;
     async fn validate_profile(&self, id: &str) -> Result<ProfileValidationReport, BackendError>;

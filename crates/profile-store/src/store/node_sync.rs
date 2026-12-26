@@ -169,6 +169,64 @@ fn bounded<T: serde::Serialize>(response: T) -> Result<T, ProfileStoreError> {
     Ok(response)
 }
 
+pub(super) fn deletion_impact(
+    records: &[StoredProfileRecord],
+    id: &str,
+) -> Result<Option<cordtui_domain::NodeSyncImpact>, ProfileStoreError> {
+    let source = records
+        .iter()
+        .find(|r| r.id == id)
+        .ok_or_else(|| ProfileStoreError::NotFound { id: id.into() })?;
+    let mut targets = Vec::new();
+    let mut affected = Vec::new();
+    for record in records {
+        if let Some(sync) = &record.node_sync
+            && sync.sources.iter().any(|s| s == id)
+        {
+            let bindings: Vec<_> = sync
+                .bindings
+                .iter()
+                .filter(|(_, b)| b.source_id == id)
+                .collect();
+            targets.push(cordtui_domain::BindingImpact {
+                id: record.id.clone(),
+                name: record.name.clone(),
+                bindings: bindings.len(),
+            });
+            affected.push((&record.id, &record.name, bindings));
+        }
+    }
+    if targets.is_empty() {
+        return Ok(None);
+    }
+    let metadata =
+        serde_json::to_vec(&(source, affected)).map_err(|_| invalid("Invalid node bindings"))?;
+    Ok(Some(cordtui_domain::NodeSyncImpact {
+        version: compute_sha256_hex(&metadata),
+        targets,
+    }))
+}
+
+pub(super) fn unlink_for_deletion(
+    records: &mut [StoredProfileRecord],
+    id: &str,
+    version: Option<String>,
+) -> Result<(), BackendError> {
+    let impact = deletion_impact(records, id)?;
+    if impact.as_ref().map(|i| &i.version) != version.as_ref() {
+        return Err(BackendError::Rejected {
+            status: Some(409),
+            code: Some("confirm_node_unlink".into()),
+            message: "Review the current node bindings and confirm deletion again".into(),
+        });
+    }
+    for sync in records.iter_mut().filter_map(|p| p.node_sync.as_mut()) {
+        sync.sources.retain(|s| s != id);
+        sync.bindings.retain(|_, b| b.source_id != id);
+    }
+    Ok(())
+}
+
 pub(super) fn validate_feed(
     records: &[StoredProfileRecord],
     id: &str,

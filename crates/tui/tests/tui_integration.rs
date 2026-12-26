@@ -293,6 +293,7 @@ async fn zero_forbidden_chars_across_all_six_pages_tools_subpages_and_modals() {
                 message: "Proceed?".into(),
                 action: ConfirmAction::CloseAllConnections,
                 focus_confirm: false,
+                scroll: 0,
             },
             ModalState::ImportProfile {
                 name: "Demo".into(),
@@ -1710,8 +1711,27 @@ async fn profiles_list_import_validate_warnings_activate_and_command_palette() {
     );
     state.reduce(Action::DismissOverlay);
 
-    // 删除二次确认（依次删除 WorkSub 与 LocalCfg）
-    state.reduce(map_key_event(&state, key(KeyCode::Char('d'))));
+    // 远程订阅必须先确认引用范围。检查未返回时不能抢先按 y 删除。
+    let check = state.reduce(map_key_event(&state, key(KeyCode::Char('d'))));
+    assert!(matches!(
+        check.as_slice(),
+        [Effect::CheckProfileDeletion { .. }]
+    ));
+    assert!(
+        state
+            .reduce(map_key_event(&state, key(KeyCode::Char('y'))))
+            .is_empty()
+    );
+    executor.dispatch_all(check);
+    drain_events(&mut state, &executor, &mut rx, 60).await;
+    assert!(matches!(
+        state.modal,
+        Some(ModalState::Confirm {
+            action: ConfirmAction::DeleteProfile { version: None, .. },
+            focus_confirm: false,
+            ..
+        })
+    ));
     let effects = state.reduce(map_key_event(&state, key(KeyCode::Char('y'))));
     executor.dispatch_all(effects);
     drain_events(&mut state, &executor, &mut rx, 60).await;
@@ -4146,5 +4166,64 @@ fn command_palette_keyboard_mouse_scroll_and_nested_targets() {
                 })
             ));
         }
+    }
+}
+
+#[tokio::test]
+async fn deleting_a_feed_waits_for_impact_and_scroll_does_not_arm_confirmation() {
+    let store = MockProfileStore::new();
+    let source = store
+        .import_url("Source", "https://example.com/feed")
+        .await
+        .unwrap();
+    for language in [UiLanguage::ZhCn, UiLanguage::EnUs] {
+        let mut state = AppState::new(
+            &TuiConfig::default(),
+            true,
+            BackendCapabilities::daemon_native(),
+        );
+        state.language = language;
+        state.profiles.store_available = true;
+        state.profiles.entries = vec![source.clone()];
+        let effects = state.reduce(Action::RequestDeleteSelectedProfile);
+        assert!(matches!(
+            effects.first(),
+            Some(Effect::CheckProfileDeletion { .. })
+        ));
+        assert!(state.reduce(Action::ModalConfirm).is_empty());
+        let impact = cordtui_domain::NodeSyncImpact {
+            version: "checked".into(),
+            targets: (0..25)
+                .map(|i| cordtui_domain::BindingImpact {
+                    id: i.to_string(),
+                    name: format!("Local-{i}"),
+                    bindings: i + 1,
+                })
+                .collect(),
+        };
+        let event = BackendEvent::ProfileDeletionChecked {
+            id: source.id.clone(),
+            result: Ok(Some(impact)),
+        };
+        state.apply_backend_event(event);
+        let mut terminal = Terminal::new(TestBackend::new(60, 20)).unwrap();
+        let mut hits = HitMap::default();
+        let frame = render_test_frame(&mut terminal, &mut state, &mut hits);
+        assert!(frame.contains("Local-0"), "{frame}");
+        state.reduce(Action::Scroll {
+            region: ScrollRegion::ModalList,
+            delta: 50,
+        });
+        let frame = render_test_frame(&mut terminal, &mut state, &mut hits);
+        assert!(frame.contains("Local-24"), "{frame}");
+        assert!(matches!(
+            state.modal,
+            Some(ModalState::Confirm {
+                focus_confirm: false,
+                ..
+            })
+        ));
+        let result = state.reduce(Action::ModalConfirm);
+        assert!(matches!(&result[0],Effect::DeleteProfile{version:Some(v),..} if v=="checked"));
     }
 }

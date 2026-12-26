@@ -1801,6 +1801,32 @@ struct Profiles {
 }
 
 impl Profiles {
+    fn impact(&self, id: &str) -> Option<crate::NodeSyncImpact> {
+        let mut targets = vec![];
+        let mut versions = vec![];
+        for entry in &self.entries {
+            if let Some(view) = self.sync.get(&entry.id)
+                && view.sync.sources.iter().any(|s| s == id)
+            {
+                targets.push(crate::BindingImpact {
+                    id: entry.id.clone(),
+                    name: entry.name.clone(),
+                    bindings: view
+                        .sync
+                        .bindings
+                        .values()
+                        .filter(|b| b.source_id == id)
+                        .count(),
+                });
+                versions.push(format!("{}:{}", entry.id, view.version));
+            }
+        }
+        (!targets.is_empty()).then(|| crate::NodeSyncImpact {
+            version: versions.join(","),
+            targets,
+        })
+    }
+
     fn index(&self, id: &str) -> Result<usize, BackendError> {
         self.entries
             .iter()
@@ -2007,9 +2033,33 @@ impl ProfileStore for MockProfileStore {
         Ok(NodeSyncResult { view, stats })
     }
 
+    async fn deletion_impact(
+        &self,
+        id: &str,
+    ) -> Result<Option<crate::NodeSyncImpact>, BackendError> {
+        Ok(lock(&self.profiles).impact(id))
+    }
     async fn delete_profile(&self, id: &str) -> Result<(), BackendError> {
+        self.delete_profile_checked(id, None).await
+    }
+    async fn delete_profile_checked(
+        &self,
+        id: &str,
+        version: Option<String>,
+    ) -> Result<(), BackendError> {
         let mut profiles = lock(&self.profiles);
         let index = profiles.index(id)?;
+        if profiles.impact(id).map(|impact| impact.version) != version {
+            return Err(BackendError::Rejected {
+                status: Some(409),
+                code: Some("confirm_node_unlink".into()),
+                message: "Review node bindings".into(),
+            });
+        }
+        for view in profiles.sync.values_mut() {
+            view.sync.sources.retain(|s| s != id);
+            view.sync.bindings.retain(|_, b| b.source_id != id);
+        }
         profiles.entries.remove(index);
         profiles.reports.remove(id);
         profiles.nodes.remove(id);

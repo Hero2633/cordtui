@@ -1751,3 +1751,77 @@ async fn unsafe_target_or_invalid_source_fails_without_changing_either_file() {
     assert_eq!(fs::read(index).expect("index"), before);
     assert_eq!(fs::read_to_string(managed).expect("source"), yaml);
 }
+
+#[tokio::test]
+async fn node_sync_pause_scopes_and_versioned_source_deletion() {
+    use cordtui_domain::NodeSyncEdit;
+    use cordtui_profile_store::NodeSyncOperation::{All, One, Save, Updated};
+    let dir = TestDir::new("unlink");
+    let (store, local, remote, _, managed, feed) = local_pair(
+        &dir,
+        "proxies: [{name: A, type: direct}, {name: B, type: direct}]\n",
+        "proxies: [{name: A, type: reject}, {name: B, type: reject}]\n",
+    )
+    .await;
+    let mut v = store
+        .node_sync_view(&local, Some(vec![remote.clone()]))
+        .await
+        .expect("preview");
+    v.sync.bindings.get_mut("A").unwrap().enabled = false;
+    store
+        .apply_node_sync(
+            &local,
+            Save(NodeSyncEdit {
+                version: v.version,
+                sync: v.sync,
+                confirm_unlink: false,
+            }),
+        )
+        .await
+        .expect("save paused");
+    let stale = store.deletion_impact(&remote).await.unwrap().unwrap();
+    assert_eq!(stale.targets[0].bindings, 2);
+    let skipped = store
+        .apply_node_sync(&local, Updated([remote.clone()].into()))
+        .await
+        .expect("paused");
+    assert_eq!(skipped.stats.skipped, 2);
+    assert_eq!(
+        store
+            .apply_node_sync(&local, All)
+            .await
+            .expect("manual all")
+            .stats
+            .updated,
+        1
+    );
+    assert_eq!(
+        store
+            .apply_node_sync(&local, One("A".into()))
+            .await
+            .expect("manual one")
+            .stats
+            .updated,
+        1
+    );
+    let v = store.node_sync_view(&local, None).await.expect("read");
+    assert!(!v.sync.enabled && !v.sync.bindings["A"].enabled);
+    let before = fs::read(&managed).unwrap();
+    assert!(store.delete_profile(&remote).await.is_err());
+    assert!(
+        store
+            .delete_profile_checked(&remote, Some(stale.version))
+            .await
+            .is_err()
+    );
+    assert!(feed.exists());
+    let fresh = store.deletion_impact(&remote).await.unwrap().unwrap();
+    store
+        .delete_profile_checked(&remote, Some(fresh.version))
+        .await
+        .expect("confirmed");
+    assert!(!feed.exists());
+    assert_eq!(before, fs::read(&managed).unwrap());
+    let v = store.node_sync_view(&local, None).await.expect("unlinked");
+    assert!(v.sync.sources.is_empty() && v.sync.bindings.is_empty());
+}

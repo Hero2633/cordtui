@@ -267,8 +267,21 @@ async fn run_profile_action(
             write_warnings(&report, out)?;
             Ok(())
         }
-        ProfileAction::Delete { id } => {
-            profiles.delete_profile(id).await?;
+        ProfileAction::Delete { id, unlink } => {
+            let impact = profiles.deletion_impact(id).await?;
+            if let Some(impact) = &impact {
+                for t in &impact.targets {
+                    writeln!(out, "{} ({}): {} binding(s)", t.name, t.id, t.bindings)?;
+                }
+                if !unlink {
+                    bail!(
+                        "Review the affected profiles and pass --unlink to delete this source. Local nodes will be kept."
+                    );
+                }
+            }
+            profiles
+                .delete_profile_checked(id, impact.map(|i| i.version))
+                .await?;
             writeln!(out, "Deleted profile '{id}'")?;
             Ok(())
         }

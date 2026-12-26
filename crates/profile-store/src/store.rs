@@ -728,7 +728,26 @@ impl ProfileStore for FileProfileStore {
         self.commit_update(self.prepare_update(id).await?).await
     }
 
+    async fn deletion_impact(
+        &self,
+        id: &str,
+    ) -> Result<Option<cordtui_domain::NodeSyncImpact>, BackendError> {
+        let _guard = self.inner.io_lock.lock().await;
+        Ok(node_sync::deletion_impact(
+            &self.read_records_unlocked().await?,
+            id,
+        )?)
+    }
+
     async fn delete_profile(&self, id: &str) -> Result<(), BackendError> {
+        self.delete_profile_checked(id, None).await
+    }
+
+    async fn delete_profile_checked(
+        &self,
+        id: &str,
+        version: Option<String>,
+    ) -> Result<(), BackendError> {
         validate_profile_id(id)?;
         let _guard = self.inner.io_lock.lock().await;
         let mut records = self.read_records_unlocked().await?;
@@ -736,16 +755,7 @@ impl ProfileStore for FileProfileStore {
             return Err(ProfileStoreError::NotFound { id: id.to_owned() }.into());
         };
 
-        if records
-            .iter()
-            .filter_map(|r| r.node_sync.as_ref())
-            .any(|sync| sync.sources.iter().any(|s| s == id))
-        {
-            return Err(ProfileStoreError::InvalidInput {
-                message: "Confirm unlinking node sync sources before deleting this profile".into(),
-            }
-            .into());
-        }
+        node_sync::unlink_for_deletion(&mut records, id, version)?;
         let source_path = self.source_path(id)?;
         let state_dir = self.paths().state_dir.clone();
         tokio::task::spawn_blocking(move || remove_file_no_symlink(&state_dir, &source_path))

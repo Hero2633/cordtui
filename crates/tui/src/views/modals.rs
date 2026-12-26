@@ -31,21 +31,8 @@ pub fn render(frame: &mut Frame<'_>, full_area: Rect, state: &mut AppState, hit_
         ModalState::Help { scroll } => {
             render_help_modal(frame, full_area, *scroll, lang, hit_map);
         }
-        ModalState::Confirm {
-            title,
-            message,
-            focus_confirm,
-            ..
-        } => {
-            render_confirm_modal(
-                frame,
-                full_area,
-                title,
-                message,
-                *focus_confirm,
-                lang,
-                hit_map,
-            );
+        ModalState::Confirm { .. } => {
+            detail_offset = Some(render_confirm_modal(frame, full_area, modal, lang, hit_map));
         }
         ModalState::ImportProfile {
             name,
@@ -470,7 +457,8 @@ pub fn render(frame: &mut Frame<'_>, full_area: Rect, state: &mut AppState, hit_
         Some(
             ModalState::LogDetail { scroll, .. }
             | ModalState::TrafficItemDetail { scroll, .. }
-            | ModalState::RuleSetPreview { scroll, .. },
+            | ModalState::RuleSetPreview { scroll, .. }
+            | ModalState::Confirm { scroll, .. },
         ),
     ) = (detail_offset, &mut state.modal)
     {
@@ -859,39 +847,83 @@ fn render_help_modal(
 
 fn render_confirm_modal(
     frame: &mut Frame<'_>,
-    full_area: Rect,
-    title: &str,
-    message: &str,
-    focus_confirm: bool,
+    area: Rect,
+    modal: &ModalState,
     lang: UiLanguage,
     hit_map: &mut HitMap,
-) {
-    let popup = centered_rect(full_area, 56, 9);
+) -> usize {
+    let ModalState::Confirm {
+        title,
+        message,
+        action,
+        focus_confirm,
+        scroll,
+    } = modal
+    else {
+        return 0;
+    };
+    let pct = if area.width < 95 { 92 } else { 56 };
+    let body = Paragraph::new(message.as_str())
+        .style(theme::modal_style())
+        .wrap(Wrap { trim: false });
+    let width = centered_rect(area, pct, 9).width.saturating_sub(5);
+    let lines = body.line_count(width);
+    let popup = centered_rect(
+        area,
+        pct,
+        (lines.min(usize::from(area.height)) as u16)
+            .saturating_add(5)
+            .max(7),
+    );
     let inner = render_modal_shell(frame, popup, title, theme::colors().warning, hit_map);
     if inner.height < 2 || inner.width < 10 {
-        return;
+        return 0;
     }
-
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Min(1), Constraint::Length(1)])
-        .split(inner);
-
-    frame.render_widget(
-        Paragraph::new(format!("\n {message}"))
-            .style(theme::modal_style())
-            .wrap(Wrap { trim: false }),
-        chunks[0],
-    );
-
-    render_cancel_confirm_buttons(
-        frame,
-        chunks[1],
-        &format!("[ {} (n) ]", t(lang, "取消", "Cancel")),
-        &format!("[ {} (y) ]", t(lang, "确认", "Confirm")),
-        focus_confirm,
-        hit_map,
-    );
+    let [text, buttons] =
+        Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(inner);
+    let text = if popup.height < 10 && usize::from(text.height) > lines + 1 {
+        Rect::new(text.x, text.y + 1, text.width, text.height - 1)
+    } else {
+        text
+    };
+    let offset = (*scroll)
+        .min(lines.saturating_sub(text.height as usize))
+        .min(u16::MAX as usize);
+    frame.render_widget(body.scroll((offset as u16, 0)), text);
+    hit_map.register(text, MouseTarget::ModalScrollable);
+    if lines > text.height as usize {
+        let hint = format!("↑↓ {}/{} ", offset + 1, lines);
+        let w = (theme::display_width(&hint) as u16).min(popup.width);
+        frame.render_widget(
+            Paragraph::new(hint).style(theme::modal_style()),
+            Rect::new(popup.right() - w, popup.y, w, 1),
+        );
+    }
+    if matches!(
+        action,
+        crate::action::ConfirmAction::InspectDeleteProfile { .. }
+    ) {
+        frame.render_widget(
+            Paragraph::new(t(
+                lang,
+                "检查关联中…  Esc 取消",
+                "Checking bindings…  Esc Cancel",
+            ))
+            .style(theme::modal_style()),
+            buttons,
+        );
+        hit_map.register(buttons, MouseTarget::ModalCancel);
+    } else {
+        render_cancel_confirm_buttons(
+            frame,
+            buttons,
+            &format!("[ {} (n) ]", t(lang, "取消", "Cancel")),
+            &format!("[ {} (y) ]", t(lang, "确认", "Confirm")),
+            *focus_confirm,
+            hit_map,
+        );
+    }
+    offset
 }
 
 #[allow(clippy::too_many_arguments)]

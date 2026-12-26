@@ -229,5 +229,10 @@ pub enum ProfileAction {
         id: Option<String>,
     },
     /// Delete a profile by ID
-    Delete { id: String },
+    Delete {
+        id: String,
+        /// Also unlink dependent local node bindings, keeping the local nodes
+        #[arg(long)]
+        unlink: bool,
+    },
 }

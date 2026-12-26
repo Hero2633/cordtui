@@ -582,6 +582,13 @@ async fn handle_unary(
         CtlRequest::ProfileUpdate { id } => {
             to_resp(profiles.update_profile(&id).await, CtlResponse::Profile)
         }
+        CtlRequest::ProfileDeletePreview { id } => to_resp(
+            profiles.deletion_impact(&id).await,
+            CtlResponse::ProfileDeleteImpact,
+        ),
+        CtlRequest::ProfileDeleteConfirmed { id, version } => {
+            to_ack(profiles.delete_profile_checked(&id, Some(version)).await)
+        }
         CtlRequest::ProfileDelete { id } => to_ack(profiles.delete_profile(&id).await),
         CtlRequest::ProfileValidate { id } => to_resp(
             profiles.validate_profile(&id).await,

@@ -230,6 +230,43 @@ impl ProfileStore for DaemonProfileStore {
         }
     }
 
+    async fn deletion_impact(
+        &self,
+        id: &str,
+    ) -> Result<Option<cordtui_domain::NodeSyncImpact>, BackendError> {
+        if !self.supports_node_sync().await? {
+            return Ok(None);
+        }
+        match exchange_unary(
+            &self.socket_path,
+            self.request_timeout,
+            CtlRequest::ProfileDeletePreview { id: id.into() },
+        )
+        .await?
+        {
+            CtlResponse::ProfileDeleteImpact(impact) => Ok(impact),
+            other => Err(unexpected_response("ProfileDeleteImpact", &other)),
+        }
+    }
+    async fn delete_profile_checked(
+        &self,
+        id: &str,
+        version: Option<String>,
+    ) -> Result<(), BackendError> {
+        let Some(version) = version else {
+            return self.delete_profile(id).await;
+        };
+        match self
+            .node_request(CtlRequest::ProfileDeleteConfirmed {
+                id: id.into(),
+                version,
+            })
+            .await?
+        {
+            CtlResponse::Ack => Ok(()),
+            other => Err(unexpected_response("Ack", &other)),
+        }
+    }
     async fn delete_profile(&self, id: &str) -> Result<(), BackendError> {
         match exchange_unary(
             &self.socket_path,

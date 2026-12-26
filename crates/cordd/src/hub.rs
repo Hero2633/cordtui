@@ -3336,6 +3336,15 @@ impl DaemonHub {
                 self.profile_store.import_local_file(&name, &path).await?,
             )),
             CtlRequest::ProfileActivate { id } => self.activate(&id).await,
+            CtlRequest::ProfileDeletePreview { id } => Ok(CtlResponse::ProfileDeleteImpact(
+                self.profile_store.deletion_impact(&id).await?,
+            )),
+            CtlRequest::ProfileDeleteConfirmed { id, version } => {
+                self.profile_store
+                    .delete_profile_checked(&id, Some(version))
+                    .await?;
+                Ok(CtlResponse::Ack)
+            }
             CtlRequest::ProfileDelete { id } => {
                 self.profile_store.delete_profile(&id).await?;
                 Ok(CtlResponse::Ack)

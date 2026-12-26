@@ -1886,13 +1886,13 @@ impl AppState {
                 }
             }
             Action::RequestDeleteSelectedProfile => {
-                self.trigger_request_delete_selected_profile();
+                self.trigger_request_delete_selected_profile(&mut effects);
             }
             Action::RequestDeleteProfileByIndex(index) => {
                 let len = self.profiles.filtered_entries().len();
                 if index < len {
                     self.profiles.selected = index;
-                    self.trigger_request_delete_selected_profile();
+                    self.trigger_request_delete_selected_profile(&mut effects);
                 }
             }
             Action::OpenEditProfileModal => {
@@ -2190,6 +2190,7 @@ impl AppState {
                     },
                     action: ConfirmAction::CloseAllConnections,
                     focus_confirm: false,
+                    scroll: 0,
                 });
             }
             Action::ToggleConnectionHistory => {
@@ -2771,6 +2772,7 @@ impl AppState {
                         .into(),
                         action: ConfirmAction::EnableMitm,
                         focus_confirm: false,
+                scroll:0,
                     });
                 }
             }
@@ -2794,6 +2796,7 @@ impl AppState {
                         .into(),
                         action: ConfirmAction::RegenerateMitmCa,
                         focus_confirm: false,
+                scroll:0,
                     });
                 } else {
                     self.generate_mitm_ca(&mut effects);
@@ -3104,6 +3107,7 @@ impl AppState {
                             .into(),
                             action: ConfirmAction::DiscardOverrides,
                             focus_confirm: false,
+                            scroll: 0,
                         });
                     } else {
                         effects.push(Effect::LoadConfigOverrides);
@@ -3341,6 +3345,7 @@ impl AppState {
                 .into(),
                 action: ConfirmAction::TailnetDisable,
                 focus_confirm: false,
+                scroll:0,
             });
         } else {
             self.status = Some(StatusMessage::info(t(
@@ -3529,6 +3534,7 @@ impl AppState {
             message: msg.into(),
             action: ConfirmAction::TailnetLogout,
             focus_confirm: false,
+            scroll: 0,
         });
     }
 
@@ -3797,7 +3803,7 @@ impl AppState {
         }
     }
 
-    fn trigger_request_delete_selected_profile(&mut self) {
+    fn trigger_request_delete_selected_profile(&mut self, effects: &mut Vec<Effect>) {
         let lang = self.language;
         if !self.profiles.store_available {
             self.status = Some(StatusMessage::warning(t(
@@ -3832,14 +3838,24 @@ impl AppState {
                     ),
                 });
             }
+            let id = entry.id.clone();
+            let name = entry.name.clone();
+            let action = if entry.source_url.is_some() {
+                effects.push(Effect::CheckProfileDeletion { id: id.clone() });
+                ConfirmAction::InspectDeleteProfile { id, name }
+            } else {
+                ConfirmAction::DeleteProfile {
+                    id,
+                    name,
+                    version: None,
+                }
+            };
             self.modal = Some(ModalState::Confirm {
                 title: t(lang, "删除配置", "Delete Profile").into(),
                 message: msg,
-                action: ConfirmAction::DeleteProfile {
-                    id: entry.id.clone(),
-                    name: entry.name.clone(),
-                },
+                action,
                 focus_confirm: false,
+                scroll: 0,
             });
         }
     }
@@ -4176,6 +4192,57 @@ impl AppState {
                         }
                     }
                 });
+            }
+            BackendEvent::ProfileDeletionChecked { id, result } => {
+                if let Some(ModalState::Confirm {
+                    action,
+                    message,
+                    focus_confirm,
+                    ..
+                }) = &mut self.modal
+                    && let ConfirmAction::InspectDeleteProfile { id: pending, name } = action
+                    && id == *pending
+                {
+                    match result {
+                        Ok(impact) => {
+                            if let Some(info) = &impact {
+                                message.push_str(t(
+                                    lang,
+                                    "\n将解除以下关联，保留本地节点：",
+                                    "\nUnlink these bindings and keep local nodes:",
+                                ));
+                                for item in &info.targets {
+                                    let unit = match lang {
+                                        UiLanguage::ZhCn => "条关联",
+                                        UiLanguage::EnUs if item.bindings == 1 => "binding",
+                                        UiLanguage::EnUs => "bindings",
+                                    };
+                                    message.push_str(&format!(
+                                        "\n  {}  ·  {} {unit}",
+                                        item.name, item.bindings
+                                    ));
+                                }
+                            }
+                            *action = ConfirmAction::DeleteProfile {
+                                id,
+                                name: name.clone(),
+                                version: impact.map(|i| i.version),
+                            };
+                            *focus_confirm = false;
+                        }
+                        Err(err) => {
+                            self.modal = None;
+                            self.status = Some(StatusMessage::error(format!(
+                                "{} · {err}",
+                                t(
+                                    lang,
+                                    "无法检查关联，已取消删除",
+                                    "Could not check bindings. Deletion cancelled"
+                                )
+                            )));
+                        }
+                    }
+                }
             }
             BackendEvent::ProfileDeleted { id, result } => match result {
                 Ok(()) => {
@@ -6392,8 +6459,8 @@ impl AppState {
                         DnsQueryField::RecordType => DnsQueryField::Domain,
                     };
                 }
-                ModalState::Confirm { focus_confirm, .. } => {
-                    *focus_confirm = !*focus_confirm;
+                ModalState::Confirm { scroll, .. } => {
+                    *scroll = scroll.saturating_add_signed(delta);
                 }
                 ModalState::EditPort { .. }
                 | ModalState::EditUpdateInterval { .. }
@@ -7540,18 +7607,22 @@ impl AppState {
             }
             ModalState::CommandPalette { selected, .. } => self.activate_result(selected, effects),
             ModalState::Confirm { action, .. } => {
+                if matches!(action, ConfirmAction::InspectDeleteProfile { .. }) {
+                    return;
+                }
                 self.modal = None;
                 match action {
                     ConfirmAction::DiscardOverrides => {
                         self.tools.config_overrides_dirty = false;
                         effects.push(Effect::LoadConfigOverrides);
                     }
-                    ConfirmAction::DeleteProfile { id, name } => {
+                    ConfirmAction::InspectDeleteProfile { .. } => (),
+                    ConfirmAction::DeleteProfile { id, name, version } => {
                         self.status = Some(StatusMessage::info(match lang {
                             UiLanguage::ZhCn => format!("正在删除配置 '{name}'..."),
                             UiLanguage::EnUs => format!("Deleting profile '{name}'..."),
                         }));
-                        effects.push(Effect::DeleteProfile { id });
+                        effects.push(Effect::DeleteProfile { id, version });
                     }
                     ConfirmAction::CloseAllConnections => {
                         self.status = Some(StatusMessage::info(t(

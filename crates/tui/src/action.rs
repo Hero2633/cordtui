@@ -352,7 +352,15 @@ pub enum TailnetSettingField {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConfirmAction {
     DiscardOverrides,
-    DeleteProfile { id: String, name: String },
+    InspectDeleteProfile {
+        id: String,
+        name: String,
+    },
+    DeleteProfile {
+        id: String,
+        name: String,
+        version: Option<String>,
+    },
     CloseAllConnections,
     EnableMitm,
     RegenerateMitmCa,
@@ -558,6 +566,7 @@ pub enum ModalState {
         message: String,
         action: ConfirmAction,
         focus_confirm: bool,
+        scroll: usize,
     },
     ImportProfile {
         name: String,
@@ -1326,6 +1335,10 @@ pub enum BackendEvent {
     ProfilesLoaded(Result<Vec<ProfileEntry>, BackendError>),
     ProfileImported(Result<ProfileEntry, BackendError>),
     ProfilesUpdated(Result<cordtui_domain::ProfileUpdateBatch, BackendError>),
+    ProfileDeletionChecked {
+        id: String,
+        result: Result<Option<cordtui_domain::NodeSyncImpact>, BackendError>,
+    },
     ProfileDeleted {
         id: String,
         result: Result<(), BackendError>,
@@ -1528,8 +1541,12 @@ pub enum Effect {
     UpdateAllRemoteProfiles {
         ids: Vec<String>,
     },
+    CheckProfileDeletion {
+        id: String,
+    },
     DeleteProfile {
         id: String,
+        version: Option<String>,
     },
     ValidateProfile {
         id: String,
