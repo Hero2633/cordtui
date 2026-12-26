@@ -1,6 +1,7 @@
 //! 六页共享的响应式导航、上下文操作和弹层。
 pub mod backup;
 pub mod config_overrides;
+mod editor;
 pub mod mitm;
 pub mod modals;
 mod node_sync;

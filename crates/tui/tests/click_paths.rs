@@ -295,6 +295,7 @@ impl Audit {
         }
         for action in [
             Action::OpenCommandPalette,
+            Action::OpenProviderEditor(true),
             Action::ToggleHelpModal,
             Action::OpenImportProfileModal {
                 prefer_local_file: false,

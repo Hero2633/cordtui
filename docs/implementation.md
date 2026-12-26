@@ -121,7 +121,7 @@ crates/tui/src/
 ## v0.1.1 配置一致性回归
 
 - `cordd/src/hub/config.rs` 串行化变更，执行验证和必要的内核补偿。`profile-store/src/transaction.rs` 的日志只接受预定义目标与已校验的订阅 ID。恢复支持重复执行，事务期间断开客户端不会取消正在写盘的 RPC。
-- `effects.rs` 串行提交配置操作，取消已被更新请求取代的同类快照。历史流量查询仍保留各时间范围的独立结果。原始 YAML 和表单保留编辑基准，发生冲突时保留用户草稿。
+- `effects.rs` 串行提交配置操作，取消已被更新请求取代的同类快照。历史流量查询仍保留各时间范围的独立结果。原始 YAML 和表单保留编辑基准，发生冲突时保留用户草稿。订阅扩展保存也携带原文。配置预览、分享、扩展读取使用同一请求序号，晚到的结果不能打开已关闭的弹窗。
 - 使用 `cargo test -p cordtui-profile-store --test profile_store` 和 `cargo test -p cordtui-cordd --test daemon_integration` 验证索引、写前日志、过期写入、按项更新及原生 IPC。真实回滚步骤和数据边界见[持久化验证](persistence.md)。
 
 ## 节点同步回归

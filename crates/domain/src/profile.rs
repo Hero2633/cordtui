@@ -412,6 +412,14 @@ pub trait ProfileStore: Send + Sync {
     ) -> Result<String, BackendError> {
         Err(BackendError::Unsupported("profile extension"))
     }
+    async fn save_profile_extension_checked(
+        &self,
+        _id: &str,
+        _expected: String,
+        _content: String,
+    ) -> Result<String, BackendError> {
+        Err(BackendError::Unsupported("checked extension save"))
+    }
     async fn profile_links(&self, _id: &str) -> Result<String, BackendError> {
         Err(BackendError::Unsupported("profile links"))
     }

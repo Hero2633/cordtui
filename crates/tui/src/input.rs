@@ -220,10 +220,20 @@ fn map_modal_key(modal: &ModalState, key: KeyEvent) -> Action {
                 _ => Action::Noop,
             }
         }
+        ModalState::LoadingProfile { .. } => {
+            if key.code == KeyCode::Esc {
+                Action::ModalCancel
+            } else {
+                Action::Noop
+            }
+        }
         ModalState::EditOverridesYaml { .. } => {
+            use crate::editor::Edit;
             if key.modifiers.contains(KeyModifiers::CONTROL) {
                 return match key.code {
                     KeyCode::Char('s') | KeyCode::Char('S') => Action::ModalConfirm,
+                    KeyCode::Home => Action::EditYaml(Edit::First),
+                    KeyCode::End => Action::EditYaml(Edit::Last),
                     KeyCode::Char('u') => Action::InputClear,
                     _ => Action::Noop,
                 };
@@ -231,10 +241,15 @@ fn map_modal_key(modal: &ModalState, key: KeyEvent) -> Action {
             match key.code {
                 KeyCode::Esc => Action::ModalCancel,
                 KeyCode::Enter => Action::InputChar('\n'),
-                KeyCode::Up => Action::MoveUp,
-                KeyCode::Down => Action::MoveDown,
-                KeyCode::PageUp => Action::PageUp,
-                KeyCode::PageDown => Action::PageDown,
+                KeyCode::Up => Action::EditYaml(Edit::Vertical(-1)),
+                KeyCode::Down => Action::EditYaml(Edit::Vertical(1)),
+                KeyCode::Left => Action::EditYaml(Edit::Left),
+                KeyCode::Right => Action::EditYaml(Edit::Right),
+                KeyCode::Home => Action::EditYaml(Edit::Home),
+                KeyCode::End => Action::EditYaml(Edit::End),
+                KeyCode::Delete => Action::EditYaml(Edit::Delete),
+                KeyCode::PageUp => Action::EditYaml(Edit::Page(-1)),
+                KeyCode::PageDown => Action::EditYaml(Edit::Page(1)),
                 KeyCode::Backspace => Action::InputBackspace,
                 KeyCode::Char(ch) => Action::InputChar(ch),
                 _ => Action::Noop,
@@ -735,6 +750,12 @@ pub fn map_mouse_event(
                 MouseTarget::CheckRelease => Action::CheckRelease,
                 MouseTarget::ModalBackdrop => Action::DismissOverlay,
                 MouseTarget::ModalBody | MouseTarget::ModalScrollable => Action::Noop,
+                MouseTarget::YamlLine { line, x, offset } => {
+                    Action::EditYaml(crate::editor::Edit::Point {
+                        line: *line,
+                        column: offset + usize::from(mouse.column.saturating_sub(*x)),
+                    })
+                }
                 MouseTarget::ModalConfirm => Action::ModalConfirm,
                 MouseTarget::ModalCancel => Action::ModalCancel,
                 MouseTarget::CommandPaletteRow(idx) => Action::ModalSelectCommand(*idx),

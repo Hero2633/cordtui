@@ -352,6 +352,7 @@ pub enum TailnetSettingField {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConfirmAction {
     DiscardOverrides,
+    DiscardYaml(Box<crate::editor::Editor>),
     InspectDeleteProfile {
         id: String,
         name: String,
@@ -721,11 +722,10 @@ pub enum ModalState {
     },
     /// `overrides.yaml` 原始 YAML 多行快速编辑与校验弹窗。
     EditOverridesYaml {
-        extension_id: Option<String>,
-        providers_only: bool,
-        content: String,
-        scroll: usize,
-        error: Option<String>,
+        editor: Box<crate::editor::Editor>,
+    },
+    LoadingProfile {
+        serial: u64,
     },
 }
 
@@ -983,6 +983,7 @@ pub enum Action {
     SetPalette(crate::preferences::Palette),
     CyclePalette,
     SetDensity(crate::preferences::Density),
+    EditYaml(crate::editor::Edit),
     SetRefreshMode(crate::preferences::RefreshMode),
     ToggleToday,
     ShowToday(bool),
@@ -1497,13 +1498,11 @@ pub enum BackendEvent {
     BackupRestored(Result<BackupRestoreReport, BackendError>),
     ProfileMetaUpdated(Result<ProfileEntry, BackendError>),
     ProfilesReordered(Result<Vec<ProfileEntry>, BackendError>),
-    ProfileExtensionLoaded {
-        id: String,
-        saving: bool,
-        links: bool,
-        result: Result<String, BackendError>,
+    ProfileDocument {
+        serial: u64,
+        result: Result<crate::editor::Document, BackendError>,
     },
-    ProfilePreviewLoaded(Result<ProfilePreview, BackendError>),
+    ProfileExtensionSaved(Result<(), BackendError>),
     ProfileExported(Result<ProfileExportResult, BackendError>),
     ConfigOverridesLoaded(Result<Box<ConfigOverrides>, BackendError>),
     ConfigOverridesSaved(Result<Box<ConfigOverrideSaveResult>, BackendError>),
@@ -1671,13 +1670,15 @@ pub enum Effect {
     ReorderProfiles {
         ordered_ids: Vec<String>,
     },
-    ProfileExtension {
+    SaveProfileExtension {
         id: String,
-        content: Option<String>,
-        links: bool,
+        expected: String,
+        content: String,
     },
-    PreviewProfile {
+    ReadProfile {
         id: String,
+        serial: u64,
+        kind: crate::editor::DocumentKind,
     },
     ExportProfileYaml {
         id: String,

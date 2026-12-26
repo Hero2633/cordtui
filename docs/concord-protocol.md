@@ -87,6 +87,8 @@
 
 控制面新增 `profile_extension`（参数 `id` 和可选 `content`，省略或 null 表示读取，空字符串表示清除）与 `profile_links`（参数 `id`），均返回 `profile_text`。两者使用慢请求超时。守护进程通过 Concord 原生 `convert.decodeLinks` 和 `convert.encodeLinks` 处理分享链接。扩展保存在私有配置索引中，常规配置列表不返回扩展正文。客户端与守护进程需配套升级。
 
+新版客户端通过 `profile_save_extension` 传递 `id`、打开编辑器时的 `expected` 原文与 `content` 新正文。守护进程在控制写锁内检查原文，已变化时返回 `409 stale_extension`，校验成功才修改索引。单独的方法避免旧守护进程忽略校验参数。旧客户端的 `profile_extension` 仍可读写，但旧写法无法检测并发冲突。
+
 ### v0.1.1 持久化和并发语义
 
 - 控制面 `profile_activate` 使用 `id`，成功返回 `active_config`，已经校验、落盘并重载。`profile_update` 若提交时条目处于激活状态，也完成同样的应用步骤。旧 `profile_build_active_config` 保留纯构建行为。客户端与服务端须配套升级。

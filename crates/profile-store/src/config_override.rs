@@ -43,10 +43,7 @@ pub fn parse_config_overrides_yaml(
         });
     }
 
-    let parsed: Value =
-        serde_yaml_ng::from_str(cleaned).map_err(|err| ProfileStoreError::InvalidYaml {
-            message: format!("failed to parse overrides.yaml: {err}"),
-        })?;
+    let parsed: Value = serde_yaml_ng::from_str(cleaned).map_err(ProfileStoreError::yaml_syntax)?;
     let root_map = match parsed {
         Value::Null => {
             return Ok(ConfigOverrides {
@@ -182,6 +179,15 @@ pub fn write_raw_overrides_yaml_file(
     Ok(parsed)
 }
 
+fn is_relative_provider_path(path: &str) -> bool {
+    use std::path::Component;
+    let path = Path::new(path);
+    path.file_name().is_some()
+        && path
+            .components()
+            .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
+}
+
 /// 仅合并新增集合，不允许一次导入替换已有覆写或修改其他配置。
 pub fn import_provider_yaml(
     config_dir: &Path,
@@ -227,10 +233,7 @@ pub fn import_provider_yaml(
                 return Err(invalid("invalid rule provider behavior"));
             }
             if let Some(path) = def["path"].as_str()
-                && (path.is_empty()
-                    || Path::new(path)
-                        .components()
-                        .any(|c| !matches!(c, std::path::Component::Normal(_))))
+                && !is_relative_provider_path(path)
             {
                 return Err(invalid("expected relative provider path"));
             }
@@ -341,10 +344,7 @@ fn parse_root_mapping(raw_override: Option<&str>) -> Result<Mapping, ProfileStor
     if cleaned.trim().is_empty() {
         return Ok(Mapping::new());
     }
-    let parsed: Value =
-        serde_yaml_ng::from_str(cleaned).map_err(|err| ProfileStoreError::InvalidYaml {
-            message: format!("failed to parse overrides.yaml: {err}"),
-        })?;
+    let parsed: Value = serde_yaml_ng::from_str(cleaned).map_err(ProfileStoreError::yaml_syntax)?;
     match parsed {
         Value::Null => Ok(Mapping::new()),
         Value::Mapping(map) => Ok(map),
@@ -913,6 +913,32 @@ tun:
 
         let err = apply_config_overrides_yaml(None, &overrides).expect_err("must reject conflict");
         assert!(err.to_string().contains("7890"));
+    }
+
+    #[test]
+    fn relative_provider_files_allow_a_dot_prefix_without_traversal() {
+        for path in ["rules/sample.yaml", "./rules/sample.yaml", "sample.yaml"] {
+            assert!(is_relative_provider_path(path));
+        }
+        for path in [
+            "",
+            ".",
+            "./",
+            "../escape.yaml",
+            "rules/../escape.yaml",
+            "/etc/sample.yaml",
+        ] {
+            assert!(!is_relative_provider_path(path));
+        }
+    }
+
+    #[test]
+    fn syntax_errors_identify_the_location_without_echoing_configuration_text() {
+        for input in ["example_marker: [", "example_marker: a\nexample_marker: b"] {
+            let err = sanitize_raw_overrides_yaml(input).unwrap_err().to_string();
+            assert!(err.contains("at line") && err.contains("column"), "{err}");
+            assert!(!err.contains("example_marker"));
+        }
     }
 
     #[test]

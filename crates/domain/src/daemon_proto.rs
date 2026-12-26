@@ -473,6 +473,12 @@ pub enum CtlRequest {
         id: String,
         content: Option<String>,
     },
+    /// 使用单独的方法，旧服务不会忽略前置条件并覆盖别人的更改。
+    ProfileSaveExtension {
+        id: String,
+        expected: String,
+        content: String,
+    },
     ProfileLinks {
         id: String,
     },

@@ -1,6 +1,7 @@
 //! TEA 状态机（`AppState`）与纯归约函数（`reduce` / `apply_backend_event`）。
 //! 本模块不做任何网络或终端 I/O，所有异步操作均以 `Vec<Effect>` 返回。
 
+mod editor;
 mod node_sync;
 mod palette;
 mod rows;
@@ -34,6 +35,7 @@ use crate::action::{
     ProxiesViewMode, ProxyCardSize, RequestsLeftTab, ResourcesTab, Tab, TailnetSettingField,
     TailnetTab, ToolsSubpage, TrafficRankDimension,
 };
+use crate::editor::{DocumentKind, Source};
 use crate::hit_map::ScrollRegion;
 use crate::i18n::{self, t};
 use crate::preferences::ProxyPreferences;
@@ -669,6 +671,7 @@ pub struct AppState {
     pub proxies: ProxiesState,
     pub profiles: ProfilesState,
     node_sync_serial: u64,
+    document_serial: u64,
     pub connections: ConnectionsState,
     pub requests: RequestsState,
     pub dns_records: VecDeque<DnsQueryRecord>,
@@ -725,6 +728,7 @@ impl AppState {
             overview: OverviewState::new(config),
             proxies: ProxiesState::from(&config.preferences.proxies),
             node_sync_serial: 0,
+            document_serial: 0,
             profiles: ProfilesState {
                 store_available: has_profile_store,
                 grid_columns: 3,
@@ -1108,6 +1112,25 @@ impl AppState {
 
     /// 纯状态归约：消费 `Action` 更新状态并产出异步 `Effect`。
     pub fn reduce(&mut self, action: Action) -> Vec<Effect> {
+        if self.handle_yaml(&action) {
+            return Vec::new();
+        }
+        if matches!(action, Action::ModalCancel | Action::DismissOverlay)
+            && matches!(
+                self.modal,
+                Some(ModalState::Confirm {
+                    action: ConfirmAction::DiscardYaml(_),
+                    ..
+                })
+            )
+            && let Some(ModalState::Confirm {
+                action: ConfirmAction::DiscardYaml(editor),
+                ..
+            }) = self.modal.take()
+        {
+            self.modal = Some(ModalState::EditOverridesYaml { editor });
+            return Vec::new();
+        }
         let group_before = self.proxies.selected_group;
         let follow_keyboard = self.modal.is_none()
             && matches!(
@@ -1135,6 +1158,7 @@ impl AppState {
         let mut effects = Vec::new();
         let lang = self.language;
         match action {
+            Action::EditYaml(_) => {}
             Action::CopyEnv => {
                 let port = self.general.mixed_port;
                 if port == 0 {
@@ -1542,24 +1566,6 @@ impl AppState {
                 let text = text.replace("\r\n", "\n").replace('\r', "\n");
                 if let Some(ModalState::NodeSync(dialog)) = &mut self.modal {
                     dialog.paste(&text);
-                } else if let Some(ModalState::EditOverridesYaml { content, error, .. }) =
-                    &mut self.modal
-                {
-                    if content.len().saturating_add(text.len()) > 65536
-                        || text.chars().any(|c| c.is_control() && c != '\n')
-                    {
-                        *error = Some(
-                            t(
-                                lang,
-                                "粘贴内容超过 64 KiB 或含控制字符",
-                                "Paste exceeds 64 KiB or contains control characters",
-                            )
-                            .into(),
-                        );
-                    } else {
-                        content.push_str(&text);
-                        *error = None;
-                    }
                 } else if text.len() <= 65536 {
                     for c in text.chars().filter(|c| !c.is_control()) {
                         self.handle_input_char(c);
@@ -2028,31 +2034,12 @@ impl AppState {
                     *error = None;
                 }
             }
-            Action::OpenProfileExtension | Action::ShowProfileLinks => {
-                if let Some(entry) = self.profiles.selected_entry() {
-                    effects.push(Effect::ProfileExtension {
-                        id: entry.id.clone(),
-                        content: None,
-                        links: matches!(action, Action::ShowProfileLinks),
-                    });
-                }
+            Action::OpenProfileExtension => {
+                self.read_profile(DocumentKind::Extension, &mut effects)
             }
+            Action::ShowProfileLinks => self.read_profile(DocumentKind::Links, &mut effects),
             Action::RequestPreviewSelectedProfile => {
-                if !self.profiles.store_available {
-                    self.status = Some(StatusMessage::warning(t(
-                        lang,
-                        "未配置本地 ProfileStore（只读模式）",
-                        "ProfileStore is not configured (read-only mode)",
-                    )));
-                } else if let Some(entry) = self.profiles.selected_entry() {
-                    let id = entry.id.clone();
-                    let name = entry.name.clone();
-                    self.status = Some(StatusMessage::info(match lang {
-                        UiLanguage::ZhCn => format!("正在加载配置 {name} 预览..."),
-                        UiLanguage::EnUs => format!("Loading preview for {name}..."),
-                    }));
-                    effects.push(Effect::PreviewProfile { id });
-                }
+                self.read_profile(DocumentKind::Preview, &mut effects)
             }
             Action::OpenExportProfileModal => {
                 if !self.profiles.store_available {
@@ -3185,27 +3172,20 @@ impl AppState {
                 self.request_save_config_overrides(&mut effects);
             }
             Action::OpenProviderEditor(template) => {
-                self.modal = Some(ModalState::EditOverridesYaml {
-                    extension_id: None,
-                    providers_only: true,
-                    content: if template {
+                self.open_yaml(
+                    Source::Providers,
+                    if template {
                         "rule-providers:\n  ".into()
                     } else {
                         String::new()
                     },
-                    scroll: 0,
-                    error: None,
-                });
+                );
             }
             Action::OpenOverridesYamlModal => {
-                let content = self.tools.config_overrides.raw_yaml.clone();
-                self.modal = Some(ModalState::EditOverridesYaml {
-                    extension_id: None,
-                    providers_only: false,
-                    content,
-                    scroll: 0,
-                    error: None,
-                });
+                self.open_yaml(
+                    Source::Overrides,
+                    self.tools.config_overrides.raw_yaml.clone(),
+                );
             }
             Action::Scroll { region, delta } => {
                 self.apply_scroll(region, delta);
@@ -3983,7 +3963,8 @@ impl AppState {
                 if self.active_tab == Tab::Tools
                     && !self.tools.config_overrides_dirty
                     && !self.tools.config_overrides_saving
-                    && self.modal.is_none()
+                    && (self.modal.is_none()
+                        || matches!(self.modal, Some(ModalState::EditOverridesYaml { .. })))
                 {
                     effects.push(Effect::LoadConfigOverrides);
                 }
@@ -5669,19 +5650,15 @@ impl AppState {
                     effects.push(Effect::RefreshTab(Tab::Profiles));
                 }
             },
-            BackendEvent::ProfileExtensionLoaded {
-                id,
-                saving,
-                links,
-                result,
-            } => {
-                let editing = matches!(&self.modal,Some(ModalState::EditOverridesYaml{extension_id:Some(current),..}) if *current==id);
-                if saving {
-                    self.tools.config_overrides_saving = false;
-                }
+            BackendEvent::ProfileDocument { serial, result } => {
+                self.receive_document(serial, result)
+            }
+            BackendEvent::ProfileExtensionSaved(result) => {
+                self.tools.config_overrides_saving = false;
                 match result {
-                    Ok(_) if saving => {
-                        if editing {
+                    Ok(()) => {
+                        if matches!(&self.modal,Some(ModalState::EditOverridesYaml { editor }) if matches!(editor.source,Source::Extension(_)))
+                        {
                             self.modal = None;
                         }
                         self.status = Some(StatusMessage::success(t(
@@ -5690,76 +5667,9 @@ impl AppState {
                             "Extension saved. Activate profile with Enter to apply.",
                         )));
                     }
-                    Ok(content)
-                        if self.active_tab == Tab::Profiles
-                            && self.modal.is_none()
-                            && self.profiles.selected_entry().is_some_and(|e| e.id == id) =>
-                    {
-                        if links {
-                            self.modal = Some(ModalState::RuleSetPreview {
-                                preview: cordtui_domain::RuleSetPreview {
-                                    provider_name: t(lang, "私密分享链接", "Private share links")
-                                        .into(),
-                                    total_lines: content.lines().count(),
-                                    text: content,
-                                    ..Default::default()
-                                },
-                                scroll: 0,
-                            });
-                        } else {
-                            self.modal = Some(ModalState::EditOverridesYaml {
-                                extension_id: Some(id),
-                                providers_only: false,
-                                content: if content.is_empty() {
-                                    "# prepend-rules, append-rules, include, exclude, scripts, bindings\n# proxies, proxy-groups, links   |   Ctrl+U: clear\n".into()
-                                } else {
-                                    content
-                                },
-                                scroll: 0,
-                                error: None,
-                            });
-                        }
-                    }
-                    Ok(_) => {}
-                    Err(cordtui_domain::BackendError::Rejected { message, .. })
-                        if links && message == "no saved custom proxies" =>
-                    {
-                        self.status = Some(StatusMessage::info(t(
-                            lang,
-                            "暂无可分享节点。请先在扩展中保存自定义节点。",
-                            "Save custom proxies in Extend before sharing.",
-                        )));
-                    }
-                    Err(err) => {
-                        let msg = format!(
-                            "{}: {err}",
-                            if links {
-                                t(lang, "分享失败", "Share failed")
-                            } else {
-                                t(lang, "配置扩展失败", "Profile extension failed")
-                            }
-                        );
-                        if editing
-                            && let Some(ModalState::EditOverridesYaml { error, .. }) =
-                                &mut self.modal
-                        {
-                            *error = Some(msg.clone());
-                        }
-                        self.status = Some(StatusMessage::error(msg));
-                    }
+                    Err(err) => self.yaml_error(&err),
                 }
             }
-            BackendEvent::ProfilePreviewLoaded(result) => match result {
-                Ok(preview) => {
-                    self.modal = Some(ModalState::ProfilePreview { preview, scroll: 0 });
-                }
-                Err(err) => {
-                    self.status = Some(StatusMessage::error(match lang {
-                        UiLanguage::ZhCn => format!("加载配置预览失败：{err}"),
-                        UiLanguage::EnUs => format!("Failed to load profile preview: {err}"),
-                    }));
-                }
-            },
             BackendEvent::ProfileExported(result) => match result {
                 Ok(exported) => {
                     let sha_short: String = exported.sha256.chars().take(12).collect();
@@ -5792,13 +5702,7 @@ impl AppState {
                 Ok(overrides) => {
                     if !self.tools.config_overrides_dirty
                         && !self.tools.config_overrides_saving
-                        && !matches!(
-                            self.modal,
-                            Some(
-                                ModalState::EditConfigOverride { .. }
-                                    | ModalState::EditOverridesYaml { .. }
-                            )
-                        )
+                        && !matches!(self.modal, Some(ModalState::EditConfigOverride { .. }))
                     {
                         self.tools.config_overrides = *overrides;
                     }
@@ -5816,7 +5720,8 @@ impl AppState {
                     Ok(saved) => {
                         self.tools.config_overrides = saved.overrides;
                         self.tools.config_overrides_dirty = false;
-                        if matches!(self.modal, Some(ModalState::EditOverridesYaml { .. })) {
+                        if matches!(&self.modal,Some(ModalState::EditOverridesYaml { editor }) if !matches!(editor.source,Source::Extension(_)))
+                        {
                             self.modal = None;
                         }
                         if saved.reload_applied {
@@ -5844,14 +5749,13 @@ impl AppState {
                         }
                     }
                     Err(err) => {
-                        let msg = match lang {
-                            UiLanguage::ZhCn => format!("保存覆写配置失败：{err}"),
-                            UiLanguage::EnUs => format!("Failed to save config overrides: {err}"),
-                        };
-                        self.status = Some(StatusMessage::error(msg.clone()));
-                        if let Some(ModalState::EditOverridesYaml { error, .. }) = &mut self.modal {
-                            *error = Some(msg);
+                        if matches!(&err, BackendError::Rejected {code:Some(code),..} if code=="stale_overrides")
+                            && !self.tools.config_overrides_dirty
+                        {
+                            // 编辑器持有独立快照。只更新底层表单，下次打开即可看到最新版本。
+                            effects.push(Effect::LoadConfigOverrides);
                         }
+                        self.yaml_error(&err)
                     }
                 }
             }
@@ -6170,12 +6074,6 @@ impl AppState {
                     value.push(ch);
                     *error = None;
                 }
-                ModalState::EditOverridesYaml { content, error, .. }
-                    if (ch == '\n' || !ch.is_control()) && content.len() < 65_536 =>
-                {
-                    content.push(ch);
-                    *error = None;
-                }
                 _ => {}
             }
             return;
@@ -6233,12 +6131,7 @@ impl AppState {
                 | ModalState::MitmEditHostname { value, error, .. }
                 | ModalState::MitmRunScript { name: value, error }
                 | ModalState::TailnetEditField { value, error, .. }
-                | ModalState::EditConfigOverride { value, error, .. }
-                | ModalState::EditOverridesYaml {
-                    content: value,
-                    error,
-                    ..
-                } => {
+                | ModalState::EditConfigOverride { value, error, .. } => {
                     value.pop();
                     *error = None;
                 }
@@ -6375,12 +6268,7 @@ impl AppState {
                 | ModalState::MitmEditHostname { value, error, .. }
                 | ModalState::MitmRunScript { name: value, error }
                 | ModalState::TailnetEditField { value, error, .. }
-                | ModalState::EditConfigOverride { value, error, .. }
-                | ModalState::EditOverridesYaml {
-                    content: value,
-                    error,
-                    ..
-                } => {
+                | ModalState::EditConfigOverride { value, error, .. } => {
                     value.clear();
                     *error = None;
                 }
@@ -6554,12 +6442,7 @@ impl AppState {
                 | ModalState::GeoUrlEdit { .. }
                 | ModalState::LogExport { .. }
                 | ModalState::EditConfigOverride { .. } => {}
-                ModalState::EditOverridesYaml {
-                    content, scroll, ..
-                } => {
-                    let line_count = content.lines().count().max(1);
-                    *scroll = shift_scroll(*scroll, line_count, delta);
-                }
+                ModalState::EditOverridesYaml { .. } | ModalState::LoadingProfile { .. } => {}
                 ModalState::BackupExport { focus, .. } => {
                     *focus = if delta < 0 {
                         focus.prev()
@@ -7686,6 +7569,13 @@ impl AppState {
                 }
                 self.modal = None;
                 match action {
+                    ConfirmAction::DiscardYaml(_) => {
+                        self.status = Some(StatusMessage::info(t(
+                            lang,
+                            "已放弃草稿",
+                            "Draft discarded",
+                        )));
+                    }
                     ConfirmAction::DiscardOverrides => {
                         self.tools.config_overrides_dirty = false;
                         effects.push(Effect::LoadConfigOverrides);
@@ -7865,39 +7755,8 @@ impl AppState {
                     }
                 }
             }
-            ModalState::EditOverridesYaml {
-                content,
-                providers_only,
-                extension_id,
-                ..
-            } => {
-                if self.tools.config_overrides_saving {
-                    return;
-                }
-                if let Some(id) = extension_id {
-                    self.tools.config_overrides_saving = true;
-                    effects.push(Effect::ProfileExtension {
-                        id,
-                        content: Some(content),
-                        links: false,
-                    });
-                    return;
-                }
-                self.tools.config_overrides_saving = true;
-                self.status = Some(StatusMessage::info(t(
-                    lang,
-                    "正在校验并保存 overrides.yaml...",
-                    "Validating and saving overrides.yaml...",
-                )));
-                effects.push(if providers_only {
-                    Effect::ImportProviderYaml(content)
-                } else {
-                    Effect::SaveRawOverridesYaml {
-                        expected: self.tools.config_overrides.raw_yaml.clone(),
-                        raw_yaml: content,
-                    }
-                });
-            }
+            ModalState::LoadingProfile { .. } => {}
+            ModalState::EditOverridesYaml { editor } => self.save_yaml(*editor, effects),
             ModalState::TailnetEditField { field, value, .. } => {
                 let trimmed = value.trim();
                 let mut update = TailnetConfigUpdate::default();

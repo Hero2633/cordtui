@@ -434,24 +434,20 @@ pub fn render(frame: &mut Frame<'_>, full_area: Rect, state: &mut AppState, hit_
                 hit_map,
             );
         }
-        ModalState::EditOverridesYaml {
-            extension_id,
-            providers_only,
-            content,
-            scroll,
-            error,
-        } => {
-            crate::views::config_overrides::render_edit_yaml_modal(
-                frame,
-                *providers_only,
-                extension_id.is_some(),
-                full_area,
-                content,
-                *scroll,
-                error.as_deref(),
-                lang,
-                hit_map,
-            );
+        ModalState::EditOverridesYaml { .. } => {
+            if let Some(ModalState::EditOverridesYaml { editor }) = &mut state.modal {
+                super::editor::render(
+                    frame,
+                    full_area,
+                    editor,
+                    state.tools.config_overrides_saving,
+                    lang,
+                    hit_map,
+                );
+            }
+        }
+        ModalState::LoadingProfile { .. } => {
+            super::editor::loading(frame, full_area, lang, hit_map)
         }
     }
     if let (

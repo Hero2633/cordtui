@@ -2,6 +2,7 @@
 //! 严禁直接依赖具体后端实现或网络传输库，仅通过 `cordtui_domain` 定义的 Trait 交互。
 
 pub mod action;
+pub mod editor;
 pub mod effects;
 pub mod hit_map;
 pub mod i18n;

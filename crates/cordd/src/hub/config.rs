@@ -76,6 +76,7 @@ impl DaemonHub {
             | ChangeDaemonSetting { .. }
             | ProfileUpdateMeta { .. }
             | ProfileReorder { .. }
+            | ProfileSaveExtension { .. }
             | ProfileExtension {
                 content: Some(_), ..
             }
@@ -189,6 +190,20 @@ impl DaemonHub {
                 message: "configuration read task failed".into(),
             })?
             .map_err(Into::into)
+    }
+
+    pub(super) async fn check_extension(
+        &self,
+        id: &str,
+        expected: &str,
+    ) -> Result<(), BackendError> {
+        if self.profile_store.profile_extension(id, None).await? != expected {
+            return Err(rejected(
+                "stale_extension",
+                "Extension changed in another client. Reopen and retry",
+            ));
+        }
+        Ok(())
     }
 
     pub(super) async fn check_overrides(&self, expected: &str) -> Result<(), BackendError> {

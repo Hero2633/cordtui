@@ -20,6 +20,7 @@
 - `rquickjs` / QuickJS-NG (MIT)
 - `saphyr-parser` (MIT / Apache-2.0)
 - `ratatui` (MIT)
+- `unicode-segmentation` / `unicode-width` (MIT / Apache-2.0)
 - `crossterm` (MIT)
 - `tokio` / `tokio-util` (MIT)
 - `rustix` (MIT / Apache-2.0)

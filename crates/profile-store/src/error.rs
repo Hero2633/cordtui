@@ -65,6 +65,16 @@ pub enum ProfileStoreError {
 }
 
 impl ProfileStoreError {
+    // 解析器的原始错误可能包含令牌或密码。仅向客户端传递位置。
+    pub(crate) fn yaml_syntax(err: serde_yaml_ng::Error) -> Self {
+        Self::InvalidYaml {
+            message: match err.location() {
+                Some(at) => format!("invalid YAML at line {} column {}", at.line(), at.column()),
+                None => "invalid YAML".into(),
+            },
+        }
+    }
+
     pub(crate) fn from_io(path: impl Into<PathBuf>, source: std::io::Error) -> Self {
         let path = path.into();
         if source.kind() == std::io::ErrorKind::PermissionDenied {

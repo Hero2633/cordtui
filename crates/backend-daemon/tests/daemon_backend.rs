@@ -616,6 +616,16 @@ async fn handle_unary(
             profiles.profile_extension(&id, content).await,
             CtlResponse::ProfileText,
         ),
+        CtlRequest::ProfileSaveExtension {
+            id,
+            expected,
+            content,
+        } => to_resp(
+            profiles
+                .save_profile_extension_checked(&id, expected, content)
+                .await,
+            CtlResponse::ProfileText,
+        ),
         CtlRequest::ProfileLinks { id } => {
             to_resp(profiles.profile_links(&id).await, CtlResponse::ProfileText)
         }

@@ -29,8 +29,7 @@ fn parse(raw: &str) -> Result<Extension, Error> {
     if raw.len() > 65536 {
         return Err(invalid("extension exceeds 64 KiB"));
     }
-    serde_yaml_ng::from_str(raw)
-        .map_err(|e| invalid(&format!("invalid extension YAML at {:?}", e.location())))
+    serde_yaml_ng::from_str(raw).map_err(Error::yaml_syntax)
 }
 
 pub fn link_inputs(raw: &str) -> Result<(Vec<String>, Vec<Value>), Error> {

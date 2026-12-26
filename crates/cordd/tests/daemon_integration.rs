@@ -883,6 +883,26 @@ async fn end_to_end_handshake_bootstrap_resync_multiclient_streams_and_ledger_pe
         panic!("expected Profile entry");
     };
 
+    let save_extension = |expected: &str, content: &str| CtlRequest::ProfileSaveExtension {
+        id: entry.id.clone(),
+        expected: expected.into(),
+        content: content.into(),
+    };
+    let first = "append-rules: []\n";
+    assert!(
+        matches!(send_rpc(&mut c2, 101, save_extension("", first)).await, CtlResponse::ProfileText(raw) if raw==first)
+    );
+    assert!(
+        matches!(send_rpc(&mut c1, 102, save_extension("", "invalid input")).await,
+        CtlResponse::Error(cordtui_domain::CtlError::Rejected { status:Some(409),code:Some(code),.. }) if code=="stale_extension")
+    );
+    assert!(
+        matches!(send_rpc(&mut c1, 103, CtlRequest::ProfileExtension {id:entry.id.clone(),content:None}).await, CtlResponse::ProfileText(raw) if raw==first)
+    );
+    assert!(
+        matches!(send_rpc(&mut c2, 104, save_extension(first,"")).await, CtlResponse::ProfileText(raw) if raw.is_empty())
+    );
+
     let CtlResponse::ActiveConfig { source, .. } = send_rpc(
         &mut c2,
         11,

@@ -61,6 +61,11 @@ pub enum MouseTarget {
     ModalBody,
     /// 弹窗内可滚动列表或正文区。
     ModalScrollable,
+    YamlLine {
+        line: usize,
+        x: u16,
+        offset: usize,
+    },
     /// 弹窗确认/提交按钮。
     ModalConfirm,
     /// 弹窗取消/关闭按钮。
@@ -441,6 +446,7 @@ impl HitMap {
             }
             match target {
                 MouseTarget::ModalScrollable
+                | MouseTarget::YamlLine { .. }
                 | MouseTarget::CommandPaletteRow(_)
                 | MouseTarget::ProxyGroupPickerRow(_) => {
                     return Some(ScrollRegion::ModalList);

@@ -383,6 +383,28 @@ impl ProfileStore for DaemonProfileStore {
             other => Err(unexpected_response("ProfileText", &other)),
         }
     }
+    async fn save_profile_extension_checked(
+        &self,
+        id: &str,
+        expected: String,
+        content: String,
+    ) -> Result<String, BackendError> {
+        match exchange_unary(
+            &self.socket_path,
+            self.slow_request_timeout,
+            CtlRequest::ProfileSaveExtension {
+                id: id.into(),
+                expected,
+                content,
+            },
+        )
+        .await?
+        {
+            CtlResponse::ProfileText(text) => Ok(text),
+            other => Err(unexpected_response("ProfileText", &other)),
+        }
+    }
+
     async fn profile_links(&self, id: &str) -> Result<String, BackendError> {
         match exchange_unary(
             &self.socket_path,

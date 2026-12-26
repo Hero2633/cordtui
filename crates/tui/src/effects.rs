@@ -64,6 +64,7 @@ enum Read {
     General,
     Proxies,
     Profiles,
+    ProfileDocument,
     Deletion,
     NodeSync,
     Settings,
@@ -1046,35 +1047,48 @@ impl EffectExecutor {
                     });
                 }
             }
-            Effect::ProfileExtension { id, content, links } => {
-                if let Some(store) = self.profiles.as_ref().map(Arc::clone) {
-                    let tx = self.event_tx.clone();
-                    tokio::spawn(async move {
-                        let saving = content.is_some();
-                        let result = if links {
-                            store.profile_links(&id).await
-                        } else {
-                            store.profile_extension(&id, content).await
-                        };
-                        let _ = tx
-                            .send(BackendEvent::ProfileExtensionLoaded {
-                                id,
-                                saving,
-                                links,
-                                result,
-                            })
-                            .await;
-                    });
-                }
+            Effect::SaveProfileExtension {
+                id,
+                expected,
+                content,
+            } => {
+                let store = self.profiles.clone();
+                let tx = self.event_tx.clone();
+                self.write(async move {
+                    let result = match store {
+                        Some(store) => store
+                            .save_profile_extension_checked(&id, expected, content)
+                            .await
+                            .map(drop),
+                        None => Err(BackendError::Unsupported("profile extension")),
+                    };
+                    let _ = tx.send(BackendEvent::ProfileExtensionSaved(result)).await;
+                });
             }
-            Effect::PreviewProfile { id } => {
-                if let Some(store) = self.profiles.as_ref().map(Arc::clone) {
-                    let tx = self.event_tx.clone();
-                    tokio::spawn(async move {
-                        let result = store.preview_profile(&id).await;
-                        let _ = tx.send(BackendEvent::ProfilePreviewLoaded(result)).await;
-                    });
-                }
+            Effect::ReadProfile { id, serial, kind } => {
+                use crate::editor::{Document, DocumentKind};
+                let store = self.profiles.clone();
+                let tx = self.event_tx.clone();
+                self.latest(Read::ProfileDocument, async move {
+                    let result = match store {
+                        None => Err(BackendError::Unsupported("profile documents")),
+                        Some(store) => match kind {
+                            DocumentKind::Links => {
+                                store.profile_links(&id).await.map(Document::Links)
+                            }
+                            DocumentKind::Preview => {
+                                store.preview_profile(&id).await.map(Document::Preview)
+                            }
+                            DocumentKind::Extension => store
+                                .profile_extension(&id, None)
+                                .await
+                                .map(|content| Document::Extension { id, content }),
+                        },
+                    };
+                    let _ = tx
+                        .send(BackendEvent::ProfileDocument { serial, result })
+                        .await;
+                });
             }
             Effect::ExportProfileYaml { id, path } => {
                 if let Some(store) = self.profiles.as_ref().map(Arc::clone) {

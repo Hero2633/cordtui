@@ -255,3 +255,145 @@ async fn mock_backend_records_config_override_calls() {
             .any(|c| matches!(c, MockCall::SaveConfigOverrides(_)))
     );
 }
+
+#[test]
+fn yaml_mouse_and_key_positions_keep_the_draft_until_confirmed() {
+    use cordtui_tui::{DoubleClickTracker, map_key_event, map_mouse_event};
+    use crossterm::event::{
+        KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+    };
+    for lang in [UiLanguage::ZhCn, UiLanguage::EnUs] {
+        let mut app = AppState::new(
+            &TuiConfig::default(),
+            true,
+            BackendCapabilities::daemon_native(),
+        );
+        app.language = lang;
+        app.reduce(Action::OpenToolsSubpage(ToolsSubpage::General));
+        app.tools.config_overrides.raw_yaml = format!("{}# 测试甲\n# last", "# line\n".repeat(48));
+        app.reduce(Action::OpenOverridesYamlModal);
+        let key = |app: &mut AppState, code| {
+            let action = map_key_event(app, KeyEvent::new(code, KeyModifiers::NONE));
+            app.reduce(action);
+        };
+        for (w, h) in [
+            (120, 36),
+            (60, 20),
+            (80, 24),
+            (100, 30),
+            (140, 42),
+            (160, 45),
+            (200, 55),
+        ] {
+            let (view, hits) = render_to_string(&mut app, w, h);
+            assert!(view.contains("# last"));
+            let (x, y) = hits
+                .entries()
+                .iter()
+                .find_map(|(r, t)| match t {
+                    MouseTarget::YamlLine { line: 48, x, .. } => Some((*x + 4, r.y)),
+                    _ => None,
+                })
+                .unwrap();
+            let action = map_mouse_event(
+                &hits,
+                &mut DoubleClickTracker::new(),
+                MouseEvent {
+                    kind: MouseEventKind::Down(MouseButton::Left),
+                    column: x,
+                    row: y,
+                    modifiers: KeyModifiers::NONE,
+                },
+                std::time::Instant::now(),
+            );
+            app.reduce(action);
+            key(&mut app, KeyCode::Char('中'));
+            let Some(ModalState::EditOverridesYaml { editor }) = &app.modal else {
+                panic!()
+            };
+            assert!(editor.text().contains("测中试"));
+            key(&mut app, KeyCode::Backspace);
+            key(&mut app, KeyCode::Down);
+        }
+        key(&mut app, KeyCode::End);
+        app.reduce(Action::Paste(" 测试".repeat(80)));
+        let (view, _) = render_to_string(&mut app, 60, 20);
+        assert!(view.contains("‹ 50"), "{view}");
+        let before = app.modal.clone();
+        app.reduce(Action::DismissOverlay);
+        assert!(matches!(
+            app.modal,
+            Some(ModalState::Confirm {
+                focus_confirm: false,
+                ..
+            })
+        ));
+        key(&mut app, KeyCode::Enter);
+        assert_eq!(app.modal, before);
+        key(&mut app, KeyCode::Esc);
+        key(&mut app, KeyCode::Char('y'));
+        assert!(app.modal.is_none());
+        assert!(!app.tools.config_overrides.raw_yaml.contains(" 测试 测试"));
+    }
+}
+
+#[test]
+fn late_documents_and_failed_writes_cannot_replace_an_editor_or_its_base() {
+    use cordtui_tui::Effect;
+    use cordtui_tui::editor::Document;
+    let mut app = AppState::new(
+        &TuiConfig::default(),
+        true,
+        BackendCapabilities::daemon_native(),
+    );
+    app.active_tab = Tab::Profiles;
+    app.modal = Some(ModalState::LoadingProfile { serial: 4 });
+    let response = |serial| BackendEvent::ProfileDocument {
+        serial,
+        result: Ok(Document::Extension {
+            id: "local".into(),
+            content: String::new(),
+        }),
+    };
+    app.apply_backend_event(response(3));
+    assert!(matches!(
+        app.modal,
+        Some(ModalState::LoadingProfile { serial: 4 })
+    ));
+    app.apply_backend_event(response(4));
+    app.reduce(Action::InputClear);
+    app.reduce(Action::Paste("append-rules: []".into()));
+    let expected = vec![Effect::SaveProfileExtension {
+        id: "local".into(),
+        expected: String::new(),
+        content: "append-rules: []".into(),
+    }];
+    assert_eq!(app.reduce(Action::ModalConfirm), expected);
+    let before = app.modal.clone();
+    app.reduce(Action::InputClear);
+    app.reduce(Action::ModalCancel);
+    app.apply_backend_event(response(4));
+    assert!(app.reduce(Action::ModalConfirm).is_empty());
+    assert_eq!(app.modal, before);
+    app.apply_backend_event(BackendEvent::ProfileExtensionSaved(Err(
+        cordtui_domain::BackendError::Rejected {
+            status: Some(409),
+            code: Some("stale_extension".into()),
+            message: "conflict".into(),
+        },
+    )));
+    let (text, hits) = render_to_string(&mut app, 60, 20);
+    assert!(text.contains("append-rules: []"));
+    assert!(
+        text.replace(' ', "").contains("未保存") || text.contains("Changed elsewhere"),
+        "{text}"
+    );
+    assert!(hits.center_of(&MouseTarget::ModalConfirm).is_some());
+    assert_eq!(app.reduce(Action::ModalConfirm), expected);
+    app.apply_backend_event(BackendEvent::ProfileExtensionSaved(Ok(())));
+    assert!(app.modal.is_none());
+    app.tools.config_overrides_dirty = true;
+    app.reduce(Action::OpenOverridesYamlModal);
+    assert!(app.modal.is_none());
+    assert!(app.tools.config_overrides_dirty);
+}

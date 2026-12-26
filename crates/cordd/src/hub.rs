@@ -3360,11 +3360,27 @@ impl DaemonHub {
             CtlRequest::ProfileReorder { ordered_ids } => Ok(CtlResponse::Profiles(
                 self.profile_store.reorder_profiles(&ordered_ids).await?,
             )),
-            CtlRequest::ProfileExtension { id, content } => {
-                let Some(mut raw) = content else {
-                    return Ok(CtlResponse::ProfileText(
-                        self.profile_store.profile_extension(&id, None).await?,
-                    ));
+            CtlRequest::ProfileExtension { id, content: None } => Ok(CtlResponse::ProfileText(
+                self.profile_store.profile_extension(&id, None).await?,
+            )),
+            req @ (CtlRequest::ProfileSaveExtension { .. }
+            | CtlRequest::ProfileExtension {
+                content: Some(_), ..
+            }) => {
+                let (id, mut raw) = match req {
+                    CtlRequest::ProfileSaveExtension {
+                        id,
+                        expected,
+                        content,
+                    } => {
+                        self.check_extension(&id, &expected).await?;
+                        (id, content)
+                    }
+                    CtlRequest::ProfileExtension {
+                        id,
+                        content: Some(content),
+                    } => (id, content),
+                    _ => unreachable!("only extension writes are matched"),
                 };
                 if !raw.trim().is_empty() {
                     let (lines, _) = cordtui_profile_store::extension::link_inputs(&raw)?;
