@@ -46,6 +46,7 @@ enum Action {
     Design(Skin),
     Go(Page),
     Language,
+    ToggleFlag,
     Quit,
     Back,
     Help,
@@ -112,6 +113,7 @@ enum Delay {
 struct Node {
     name: String,
     kind: String,
+    exit_code: &'static str,
     delay: Delay,
 }
 type Label = (&'static str, &'static str);
@@ -244,6 +246,7 @@ pub struct Preview {
     pub page: Page,
     pub quit: bool,
     zh: bool,
+    show_flag: bool,
     data: AppState,
     nodes: Vec<Node>,
     active: usize,
@@ -285,27 +288,29 @@ impl Preview {
             .catalog
             .nodes
             .iter()
-            .take(2)
-            .map(|n| Node {
+            .zip(["HK", "JP"])
+            .map(|(n, exit_code)| Node {
+                exit_code,
                 name: n.name.clone(),
                 kind: "VLESS".into(),
                 delay: n.delay_ms.map_or(Delay::Unknown, Delay::Ms),
             })
             .collect();
-        for (name, kind, delay) in [
-            ("SG-01", "Trojan", Delay::Timeout),
-            ("KR-01", "Hysteria2", Delay::Queued),
-            ("DE-01", "VLESS", Delay::Ms(126)),
-            ("NL-01", "Trojan", Delay::Ms(148)),
-            ("FR-01", "VLESS", Delay::Unknown),
-            ("GB-01", "Hysteria2", Delay::Ms(165)),
-            ("US-01", "Trojan", Delay::Ms(97)),
-            ("US-02", "VLESS", Delay::Ms(108)),
-            ("CA-01", "Hysteria2", Delay::Ms(112)),
-            ("BR-01", "Trojan", Delay::Ms(198)),
+        for (name, exit_code, kind, delay) in [
+            ("SG-01", "SG", "Trojan", Delay::Timeout),
+            ("KR-01", "KR", "Hysteria2", Delay::Queued),
+            ("DE-01", "DE", "VLESS", Delay::Ms(126)),
+            ("NL-01", "NL", "Trojan", Delay::Ms(148)),
+            ("FR-01", "FR", "VLESS", Delay::Unknown),
+            ("GB-01", "GB", "Hysteria2", Delay::Ms(165)),
+            ("US-01", "US", "Trojan", Delay::Ms(97)),
+            ("US-02", "US", "VLESS", Delay::Ms(108)),
+            ("CA-01", "CA", "Hysteria2", Delay::Ms(112)),
+            ("BR-01", "BR", "Trojan", Delay::Ms(198)),
         ] {
             nodes.push(Node {
                 name: name.into(),
+                exit_code,
                 kind: kind.into(),
                 delay,
             });
@@ -313,11 +318,12 @@ impl Preview {
         let mut saved = [None; 9];
         saved[4] = Some(1);
         saved[6] = Some(1);
-        Self {
+        let mut preview = Self {
             skin,
             page: Page::Dashboard,
             quit: false,
             zh: lang == UiLanguage::ZhCn,
+            show_flag: true,
             data,
             nodes,
             active: 0,
@@ -342,6 +348,18 @@ impl Preview {
             hits: HitMap::default(),
             hover: None,
             stride: 1,
+        };
+        preview.activate_node(0);
+        preview
+    }
+    fn activate_node(&mut self, index: usize) {
+        self.active = index;
+        // 离线模式模拟出口探测结果，不从节点名称推断真实地理位置。
+        if let Some(exit) = &mut self.data.overview.exit_ip {
+            exit.ip = format!("203.0.113.{}", 42 + index);
+            exit.country_code = Some(self.nodes[index].exit_code.into());
+            exit.city = None;
+            exit.country = None;
         }
     }
     // 同负载测量使用相同流量序列、节点数、焦点和测量状态。
@@ -493,6 +511,7 @@ impl Preview {
             {
                 Fold(i / self.group_size())
             }
+            Char('f') if self.page == Page::Dashboard => ToggleFlag,
             Char('m') if self.page == Page::Dashboard => Use(1),
             Char('T' | ' ') if self.page == Page::Dashboard => Use(3),
             Char('t') if self.page == Page::Proxies => Test(i),
@@ -738,6 +757,7 @@ impl Preview {
                 self.collapsed = false;
             }
             Language => self.zh = !self.zh,
+            ToggleFlag => self.show_flag = !self.show_flag,
             Move(d) => {
                 let next = old.saturating_add_signed(d).min(self.count() - 1);
                 if old == next {
@@ -770,7 +790,7 @@ impl Preview {
                 } else if matches!(self.page, Page::Requests | Page::Traffic) {
                     self.overlay = Some(Overlay::Detail);
                 } else if self.page == Page::Proxies {
-                    self.active = i;
+                    self.activate_node(i);
                 } else {
                     match i {
                         0 => self.page = Page::Proxies,

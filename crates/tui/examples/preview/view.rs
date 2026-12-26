@@ -460,6 +460,10 @@ impl Preview {
                         "3 配置 → a 导入订阅    6 工具 → 常规",
                         "3 Profiles → a Import    6 Tools → General",
                     ),
+                    (
+                        "f          仪表盘切换国旗与地区码",
+                        "f          Dashboard flag / region code",
+                    ),
                 ]
                 .into_iter()
                 .enumerate()
@@ -575,10 +579,32 @@ impl Preview {
         c.hit(hero, Action::Use(0));
         let b = inset(hero, if wide { 3 } else { 1 });
         let marker = if self.cursor() == 0 { "▸" } else { " " };
+        let y = if wide && !aurora {
+            3
+        } else {
+            u16::from(hero.height > 3)
+        };
+        let prefix = format!("{marker} {addr}   /   ");
+        c.label(b, y, &prefix, INK);
+        let region = col(
+            row(b, y, 1),
+            cordtui_tui::theme::display_width(&prefix) as u16,
+            2,
+        );
+        c.hit(region, Action::ToggleFlag);
+        let flag = ip.and_then(|exit| exit.flag_emoji());
+        let label = match (
+            flag.as_deref(),
+            ip.and_then(|exit| exit.country_code.as_deref()),
+        ) {
+            (Some(flag), _) if self.show_flag => flag,
+            (Some(_), Some(code)) => code,
+            _ => "—",
+        };
+        c.label(region, 0, label, INK);
         if wide && !aurora {
             c.label(b, 1, self.t(("当前出口", "Current exit")), accent);
             c.right(b, 1, running, GOOD);
-            c.label(b, 3, &format!("{marker} {addr}   /   Seoul"), INK);
             c.label(b, 5, &format!("  {org}   ·   AS64512"), DIM);
             c.label(
                 b,
@@ -613,8 +639,6 @@ impl Preview {
                 c.right(b, 5, &format!(":{}", self.value(0, self.saved[0])), DIM);
             }
         } else {
-            let y = if hero.height > 3 { 1 } else { 0 };
-            c.label(b, y, &format!("{marker} {addr}   /   Seoul"), INK);
             c.right(b, y, running, GOOD);
             c.label(b, y + 1, &format!("  {org}   ·   AS64512"), DIM);
             if compact_split {

@@ -2,13 +2,21 @@
 
 **UI-5.10 等待选型。** 推荐先试 A 的侧栏与常规设置，再切到 C 看同一组节点。对经常根据延迟切换出口的人，B 的统一标尺更便于比较。正式客户端、配置格式与守护进程保持原样。
 
-[打开三案对照页](round2/index.html)可切换 72 张彩色截图。每套包含六个主页面、导入弹窗及常规设置，均由 Linux VTE 实际运行 musl release 截取。使用 DejaVu Sans Mono 13 与系统中文回退。按 1～6 切页，I、G 看弹窗和常规，A/B/C 单独查看，0 并排查看。点图查看原尺寸。下表每格依次为 80×24、120×36、135×31。
+[打开三案对照页](round2/index.html)可切换 72 张彩色截图。每套包含六个主页面、导入弹窗及常规设置，均由 Linux 终端实际运行 musl release 截取。仪表盘使用 Ghostty 和 Noto Color Emoji，其余使用 VTE。主字体为 DejaVu Sans Mono 13。按 1～6 切页，I、G 看弹窗和常规，A/B/C 单独查看，0 并排查看。点图查看原尺寸。下表每格依次为 80×24、120×36、135×31。
 
 | 方案 | 仪表盘 | 代理节点 | 配置管理 | 导入订阅 | 常规设置 |
 | --- | --- | --- | --- | --- | --- |
 | A · Obsidian | [80](round2/80x24/Obsidian-Dashboard.png) / [120](round2/120x36/Obsidian-Dashboard.png) / [135](round2/135x31/Obsidian-Dashboard.png) | [80](round2/80x24/Obsidian-Proxies.png) / [120](round2/120x36/Obsidian-Proxies.png) / [135](round2/135x31/Obsidian-Proxies.png) | [80](round2/80x24/Obsidian-Profiles.png) / [120](round2/120x36/Obsidian-Profiles.png) / [135](round2/135x31/Obsidian-Profiles.png) | [80](round2/80x24/Obsidian-Import.png) / [120](round2/120x36/Obsidian-Import.png) / [135](round2/135x31/Obsidian-Import.png) | [80](round2/80x24/Obsidian-General.png) / [120](round2/120x36/Obsidian-General.png) / [135](round2/135x31/Obsidian-General.png) |
 | B · Aurora | [80](round2/80x24/Aurora-Dashboard.png) / [120](round2/120x36/Aurora-Dashboard.png) / [135](round2/135x31/Aurora-Dashboard.png) | [80](round2/80x24/Aurora-Proxies.png) / [120](round2/120x36/Aurora-Proxies.png) / [135](round2/135x31/Aurora-Proxies.png) | [80](round2/80x24/Aurora-Profiles.png) / [120](round2/120x36/Aurora-Profiles.png) / [135](round2/135x31/Aurora-Profiles.png) | [80](round2/80x24/Aurora-Import.png) / [120](round2/120x36/Aurora-Import.png) / [135](round2/135x31/Aurora-Import.png) | [80](round2/80x24/Aurora-General.png) / [120](round2/120x36/Aurora-General.png) / [135](round2/135x31/Aurora-General.png) |
 | C · Ember | [80](round2/80x24/Ember-Dashboard.png) / [120](round2/120x36/Ember-Dashboard.png) / [135](round2/135x31/Ember-Dashboard.png) | [80](round2/80x24/Ember-Proxies.png) / [120](round2/120x36/Ember-Proxies.png) / [135](round2/135x31/Ember-Proxies.png) | [80](round2/80x24/Ember-Profiles.png) / [120](round2/120x36/Ember-Profiles.png) / [135](round2/135x31/Ember-Profiles.png) | [80](round2/80x24/Ember-Import.png) / [120](round2/120x36/Ember-Import.png) / [135](round2/135x31/Ember-Import.png) | [80](round2/80x24/Ember-General.png) / [120](round2/120x36/Ember-General.png) / [135](round2/135x31/Ember-General.png) |
+
+## 出口国旗
+
+[原先固定显示 Seoul](round2/Obsidian-before-flag.png) · [启用 DE-01 后](round2/Obsidian-DE.png)。在代理页选中节点并按 Enter，再按 1，国旗和文档示例 IP 会随生效节点更新。只移动焦点或测速不改变出口。每个离线样例指定出口地区，复用 `ExitIpInfo::flag_emoji()`。正式客户端仍以出口探测结果为准。
+
+国旗需要本地终端支持组合地区符号。Ghostty 实测可显示彩旗，测试环境的 VTE 只显示两个字母。按 f 或点击旗帜可在彩旗和纯文本地区码间切换，缺少有效代码时显示「—」。支持中英文、三种布局和窄屏。
+
+对比 `6c91cff` 与国旗版仪表盘，120×36 中文、虚拟机 musl release，三轮并行独立 PTY，每轮静置 5 秒。18 段样本均未新增 CPU tick 或终端输出。A/B/C 的 RSS 峰值中位数由 2.16/2.06/2.09 MiB 变为 2.07/2.09/2.16 MiB，两版总体范围 2.05～2.18 MiB。首屏输出中位数由 13395/11608/10202 B 变为 13408/11621/10214 B，各自波动不超过 1 B。294 份采集中仅 42 份仪表盘变化，正式页面 392 份不变。8 项原型专项与 201 项工作区测试通过。
 
 ## 两轮之间的变化
 
@@ -44,7 +52,7 @@ cargo run --locked -p cordtui-tui --example design_preview -- C --empty
 
 配置、测速、开关、流量和请求均为演示。导入仅改变内存中的配置名、用量和启用状态，所有配置复用同一批节点。编辑仅支持改名。退出即重置。没有下载订阅、读取本地 YAML、发送请求、保存设置或修改系统代理。
 
-## 验证与成本
+## 第二轮六页导航验证与成本（国旗调整前）
 
 Linux x86_64 虚拟机，120×36 中文 TrueColor，musl release。三轮轮换启动顺序为基线/A/B/C、B/C/基线/A、C/基线/A/B，每轮四个独立 PTY 并行。各进程按 1 → 2 → 3 → 4 → 5 → 6 → Enter，每页等待 0.5 秒后静置采样 5 秒。下表取三轮中位数和范围，RSS 取每轮跨页最高采样值。字节统计包括进入备用屏和切页，不含 SSH 封包。
 

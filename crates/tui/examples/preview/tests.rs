@@ -339,3 +339,35 @@ fn all_tool_entries_and_activity_details_can_return() {
     assert!(app.paused);
     assert_eq!(app.period, 1);
 }
+
+#[test]
+fn dashboard_flag_tracks_the_active_exit_and_has_a_text_mode() {
+    for skin in Skin::ALL {
+        let mut app = Preview::new(skin, UiLanguage::ZhCn);
+        for (i, flag) in [
+            "🇭🇰", "🇯🇵", "🇸🇬", "🇰🇷", "🇩🇪", "🇳🇱", "🇫🇷", "🇬🇧", "🇺🇸", "🇺🇸", "🇨🇦", "🇧🇷",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            app.event(key(KeyCode::Char('2')));
+            screen(&mut app, 135, 31);
+            click(&mut app, Action::Use(i));
+            app.event(key(KeyCode::Right));
+            app.event(key(KeyCode::Char('1')));
+            for (w, h) in [(60, 20), (80, 24), (120, 36), (135, 31)] {
+                let text = screen(&mut app, w, h);
+                assert!(text.contains(&format!("/   {flag}")), "{text}");
+                assert!(!text.contains("Seoul"));
+            }
+        }
+        click(&mut app, Action::ToggleFlag);
+        assert_eq!(app.page, Page::Dashboard);
+        assert!(screen(&mut app, 80, 24).contains("/   BR"));
+        app.event(key(KeyCode::Char('f')));
+        app.event(key(KeyCode::Char('e')));
+        assert!(screen(&mut app, 80, 24).contains("🇧🇷"));
+        app.data.overview.exit_ip.as_mut().unwrap().country_code = None;
+        assert!(screen(&mut app, 80, 24).contains("/   —"));
+    }
+}
