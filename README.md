@@ -4,7 +4,7 @@
 
 面向 Linux 服务器的终端代理客户端。通过 SSH 管理订阅、切换策略组、检查连接与流量。由 systemd 托管的后台服务在终端断开后继续转发流量、更新订阅并记录用量。
 
-[下载 v0.1.1](https://github.com/Hero2633/cordtui/releases/tag/v0.1.1) · [安装](#安装) · [界面预览](#界面预览) · [使用手册](docs/user-guide.md) · [更新记录](CHANGELOG.md)
+[下载 v0.1.2](https://github.com/Hero2633/cordtui/releases/tag/v0.1.2) · [安装](#安装) · [界面预览](#界面预览) · [使用手册](docs/user-guide.md) · [更新记录](CHANGELOG.md)
 
 ![代理节点与策略组的批量测速结果](docs/images/zh/proxies.png)
 
@@ -13,8 +13,8 @@
 支持使用 systemd 的 x86-64 和 ARM64 Linux 服务器。[安装脚本](scripts/install.sh)会下载客户端、守护进程和兼容的 Concord 内核，创建服务账号并启动 `cordd.service`。建议先检查脚本内容，再以管理员权限执行。
 
 ```sh
-curl -fsSLo install-cordtui.sh https://raw.githubusercontent.com/Hero2633/cordtui/v0.1.1/scripts/install.sh
-sudo bash install-cordtui.sh --cordtui-version v0.1.1
+curl -fsSLo install-cordtui.sh https://raw.githubusercontent.com/Hero2633/cordtui/v0.1.2/scripts/install.sh
+sudo bash install-cordtui.sh --cordtui-version v0.1.2
 ```
 
 使用 sudo 安装后，重新登录 SSH 使 `cordtui` 用户组权限生效。该组可以控制路由和访问订阅数据，请仅授予可信用户。
@@ -24,7 +24,7 @@ cordtui status
 cordtui
 ```
 
-手动安装可从[发布页](https://github.com/Hero2633/cordtui/releases/tag/v0.1.1)下载 GNU 或 musl 压缩包，使用 `SHA256SUMS` 核对文件。压缩包包含 `cordtui` 与 `cordd`，跳过安装脚本时需单独安装 Concord。
+手动安装可从[发布页](https://github.com/Hero2633/cordtui/releases/tag/v0.1.2)下载 GNU 或 musl 压缩包，使用 `SHA256SUMS` 核对文件。压缩包包含 `cordtui` 与 `cordd`，跳过安装脚本时需单独安装 Concord。
 
 ## 首次连接
 

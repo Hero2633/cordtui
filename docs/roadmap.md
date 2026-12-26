@@ -151,7 +151,7 @@
 
 #### P5-6 打磨与性能
 
-v0.1.1 已包含[编辑与弹窗](design/interaction.md)、部分反馈修复与终端色彩降级。[隔离实机复验](design/vm-checks.md)列明已通过的操作与外部依赖限制。
+v0.1.2 在 v0.1.1 的[编辑与弹窗](design/interaction.md)基础上，完善提交反馈、断连恢复、窄屏布局和终端配色。[隔离实机复验](design/vm-checks.md)列明已通过的操作与外部依赖限制。
 
 - [x] UI-5.23 统一弹窗、编辑、通知、危险操作和保存反馈（P1）。 [回执隔离与确认实测](design/interaction.md)，双客户端及真实键鼠已复验。
 - [x] UI-5.24 补齐空态、加载、断连重试与双语文案（P1）。 [配置空态与断连实测](design/interaction.md)。 [资源与代理复验](design/vm-checks.md)。

@@ -4,7 +4,7 @@
 
 A terminal proxy client for Linux servers. Manage subscriptions, select routes and inspect connections over SSH. A systemd service keeps forwarding traffic, refreshing profiles and recording usage after you disconnect.
 
-[Download v0.1.1](https://github.com/Hero2633/cordtui/releases/tag/v0.1.1) · [Install](#install) · [Screenshots](#screenshots) · [User guide (Chinese)](docs/user-guide.md) · [Changelog](CHANGELOG.md)
+[Download v0.1.2](https://github.com/Hero2633/cordtui/releases/tag/v0.1.2) · [Install](#install) · [Screenshots](#screenshots) · [User guide (Chinese)](docs/user-guide.md) · [Changelog](CHANGELOG.md)
 
 ![Batch latency results for a proxy group](docs/images/en/proxies.png)
 
@@ -13,8 +13,8 @@ A terminal proxy client for Linux servers. Manage subscriptions, select routes a
 Use a Linux host with systemd on x86-64 or ARM64. The installer downloads the client, the daemon and a compatible Concord engine, creates a service account and starts `cordd.service`. Review the [installer](scripts/install.sh) before running it as root.
 
 ```sh
-curl -fsSLo install-cordtui.sh https://raw.githubusercontent.com/Hero2633/cordtui/v0.1.1/scripts/install.sh
-sudo bash install-cordtui.sh --cordtui-version v0.1.1
+curl -fsSLo install-cordtui.sh https://raw.githubusercontent.com/Hero2633/cordtui/v0.1.2/scripts/install.sh
+sudo bash install-cordtui.sh --cordtui-version v0.1.2
 ```
 
 If you installed with sudo, reconnect over SSH to apply membership in the `cordtui` group. Only add trusted operators to this group. They can change routing and access subscription data.
@@ -24,7 +24,7 @@ cordtui status
 cordtui
 ```
 
-For manual installation, the [release](https://github.com/Hero2633/cordtui/releases/tag/v0.1.1) includes GNU and musl archives and a SHA-256 manifest. Each archive contains `cordtui` and `cordd`. Install Concord separately if you skip the installer.
+For manual installation, the [release](https://github.com/Hero2633/cordtui/releases/tag/v0.1.2) includes GNU and musl archives and a SHA-256 manifest. Each archive contains `cordtui` and `cordd`. Install Concord separately if you skip the installer.
 
 ## First connection
 
