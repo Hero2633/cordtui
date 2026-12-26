@@ -2,22 +2,24 @@
 //! 本模块不做任何网络或终端 I/O，所有异步操作均以 `Vec<Effect>` 返回。
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::PathBuf;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use cordtui_domain::{
-    BackendCapabilities, CaptureOverview, ConfigReloadSource, ConnectionItem, ConnectionSnapshot,
-    ConnectionSortField, CoreRuntimeInfo, CoreVersion, DaemonSettings, DnsQueryRecord, ExitIpInfo,
-    GeneralConfig, GeneralPatch, LogEntry, LogLevel, MemorySample, MitmStatus, ProfileEntry,
-    ProviderCatalog, ProviderItem, ProxyCatalog, ProxyMemberView, ProxySortOrder, RuleItem,
-    ServiceProbeResult, StreamEvent, SystemProxyStatus, TailnetStatus, TrafficRange, TrafficSample,
-    TrafficStatsReport, TunPatch, TunnelMode, UiLanguage,
+    BackendCapabilities, BackupExportRequest, BackupRestoreRequest, BackupScope, CaptureOverview,
+    ConfigReloadSource, ConnectionItem, ConnectionSnapshot, ConnectionSortField, CoreRuntimeInfo,
+    CoreVersion, DaemonSettings, DnsQueryRecord, ExitIpInfo, GeneralConfig, GeneralPatch, LogEntry,
+    LogLevel, MemorySample, MitmStatus, ProfileEntry, ProviderCatalog, ProviderItem, ProxyCatalog,
+    ProxyMemberView, ProxySortOrder, RestoreStrategy, RuleItem, ServiceProbeResult, StreamEvent,
+    SystemProxyStatus, TailnetStatus, TrafficRange, TrafficSample, TrafficStatsReport, TunPatch,
+    TunnelMode, UiLanguage,
 };
 
 use crate::TuiConfig;
 use crate::action::{
-    Action, BackendEvent, COMMAND_SPECS, CommandId, CommandSpec, ConfirmAction,
-    DashboardActivityTab, DnsQueryField, Effect, ImportField, ModalState, RequestsLeftTab,
-    ResourcesTab, Tab, ToolsSubpage,
+    Action, BackendEvent, BackupExportField, BackupRestoreField, BackupScopeTarget, COMMAND_SPECS,
+    CommandId, CommandSpec, ConfirmAction, DashboardActivityTab, DnsQueryField, Effect,
+    ImportField, ModalState, RequestsLeftTab, ResourcesTab, Tab, ToolsSubpage,
 };
 use crate::hit_map::ScrollRegion;
 use crate::i18n::{self, t};
@@ -420,6 +422,8 @@ pub struct ToolsState {
     pub mitm_selected: usize,
     pub mitm_scroll: usize,
     pub info_scroll: usize,
+    pub last_backup_notice: Option<String>,
+    pub last_backup_is_error: bool,
 }
 
 impl ToolsState {
@@ -676,6 +680,8 @@ impl AppState {
                     | ModalState::EditPort { .. }
                     | ModalState::EditUpdateInterval { .. }
                     | ModalState::DnsQuery { .. }
+                    | ModalState::BackupExport { .. }
+                    | ModalState::BackupRestore { .. }
             );
         }
         self.is_searching()
@@ -1004,6 +1010,12 @@ impl AppState {
                         }
                         ModalState::Confirm { focus_confirm, .. } => {
                             *focus_confirm = !*focus_confirm;
+                        }
+                        ModalState::BackupExport { focus, .. } => {
+                            *focus = focus.next();
+                        }
+                        ModalState::BackupRestore { focus, .. } => {
+                            *focus = focus.next();
                         }
                         _ => {}
                     }
@@ -1512,6 +1524,75 @@ impl AppState {
                     (current_secs / 3600).max(1).to_string()
                 };
                 self.modal = Some(ModalState::EditUpdateInterval { value, error: None });
+            }
+            Action::OpenBackupExportModal => {
+                self.modal = Some(ModalState::BackupExport {
+                    path: "/var/lib/cordtui/cordtui-backup.json".to_owned(),
+                    scope: BackupScope::all(),
+                    focus: BackupExportField::Path,
+                    error: None,
+                });
+            }
+            Action::OpenBackupRestoreModal => {
+                self.modal = Some(ModalState::BackupRestore {
+                    path: "/var/lib/cordtui/cordtui-backup.json".to_owned(),
+                    scope: BackupScope::all(),
+                    strategy: RestoreStrategy::Replace,
+                    focus: BackupRestoreField::Path,
+                    inspect: None,
+                    inspecting: false,
+                    error: None,
+                });
+            }
+            Action::SelectBackupExportField(field) => {
+                if let Some(ModalState::BackupExport { focus, .. }) = &mut self.modal {
+                    *focus = field;
+                }
+            }
+            Action::SelectBackupRestoreField(field) => {
+                if let Some(ModalState::BackupRestore { focus, .. }) = &mut self.modal {
+                    *focus = field;
+                }
+            }
+            Action::ToggleBackupScope(target) => {
+                let scope_opt = match &mut self.modal {
+                    Some(ModalState::BackupExport { scope, error, .. })
+                    | Some(ModalState::BackupRestore { scope, error, .. }) => {
+                        *error = None;
+                        Some(scope)
+                    }
+                    _ => None,
+                };
+                if let Some(scope) = scope_opt {
+                    match target {
+                        BackupScopeTarget::Profiles => scope.profiles = !scope.profiles,
+                        BackupScopeTarget::Overrides => scope.overrides = !scope.overrides,
+                        BackupScopeTarget::DaemonSettings => {
+                            scope.daemon_settings = !scope.daemon_settings
+                        }
+                    }
+                }
+            }
+            Action::SetRestoreStrategy(next_strategy) => {
+                if let Some(ModalState::BackupRestore {
+                    strategy, error, ..
+                }) = &mut self.modal
+                {
+                    *strategy = next_strategy;
+                    *error = None;
+                }
+            }
+            Action::ToggleRestoreStrategy => {
+                if let Some(ModalState::BackupRestore {
+                    strategy, error, ..
+                }) = &mut self.modal
+                {
+                    *strategy = strategy.toggle();
+                    *error = None;
+                }
+            }
+            Action::InspectBackupArchive => {
+                self.request_inspect_backup(&mut effects);
             }
             Action::Scroll { region, delta } => {
                 self.apply_scroll(region, delta);
@@ -2712,6 +2793,158 @@ impl AppState {
                     }));
                 }
             },
+            BackendEvent::BackupExported(result) => match result {
+                Ok(report) => {
+                    let sha_short: String = report.sha256.chars().take(12).collect();
+                    let msg = match lang {
+                        UiLanguage::ZhCn => format!(
+                            "备份已导出: {} ({} 份配置 / {} 个源 / sha256:{sha_short}...)",
+                            report.path.display(),
+                            report.profile_count,
+                            report.source_file_count,
+                        ),
+                        UiLanguage::EnUs => format!(
+                            "Backup exported: {} ({} profiles / {} sources / sha256:{sha_short}...)",
+                            report.path.display(),
+                            report.profile_count,
+                            report.source_file_count,
+                        ),
+                    };
+                    self.tools.last_backup_notice = Some(msg.clone());
+                    self.tools.last_backup_is_error = false;
+                    self.status = Some(StatusMessage::success(msg));
+                    self.modal = None;
+                }
+                Err(err) => {
+                    let msg = match lang {
+                        UiLanguage::ZhCn => format!("导出备份失败：{err}"),
+                        UiLanguage::EnUs => format!("Backup export failed: {err}"),
+                    };
+                    self.tools.last_backup_notice = Some(msg.clone());
+                    self.tools.last_backup_is_error = true;
+                    self.status = Some(StatusMessage::error(msg.clone()));
+                    if let Some(ModalState::BackupExport { error, .. }) = &mut self.modal {
+                        *error = Some(msg);
+                    }
+                }
+            },
+            BackendEvent::BackupInspected { path, result } => {
+                if let Some(ModalState::BackupRestore {
+                    path: current_path,
+                    scope,
+                    inspect,
+                    inspecting,
+                    error,
+                    ..
+                }) = &mut self.modal
+                    && current_path.trim() == path.trim()
+                {
+                    *inspecting = false;
+                    match result {
+                        Ok(report) => {
+                            // 自动收窄范围至归档中实际包含且当前选中的项，避免误以为未包含项会被恢复。
+                            scope.profiles = scope.profiles && report.scope.profiles;
+                            scope.overrides = scope.overrides && report.scope.overrides;
+                            scope.daemon_settings =
+                                scope.daemon_settings && report.scope.daemon_settings;
+                            if scope.is_empty() {
+                                *scope = report.scope;
+                            }
+                            *inspect = Some(report);
+                            *error = None;
+                        }
+                        Err(err) => {
+                            *inspect = None;
+                            *error = Some(match lang {
+                                UiLanguage::ZhCn => format!("归档校验失败：{err}"),
+                                UiLanguage::EnUs => format!("Archive validation failed: {err}"),
+                            });
+                        }
+                    }
+                }
+            }
+            BackendEvent::BackupRestored(result) => match result {
+                Ok(report) => {
+                    let reload_tag = if report.reloaded {
+                        t(lang, "已热重载", "reloaded")
+                    } else if report.restored_profiles > 0 || report.restored_overrides {
+                        t(lang, "待重载/查看告警", "pending reload")
+                    } else {
+                        t(lang, "仅同步设置", "settings synced")
+                    };
+                    let warn_suffix = if report.warnings.is_empty() {
+                        String::new()
+                    } else {
+                        match lang {
+                            UiLanguage::ZhCn => format!(" ({} 条告警)", report.warnings.len()),
+                            UiLanguage::EnUs => format!(" ({} warnings)", report.warnings.len()),
+                        }
+                    };
+                    let msg = match lang {
+                        UiLanguage::ZhCn => format!(
+                            "备份已恢复: {} 份配置 / {} 个源 / 覆写:{} / 设置:{} [{reload_tag}]{warn_suffix}",
+                            report.restored_profiles,
+                            report.restored_sources,
+                            if report.restored_overrides {
+                                "是"
+                            } else {
+                                "否"
+                            },
+                            if report.restored_daemon_settings {
+                                "是"
+                            } else {
+                                "否"
+                            },
+                        ),
+                        UiLanguage::EnUs => format!(
+                            "Backup restored: {} profiles / {} sources / overrides:{} / settings:{} [{reload_tag}]{warn_suffix}",
+                            report.restored_profiles,
+                            report.restored_sources,
+                            if report.restored_overrides {
+                                "yes"
+                            } else {
+                                "no"
+                            },
+                            if report.restored_daemon_settings {
+                                "yes"
+                            } else {
+                                "no"
+                            },
+                        ),
+                    };
+                    self.tools.last_backup_notice = Some(msg.clone());
+                    self.tools.last_backup_is_error = false;
+                    self.status = Some(if report.warnings.is_empty() {
+                        StatusMessage::success(msg)
+                    } else {
+                        StatusMessage::warning(msg)
+                    });
+                    self.modal = None;
+                    effects.push(Effect::RefreshTab(Tab::Profiles));
+                    effects.push(Effect::LoadDaemonSettings);
+                    if report.reloaded {
+                        effects.push(Effect::RefreshTab(Tab::Dashboard));
+                    }
+                }
+                Err(err) => {
+                    let msg = match lang {
+                        UiLanguage::ZhCn => format!("恢复备份失败（原配置未改动）：{err}"),
+                        UiLanguage::EnUs => {
+                            format!("Backup restore failed (existing config untouched): {err}")
+                        }
+                    };
+                    self.tools.last_backup_notice = Some(msg.clone());
+                    self.tools.last_backup_is_error = true;
+                    self.status = Some(StatusMessage::error(msg.clone()));
+                    if let Some(ModalState::BackupRestore {
+                        inspecting, error, ..
+                    }) = &mut self.modal
+                    {
+                        *inspecting = false;
+                        *error = Some(msg);
+                    }
+                }
+            },
         }
         effects
     }
@@ -2898,6 +3131,26 @@ impl AppState {
                     value.push(ch);
                     *error = None;
                 }
+                ModalState::BackupExport {
+                    path,
+                    focus: BackupExportField::Path,
+                    error,
+                    ..
+                } => {
+                    path.push(ch);
+                    *error = None;
+                }
+                ModalState::BackupRestore {
+                    path,
+                    focus: BackupRestoreField::Path,
+                    inspect,
+                    error,
+                    ..
+                } => {
+                    path.push(ch);
+                    *inspect = None;
+                    *error = None;
+                }
                 _ => {}
             }
             return;
@@ -2953,6 +3206,26 @@ impl AppState {
                     value.pop();
                     *error = None;
                 }
+                ModalState::BackupExport {
+                    path,
+                    focus: BackupExportField::Path,
+                    error,
+                    ..
+                } => {
+                    path.pop();
+                    *error = None;
+                }
+                ModalState::BackupRestore {
+                    path,
+                    focus: BackupRestoreField::Path,
+                    inspect,
+                    error,
+                    ..
+                } => {
+                    path.pop();
+                    *inspect = None;
+                    *error = None;
+                }
                 _ => {}
             }
             return;
@@ -2998,6 +3271,26 @@ impl AppState {
                 ModalState::EditPort { value, error }
                 | ModalState::EditUpdateInterval { value, error } => {
                     value.clear();
+                    *error = None;
+                }
+                ModalState::BackupExport {
+                    path,
+                    focus: BackupExportField::Path,
+                    error,
+                    ..
+                } => {
+                    path.clear();
+                    *error = None;
+                }
+                ModalState::BackupRestore {
+                    path,
+                    focus: BackupRestoreField::Path,
+                    inspect,
+                    error,
+                    ..
+                } => {
+                    path.clear();
+                    *inspect = None;
                     *error = None;
                 }
                 _ => {}
@@ -3055,6 +3348,20 @@ impl AppState {
                     *focus_confirm = !*focus_confirm;
                 }
                 ModalState::EditPort { .. } | ModalState::EditUpdateInterval { .. } => {}
+                ModalState::BackupExport { focus, .. } => {
+                    *focus = if delta < 0 {
+                        focus.prev()
+                    } else {
+                        focus.next()
+                    };
+                }
+                ModalState::BackupRestore { focus, .. } => {
+                    *focus = if delta < 0 {
+                        focus.prev()
+                    } else {
+                        focus.next()
+                    };
+                }
             }
             return;
         }
@@ -3863,7 +4170,118 @@ impl AppState {
                     }
                 }
             }
+            ModalState::BackupExport { path, scope, .. } => {
+                let trimmed = path.trim();
+                if trimmed.is_empty() {
+                    if let Some(ModalState::BackupExport { error, .. }) = &mut self.modal {
+                        *error = Some(
+                            t(
+                                lang,
+                                "请输入归档输出路径",
+                                "Archive output path is required",
+                            )
+                            .into(),
+                        );
+                    }
+                    return;
+                }
+                if scope.is_empty() {
+                    if let Some(ModalState::BackupExport { error, .. }) = &mut self.modal {
+                        *error = Some(
+                            t(
+                                lang,
+                                "请至少勾选一项备份范围",
+                                "Select at least one backup scope",
+                            )
+                            .into(),
+                        );
+                    }
+                    return;
+                }
+                if let Some(ModalState::BackupExport { error, .. }) = &mut self.modal {
+                    *error = None;
+                }
+                self.status = Some(StatusMessage::info(t(
+                    lang,
+                    "正在导出本地备份归档...",
+                    "Exporting local backup archive...",
+                )));
+                effects.push(Effect::ExportBackup(BackupExportRequest {
+                    path: PathBuf::from(trimmed),
+                    scope,
+                }));
+            }
+            ModalState::BackupRestore {
+                path,
+                scope,
+                strategy,
+                inspect,
+                ..
+            } => {
+                if inspect.is_none() {
+                    self.request_inspect_backup(effects);
+                    return;
+                }
+                let trimmed = path.trim();
+                if trimmed.is_empty() {
+                    if let Some(ModalState::BackupRestore { error, .. }) = &mut self.modal {
+                        *error = Some(
+                            t(lang, "请输入归档文件路径", "Archive file path is required").into(),
+                        );
+                    }
+                    return;
+                }
+                if scope.is_empty() {
+                    if let Some(ModalState::BackupRestore { error, .. }) = &mut self.modal {
+                        *error = Some(
+                            t(
+                                lang,
+                                "请至少勾选一项恢复范围",
+                                "Select at least one restore scope",
+                            )
+                            .into(),
+                        );
+                    }
+                    return;
+                }
+                if let Some(ModalState::BackupRestore { error, .. }) = &mut self.modal {
+                    *error = None;
+                }
+                self.status = Some(StatusMessage::info(t(
+                    lang,
+                    "正在校验并恢复本地备份...",
+                    "Validating and restoring local backup...",
+                )));
+                effects.push(Effect::RestoreBackup(BackupRestoreRequest {
+                    path: PathBuf::from(trimmed),
+                    scope,
+                    strategy,
+                }));
+            }
         }
+    }
+
+    fn request_inspect_backup(&mut self, effects: &mut Vec<Effect>) {
+        let lang = self.language;
+        let Some(ModalState::BackupRestore {
+            path,
+            inspect,
+            inspecting,
+            error,
+            ..
+        }) = &mut self.modal
+        else {
+            return;
+        };
+        let trimmed = path.trim().to_owned();
+        if trimmed.is_empty() {
+            *error = Some(t(lang, "请输入归档文件路径", "Archive file path is required").into());
+            return;
+        }
+        *inspect = None;
+        *inspecting = true;
+        *error = None;
+        effects.push(Effect::InspectBackup(PathBuf::from(trimmed)));
     }
 
     fn execute_command(&mut self, command: CommandId, effects: &mut Vec<Effect>) {

@@ -1180,3 +1180,131 @@ async fn ledger_rejects_symlink_and_handles_concurrent_flushes_safely() {
 
     let _ = std::fs::remove_dir_all(&base_dir);
 }
+
+#[tokio::test]
+async fn daemon_hub_backup_export_inspect_restore_syncs_settings_watch() {
+    let base_dir = std::env::temp_dir().join(format!(
+        "cordd-backup-test-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let config_dir = base_dir.join("etc");
+    let state_dir = base_dir.join("var");
+    std::fs::create_dir_all(&config_dir).unwrap();
+    std::fs::create_dir_all(state_dir.join("sources")).unwrap();
+
+    let paths = CorddPaths::from_cli(&cordtui_cordd::cli::Cli {
+        config_dir: config_dir.clone(),
+        state_dir: state_dir.clone(),
+        socket: base_dir.join("ctl.sock"),
+        core_socket: Some(state_dir.join("ipc/core.sock")),
+        concord_bin: PathBuf::from("/bin/false"),
+        update_interval_secs: 0,
+        log_level: "info".into(),
+    });
+    let hub = DaemonHub::new(paths.clone(), PathBuf::from("/bin/false"));
+    let mut interval_rx = hub.subscribe_update_interval();
+
+    // 写入一份示例配置、覆写与设置
+    let profiles = vec![cordtui_domain::ProfileEntry {
+        id: "demo-1".into(),
+        name: "Demo".into(),
+        source_url: Some("https://example.com/sub.yaml".into()),
+        updated_at_rfc3339: Some("2025-01-01T00:00:00Z".into()),
+        active: false,
+        subscription_info: None,
+    }];
+    std::fs::write(
+        paths.store.profiles_index_path(),
+        serde_json::to_vec_pretty(&profiles).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        paths.store.sources_dir().join("demo-1.yaml"),
+        "mixed-port: 7890\n",
+    )
+    .unwrap();
+    std::fs::write(paths.store.overrides_path(), "allow-lan: true\n").unwrap();
+    let CtlResponse::Ack = hub
+        .handle_request(CtlRequest::SetDaemonSettings {
+            settings: cordtui_domain::DaemonSettings {
+                subscription_update_interval_secs: 21_600,
+            },
+        })
+        .await
+    else {
+        panic!("expected Ack setting interval");
+    };
+    assert_eq!(*interval_rx.borrow_and_update(), 21_600);
+
+    // 导出备份归档
+    let archive_path = base_dir.join("exports/demo.json");
+    let CtlResponse::BackupExported(export_report) = hub
+        .handle_request(CtlRequest::BackupExport {
+            request: cordtui_domain::BackupExportRequest {
+                path: archive_path.clone(),
+                scope: cordtui_domain::BackupScope::all(),
+            },
+        })
+        .await
+    else {
+        panic!("expected BackupExported");
+    };
+    assert_eq!(export_report.profile_count, 1);
+    assert!(export_report.has_overrides);
+    assert!(export_report.has_daemon_settings);
+
+    // 篡改运行中数据与间隔，再从归档恢复
+    std::fs::write(paths.store.overrides_path(), "allow-lan: false\n").unwrap();
+    let CtlResponse::Ack = hub
+        .handle_request(CtlRequest::SetDaemonSettings {
+            settings: cordtui_domain::DaemonSettings {
+                subscription_update_interval_secs: 86_400,
+            },
+        })
+        .await
+    else {
+        panic!("expected Ack updating interval");
+    };
+    assert_eq!(*interval_rx.borrow_and_update(), 86_400);
+
+    let CtlResponse::BackupInspected(inspect_report) = hub
+        .handle_request(CtlRequest::BackupInspect {
+            path: archive_path.clone(),
+        })
+        .await
+    else {
+        panic!("expected BackupInspected");
+    };
+    assert_eq!(inspect_report.sha256, export_report.sha256);
+
+    let CtlResponse::BackupRestored(restore_report) = hub
+        .handle_request(CtlRequest::BackupRestore {
+            request: cordtui_domain::BackupRestoreRequest {
+                path: archive_path,
+                scope: cordtui_domain::BackupScope::all(),
+                strategy: cordtui_domain::RestoreStrategy::Replace,
+            },
+        })
+        .await
+    else {
+        panic!("expected BackupRestored");
+    };
+    assert!(restore_report.restored_overrides);
+    assert!(restore_report.restored_daemon_settings);
+    assert_eq!(
+        std::fs::read_to_string(paths.store.overrides_path()).unwrap(),
+        "allow-lan: true\n"
+    );
+    // 确认内存与调度器 watch 通道均已同步回 21600
+    assert_eq!(
+        hub.settings().get().subscription_update_interval_secs,
+        21_600
+    );
+    assert_eq!(*interval_rx.borrow_and_update(), 21_600);
+
+    let _ = std::fs::remove_dir_all(&base_dir);
+}

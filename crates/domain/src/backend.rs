@@ -5,6 +5,10 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
+use crate::backup::{
+    BackupExportReport, BackupExportRequest, BackupInspectReport, BackupRestoreReport,
+    BackupRestoreRequest,
+};
 use crate::error::BackendError;
 use crate::model::*;
 use crate::stats::{DnsQueryRecord, TrafficRange, TrafficStatsReport};
@@ -240,5 +244,26 @@ pub trait CoreBackend: Send + Sync {
 
     async fn set_daemon_settings(&self, _settings: DaemonSettings) -> Result<(), BackendError> {
         Err(BackendError::Unsupported("daemon settings"))
+    }
+
+    async fn export_backup(
+        &self,
+        _request: BackupExportRequest,
+    ) -> Result<BackupExportReport, BackendError> {
+        Err(BackendError::Unsupported("backup & restore"))
+    }
+
+    async fn inspect_backup(
+        &self,
+        _path: &std::path::Path,
+    ) -> Result<BackupInspectReport, BackendError> {
+        Err(BackendError::Unsupported("backup & restore"))
+    }
+
+    async fn restore_backup(
+        &self,
+        _request: BackupRestoreRequest,
+    ) -> Result<BackupRestoreReport, BackendError> {
+        Err(BackendError::Unsupported("backup & restore"))
     }
 }

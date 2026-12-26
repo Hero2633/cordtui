@@ -3,12 +3,12 @@
 
 use std::time::{Duration, Instant};
 
-use cordtui_domain::{LogLevel, TrafficRange, TunnelMode, UiLanguage};
+use cordtui_domain::{LogLevel, RestoreStrategy, TrafficRange, TunnelMode, UiLanguage};
 use ratatui::layout::Rect;
 
 use crate::action::{
-    DashboardActivityTab, DnsQueryField, ImportField, RequestsLeftTab, ResourcesTab, Tab,
-    TrafficRankDimension,
+    BackupScopeTarget, DashboardActivityTab, DnsQueryField, ImportField, RequestsLeftTab,
+    ResourcesTab, Tab, TrafficRankDimension,
 };
 
 /// 双击判定最大时间间隔。
@@ -152,6 +152,15 @@ pub enum MouseTarget {
     /// Tools -> 设置 -> 订阅自动更新间隔（秒数预设与自定义弹窗按钮）。
     ToolsUpdateIntervalPreset(u64),
     ToolsUpdateIntervalCustom,
+
+    /// Tools -> 设置 -> 本地备份与恢复交互目标。
+    ToolsBackupExportButton,
+    ToolsBackupRestoreButton,
+    BackupExportPathInput,
+    BackupRestorePathInput,
+    BackupScopeToggle(BackupScopeTarget),
+    BackupStrategyOption(RestoreStrategy),
+    BackupInspectButton,
 }
 
 impl From<ImportField> for MouseTarget {

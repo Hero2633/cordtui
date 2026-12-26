@@ -237,6 +237,9 @@ pub fn bottom_hint(tab: Tab, tools_subpage: ToolsSubpage, lang: UiLanguage) -> &
         (Tab::Tools, ToolsSubpage::Mitm, UiLanguage::ZhCn) => {
             "Esc 返回工具  Enter/Space 开关抓包  g 生成 CA 证书  j/k 滚动会话  r 刷新"
         }
+        (Tab::Tools, ToolsSubpage::Backup, UiLanguage::ZhCn) => {
+            "Esc 返回工具  h/l 切换更新间隔  e 导出备份  i 恢复备份  Enter 自定义间隔"
+        }
         (Tab::Tools, _, UiLanguage::ZhCn) => "Esc 返回工具  Enter/Space 切换  f 清缓存  g 更新Geo",
 
         (Tab::Dashboard, _, UiLanguage::EnUs) => "1-6 Tab  m Mode  T/Space TUN  L LAN  r Refresh",
@@ -265,6 +268,9 @@ pub fn bottom_hint(tab: Tab, tools_subpage: ToolsSubpage, lang: UiLanguage) -> &
         }
         (Tab::Tools, ToolsSubpage::Mitm, UiLanguage::EnUs) => {
             "Esc Back  Enter/Space Toggle Capture  g Generate CA  j/k Scroll  r Refresh"
+        }
+        (Tab::Tools, ToolsSubpage::Backup, UiLanguage::EnUs) => {
+            "Esc Back  h/l Interval  e Export Backup  i Restore Backup  Enter Custom"
         }
         (Tab::Tools, _, UiLanguage::EnUs) => "Esc Back  Enter/Space Toggle  f Flush  g Geo",
     }

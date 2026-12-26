@@ -2606,3 +2606,168 @@ async fn empty_profiles_dashboard_hint_without_modal_and_update_interval_persist
 
     executor.shutdown();
 }
+
+#[tokio::test]
+async fn backup_and_restore_modals_export_inspect_and_restore_via_mouse_and_keyboard() {
+    use cordtui_domain::{BackupScope, RestoreStrategy};
+    use cordtui_tui::action::BackupScopeTarget;
+
+    let backend = Arc::new(MockBackend::with_daemon_sample_data());
+    let profiles = Arc::new(MockProfileStore::new());
+    let config = TuiConfig::default();
+    let mut state = AppState::new(&config, true, backend.capabilities());
+    let (tx, mut rx) = mpsc::channel(128);
+    let executor = EffectExecutor::new(backend.clone(), Some(profiles), config, tx);
+    let mut terminal = Terminal::new(TestBackend::new(120, 36)).expect("terminal");
+    let mut hit_map = HitMap::new();
+    let mut dbl = DoubleClickTracker::new();
+    let t0 = Instant::now();
+
+    state.reduce(Action::SwitchTab(Tab::Tools));
+    state.reduce(Action::OpenToolsSubpage(ToolsSubpage::Backup));
+    let frame_zh = render_test_frame(&mut terminal, &mut state, &mut hit_map);
+    assert!(frame_zh.contains("本地备份与恢复"), "frame_zh=\n{frame_zh}");
+    assert!(
+        frame_zh.contains("订阅自动更新间隔"),
+        "frame_zh=\n{frame_zh}"
+    );
+
+    // 1) 点击导出按钮 -> 取消 overrides 范围 -> 点击确认导出
+    let (ex, ey) = hit_map
+        .center_of(&MouseTarget::ToolsBackupExportButton)
+        .expect("export button registered");
+    state.reduce(map_mouse_event(&hit_map, &mut dbl, mouse_click(ex, ey), t0));
+    assert!(matches!(state.modal, Some(ModalState::BackupExport { .. })));
+
+    let export_modal_frame = render_test_frame(&mut terminal, &mut state, &mut hit_map);
+    assert!(
+        export_modal_frame.contains("导出本地备份归档"),
+        "export_modal_frame=\n{export_modal_frame}"
+    );
+
+    let (ox, oy) = hit_map
+        .center_of(&MouseTarget::BackupScopeToggle(
+            BackupScopeTarget::Overrides,
+        ))
+        .expect("overrides scope checkbox");
+    state.reduce(map_mouse_event(
+        &hit_map,
+        &mut dbl,
+        mouse_click(ox, oy),
+        t0 + Duration::from_millis(500),
+    ));
+    let (cx, cy) = hit_map
+        .center_of(&MouseTarget::ModalConfirm)
+        .expect("export confirm button");
+    let effects = state.reduce(map_mouse_event(
+        &hit_map,
+        &mut dbl,
+        mouse_click(cx, cy),
+        t0 + Duration::from_millis(1000),
+    ));
+    executor.dispatch_all(effects);
+    drain_events(&mut state, &executor, &mut rx, 60).await;
+
+    assert!(state.modal.is_none());
+    let export_calls = backend.recorded_calls();
+    assert!(export_calls.iter().any(|c| matches!(
+        c,
+        MockCall::BackupExport(req)
+            if req.scope == BackupScope {
+                profiles: true,
+                overrides: false,
+                daemon_settings: true,
+            }
+    )));
+    let after_export = render_test_frame(&mut terminal, &mut state, &mut hit_map);
+    assert!(
+        after_export.contains("备份已导出"),
+        "after_export=\n{after_export}"
+    );
+
+    // 2) 点击恢复按钮 -> 先校验预览 -> 切到 Merge 策略 -> 执行恢复
+    let (rx_btn, ry_btn) = hit_map
+        .center_of(&MouseTarget::ToolsBackupRestoreButton)
+        .expect("restore button registered");
+    state.reduce(map_mouse_event(
+        &hit_map,
+        &mut dbl,
+        mouse_click(rx_btn, ry_btn),
+        t0 + Duration::from_millis(1500),
+    ));
+    assert!(matches!(
+        state.modal,
+        Some(ModalState::BackupRestore { .. })
+    ));
+
+    let restore_frame = render_test_frame(&mut terminal, &mut state, &mut hit_map);
+    assert!(
+        restore_frame.contains("从本地备份恢复"),
+        "restore_frame=\n{restore_frame}"
+    );
+    let (ix, iy) = hit_map
+        .center_of(&MouseTarget::BackupInspectButton)
+        .expect("inspect button registered");
+    let effects = state.reduce(map_mouse_event(
+        &hit_map,
+        &mut dbl,
+        mouse_click(ix, iy),
+        t0 + Duration::from_millis(2000),
+    ));
+    executor.dispatch_all(effects);
+    drain_events(&mut state, &executor, &mut rx, 60).await;
+
+    let inspected_frame = render_test_frame(&mut terminal, &mut state, &mut hit_map);
+    assert!(
+        inspected_frame.contains("校验通过"),
+        "inspected_frame=\n{inspected_frame}"
+    );
+
+    let (mx, my) = hit_map
+        .center_of(&MouseTarget::BackupStrategyOption(RestoreStrategy::Merge))
+        .expect("merge strategy button");
+    state.reduce(map_mouse_event(
+        &hit_map,
+        &mut dbl,
+        mouse_click(mx, my),
+        t0 + Duration::from_millis(2500),
+    ));
+    let (rcx, rcy) = hit_map
+        .center_of(&MouseTarget::ModalConfirm)
+        .expect("restore confirm button");
+    let effects = state.reduce(map_mouse_event(
+        &hit_map,
+        &mut dbl,
+        mouse_click(rcx, rcy),
+        t0 + Duration::from_millis(3000),
+    ));
+    executor.dispatch_all(effects);
+    drain_events(&mut state, &executor, &mut rx, 60).await;
+
+    assert!(state.modal.is_none());
+    let calls = backend.recorded_calls();
+    assert!(
+        calls
+            .iter()
+            .any(|c| matches!(c, MockCall::BackupInspect(_)))
+    );
+    assert!(calls.iter().any(|c| matches!(
+        c,
+        MockCall::BackupRestore(req) if req.strategy == RestoreStrategy::Merge
+    )));
+    let after_restore = render_test_frame(&mut terminal, &mut state, &mut hit_map);
+    assert!(
+        after_restore.contains("备份已恢复"),
+        "after_restore=\n{after_restore}"
+    );
+
+    // 3) 英文界面渲染核对
+    state.language = UiLanguage::EnUs;
+    let en_frame = render_test_frame(&mut terminal, &mut state, &mut hit_map);
+    assert!(
+        en_frame.contains("Local Backup & Restore"),
+        "en_frame=\n{en_frame}"
+    );
+
+    executor.shutdown();
+}

@@ -7,6 +7,10 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::backend::{BackendCapabilities, StreamEvent};
+use crate::backup::{
+    BackupExportReport, BackupExportRequest, BackupInspectReport, BackupRestoreReport,
+    BackupRestoreRequest,
+};
 use crate::error::BackendError;
 use crate::model::*;
 use crate::profile::{ProfileEntry, ProfileValidationReport};
@@ -91,6 +95,7 @@ fn static_capability_label(capability: &str) -> &'static str {
         "mitm ca generation" => "mitm ca generation",
         "engine control" => "engine control",
         "daemon settings" => "daemon settings",
+        "backup & restore" => "backup & restore",
         "exit ip probe" => "exit ip probe",
         "manual selection" => "manual selection",
         "unfix" => "unfix",
@@ -281,6 +286,17 @@ pub enum CtlRequest {
         settings: DaemonSettings,
     },
 
+    // 本地备份与恢复
+    BackupExport {
+        request: BackupExportRequest,
+    },
+    BackupInspect {
+        path: PathBuf,
+    },
+    BackupRestore {
+        request: BackupRestoreRequest,
+    },
+
     // ProfileStore 远程代理
     ProfileList,
     ProfileImportUrl {
@@ -345,6 +361,9 @@ pub enum CtlResponse {
     MitmStatus(MitmStatus),
     MitmCa(MitmCaInfo),
     DaemonSettings(DaemonSettings),
+    BackupExported(BackupExportReport),
+    BackupInspected(BackupInspectReport),
+    BackupRestored(BackupRestoreReport),
     Profiles(Vec<ProfileEntry>),
     Profile(ProfileEntry),
     ProfileValidation(ProfileValidationReport),
@@ -404,6 +423,7 @@ impl CtlEnvelope {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::backup::{BackupScope, RestoreStrategy};
     use crate::profile::ValidationWarning;
 
     #[test]
@@ -493,6 +513,26 @@ mod tests {
             CtlRequest::SetDaemonSettings {
                 settings: DaemonSettings {
                     subscription_update_interval_secs: 21_600,
+                },
+            },
+            CtlRequest::BackupExport {
+                request: BackupExportRequest {
+                    path: PathBuf::from("backups/cordtui-backup.json"),
+                    scope: BackupScope::all(),
+                },
+            },
+            CtlRequest::BackupInspect {
+                path: PathBuf::from("backups/cordtui-backup.json"),
+            },
+            CtlRequest::BackupRestore {
+                request: BackupRestoreRequest {
+                    path: PathBuf::from("backups/cordtui-backup.json"),
+                    scope: BackupScope {
+                        profiles: true,
+                        overrides: false,
+                        daemon_settings: true,
+                    },
+                    strategy: RestoreStrategy::Merge,
                 },
             },
             CtlRequest::ProfileImportLocalFile {

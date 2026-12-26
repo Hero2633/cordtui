@@ -113,4 +113,34 @@ impl PersistentSettings {
             .send(settings.subscription_update_interval_secs);
         Ok(())
     }
+
+    /// 备份恢复写入 `cordd-settings.json` 后，拒绝符号链接地重新读取磁盘文件并同步内存状态与调度器通知。
+    pub async fn sync_from_disk(&self) -> std::io::Result<DaemonSettings> {
+        let path = self.path.clone();
+        let parsed = tokio::task::spawn_blocking(move || -> std::io::Result<DaemonSettings> {
+            let meta = std::fs::symlink_metadata(&path)?;
+            if meta.file_type().is_symlink() || !meta.is_file() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    format!(
+                        "refusing symlink or non-regular cordd settings path {}",
+                        path.display()
+                    ),
+                ));
+            }
+            let raw = std::fs::read_to_string(&path)?;
+            serde_json::from_str::<DaemonSettings>(&raw)
+                .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))
+        })
+        .await
+        .map_err(std::io::Error::other)??;
+
+        if let Ok(mut guard) = self.inner.write() {
+            *guard = parsed;
+        }
+        let _ = self
+            .interval_tx
+            .send(parsed.subscription_update_interval_secs);
+        Ok(parsed)
+    }
 }

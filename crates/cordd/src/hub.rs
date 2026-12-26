@@ -1826,6 +1826,89 @@ impl DaemonHub {
                     })?;
                 Ok(CtlResponse::Ack)
             }
+            CtlRequest::BackupExport { request } => {
+                let report = self
+                    .profile_store
+                    .export_backup(self.settings.path(), &request)
+                    .await?;
+                Ok(CtlResponse::BackupExported(report))
+            }
+            CtlRequest::BackupInspect { path } => {
+                let report = self.profile_store.inspect_backup(&path).await?;
+                Ok(CtlResponse::BackupInspected(report))
+            }
+            CtlRequest::BackupRestore { request } => {
+                let mut outcome = self
+                    .profile_store
+                    .restore_backup(self.settings.path(), &request)
+                    .await?;
+
+                if outcome.needs_settings_sync {
+                    if let Err(err) = self.settings.sync_from_disk().await {
+                        outcome
+                            .report
+                            .warnings
+                            .push(format!("failed to sync restored daemon settings: {err}"));
+                    }
+                }
+
+                if let Some(active_id) = outcome.reload_profile_id {
+                    if self.active_client.read().await.is_some() {
+                        match self.profile_store.build_active_config(&active_id).await {
+                            Ok((ConfigReloadSource::Path(path), _)) => {
+                                match self.apply_active_config_path(&path, None).await {
+                                    Ok(()) => outcome.report.reloaded = true,
+                                    Err(err) => outcome
+                                        .report
+                                        .warnings
+                                        .push(format!("live reload after restore failed: {err}")),
+                                }
+                            }
+                            Ok((ConfigReloadSource::Payload(payload), _)) => {
+                                let target = self
+                                    .paths
+                                    .store
+                                    .state_dir
+                                    .join("runtime")
+                                    .join("transient-reload.yaml");
+                                let bytes = payload.into_bytes();
+                                let target_clone = target.clone();
+                                let write_res = tokio::task::spawn_blocking(move || {
+                                    atomic_write_private_file(&target_clone, &bytes, 0o600)
+                                })
+                                .await;
+                                match write_res {
+                                    Ok(Ok(())) => {
+                                        match self.apply_active_config_path(&target, None).await {
+                                            Ok(()) => outcome.report.reloaded = true,
+                                            Err(err) => outcome.report.warnings.push(format!(
+                                                "live reload after restore failed: {err}"
+                                            )),
+                                        }
+                                    }
+                                    Ok(Err(err)) => outcome
+                                        .report
+                                        .warnings
+                                        .push(format!("failed to stage restored payload: {err}")),
+                                    Err(err) => outcome.report.warnings.push(format!(
+                                        "stage restored payload task panicked: {err}"
+                                    )),
+                                }
+                            }
+                            Err(err) => outcome.report.warnings.push(format!(
+                                "failed to rebuild active profile '{active_id}': {err}"
+                            )),
+                        }
+                    } else {
+                        outcome.report.warnings.push(
+                            "core is currently offline; restored config will apply on next start"
+                                .into(),
+                        );
+                    }
+                }
+
+                Ok(CtlResponse::BackupRestored(outcome.report))
+            }
             CtlRequest::General => {
                 let client = self.require_client().await?;
                 let state = client

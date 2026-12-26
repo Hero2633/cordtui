@@ -1,6 +1,7 @@
 //! 本地多订阅配置仓库、覆写合并与 `concord -t` 预校验模块。
 //! 实现 `cordtui_domain::ProfileStore`，具体实现计划见 `docs/roadmap.md`（Phase 2 T8）。
 
+mod backup;
 mod error;
 mod fs_ops;
 mod merge;
@@ -11,6 +12,10 @@ mod validator;
 
 use std::path::PathBuf;
 
+pub use backup::{
+    BACKUP_FORMAT_MAGIC, BACKUP_FORMAT_VERSION, MAX_BACKUP_ARCHIVE_BYTES, RestoreOutcome,
+    export_backup_sync, inspect_backup_sync, restore_backup_sync,
+};
 pub use error::ProfileStoreError;
 pub use fs_ops::{compute_file_sha256, compute_file_sha256_async, compute_sha256_hex};
 pub use store::{FileProfileStore, ProfileStoreConfig};
