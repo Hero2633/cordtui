@@ -61,7 +61,16 @@
 | | `u` | 更新当前选中订阅 |
 | | `U` | 更新全部远端订阅 |
 | | `v` | 仅执行 `concord -t` 校验并查看告警明细 |
-| | `d` | 删除选中配置（需二次确认弹窗） |
+| | `d` | 删除选中配置。涉及关联时先列出影响，用方向键或滚轮查看，默认取消 |
+| | `n` | 打开选中本地配置的节点同步 |
+| **本地配置 → 节点同步** | `↑` / `↓` / `j` / `k` / 滚轮 | 选行。Home、End 跳到首尾，PageUp、PageDown 翻页 |
+| | `/` / Ctrl+U | 搜索、清空。Enter 保留过滤，Esc 清除或返回 |
+| | `a` / 空格 / `K` / `J` | 管理来源、勾选、上移、下移。Enter 预览，后选来源优先 |
+| | Enter / `d` | 选上游别名，取消建议或解除关联 |
+| | `p` / 空格 | 切换总开关或节点开关。在预览中只改草稿 |
+| | `u` / `U` | 单个强制同步一次、同步全部。两者均使用缓存，后者跳过单独暂停项 |
+| | `s` / `y` | 核对草稿、确认提交。Tab 或左右键在确认和取消间切换 |
+| | `r` / Esc | 刷新、返回。刷新未保存的草稿需确认 |
 | **4 请求（Requests）** | `←` / `→` 或 `h` / `l` | 在左栏的「连接」「HTTP」「DNS」之间切换（DNS 页签自动开启 `dns.watch` 全流量实时流，并加载最近历史） |
 | | `b` | 固定查看已关闭连接或恢复实时列表。没有活跃连接时自动展示历史 |
 | | `n` | 弹窗发起一次主动 DNS 查询（`dns.query`） |
@@ -105,7 +114,7 @@
 - **代理模式**：`mode rule` / `mode global` / `mode direct`
 - **TUN 与系统代理**：`tun on` / `tun off` / `tun toggle`、`sysproxy on` / `sysproxy off` / `sysproxy toggle`
 - **节点测速与探针**：`delay group`、`probe refresh`
-- **配置与订阅**：`profile reload` / `profile update-all`
+- **配置与订阅**：`profile reload` / `profile update-all` / `profile node-sync`
 - **缓存与资源**：`cache flush-dns` / `cache flush-fakeip`、`geo update`
 - **连接管理**：`connections close-all`
 - **界面语言**：`lang zh` / `lang en` / `lang toggle`

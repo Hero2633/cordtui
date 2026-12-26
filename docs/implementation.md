@@ -121,3 +121,9 @@ crates/tui/src/
 - `cordd/src/hub/config.rs` 串行化变更，执行验证和必要的内核补偿。`profile-store/src/transaction.rs` 的日志只接受预定义目标与已校验的订阅 ID。恢复支持重复执行，事务期间断开客户端不会取消正在写盘的 RPC。
 - `effects.rs` 串行提交配置操作，取消已被更新请求取代的同类快照。历史流量查询仍保留各时间范围的独立结果。原始 YAML 和表单保留编辑基准，发生冲突时保留用户草稿。
 - 使用 `cargo test -p cordtui-profile-store --test profile_store` 和 `cargo test -p cordtui-cordd --test daemon_integration` 验证索引、写前日志、过期写入、按项更新及原生 IPC。真实回滚步骤和数据边界见[持久化验证](persistence.md)。
+
+## 节点同步回归
+
+- `profile-store/src/store/node_sync.rs` 生成只读建议和版本，`candidate.rs` 按最新绑定与暂停范围筛选，`splice.rs` 通过 Saphyr 解析事件定位原文，仅局部替换节点并重新解析校验。缺失与相同内容只需提交索引。
+- `cordd/src/hub/node_sync.rs` 在目标事务中应用变更。校验器即使成功退出也可能隔离不支持的节点；若本轮改动节点被隔离，拒绝该目标。来源与另一目标的已提交结果保留。
+- `tui/src/node_sync.rs` 的草稿和请求序号隔离关闭后的回包。预览、来源名分页和保存均在后台执行。下载队列与控制写入队列分离，允许在下载期间暂停。卡片和列表使用相同的超时判定。[回归命令和终端证据](design/node-sync.md)。

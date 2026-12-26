@@ -1,10 +1,8 @@
 # 本地配置节点同步（Node Sync）实施说明
 
-本文定义首版目标行为。交付状态只在[路线图 NS-1～NS-10](roadmap.md#node-sync)维护。按编号从第一个未勾选项开始，无需回查讨论记录。遵循 [AGENTS.md](../AGENTS.md) 的依赖边界、脱敏与提交要求。
+本文记录节点同步行为和维护边界。实际界面、并发、恢复和性能记录见[虚拟机验收](design/node-sync.md)。交付状态只在[路线图 NS-1～NS-10](roadmap.md#node-sync)维护。按编号从第一个未勾选项开始，无需回查讨论记录。遵循 [AGENTS.md](../AGENTS.md) 的依赖边界、脱敏与提交要求。
 
-## 接手第一步
-
-检查 `git status -sb`、`git worktree list` 和最新 main。新开发建议从 main 建立独立的 `feat/profile-node-sync` 工作树，保留其他开发中的改动。先在 NS-1 写旧索引读取和新索引往返测试，再增加可选字段。每项通过对应验收后，在同一收尾提交更新路线图与 AGENTS.md 当前阶段。
+## 使用场景
 
 用户手写一份包含多个机场节点的 Clash YAML，自行维护分组、规则和 DNS。导入后，在「配置 → 本地配置 → 节点同步」勾选已导入的远程订阅，预览同名匹配，手动修正别名，确认并启用。此后即使断开 SSH，cordd 也能在上游更新时维护已关联节点。
 
@@ -44,7 +42,7 @@
 
 ### NS-4 接口
 
-扩展 [daemon_proto.rs](../crates/domain/src/daemon_proto.rs)、ProfileStore 契约、mock、cordd 分派及 [backend-daemon/profile.rs](../crates/backend-daemon/src/profile.rs)。以下为建议请求名。沿用 [ctl.sock 协议](concord-protocol.md)，不增加内核 RPC。
+扩展 [daemon_proto.rs](../crates/domain/src/daemon_proto.rs)、ProfileStore 契约、mock、cordd 分派及 [backend-daemon/profile.rs](../crates/backend-daemon/src/profile.rs)。以下为 Rust 请求枚举名。沿用 [ctl.sock 协议](concord-protocol.md)，不增加内核 RPC。
 
 | 请求 | 输入与结果 |
 | --- | --- |

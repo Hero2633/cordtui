@@ -94,3 +94,19 @@
 - `changes` 流在订阅或重连后立即发送一次空数据事件。后续通知只表示缓存可能过期，客户端合并通知并重读状态。`system_proxy_changed` 请求通知其他客户端重读本机代理文件，不经守护进程传递本机环境或用户名。
 - `save_config_overrides` 的 `raw_yaml` 和 `save_raw_overrides_yaml` 可选的 `expected` 是编辑前文本。冲突返回 `stale_overrides`，旧客户端省略 `expected` 时沿用原始保存语义。`change_daemon_setting` 一次更新一个调度参数并返回合并结果，完整替换接口仍可用。
 - 在 `profile_update_meta.patch` 中，缺失的调度键和旧客户端发送的 null 保持原值，字符串 `inherit` 清除单条覆写，布尔和整数设置显式值。使用场景见[审计与重启实测](persistence.md)。
+
+## 本地配置节点同步
+
+控制面能力 `supports_node_sync` 默认关闭。新客户端遇到旧服务仍可逐条更新订阅，节点同步提示升级；旧客户端的单条更新也能触发新版守护进程中的自动同步。下表为控制面消息名，不扩展上游 Concord IPC。
+
+| 请求 | 参数 | 返回及约束 |
+| --- | --- | --- |
+| `profile_node_sync_get` | `id` | `profile_node_sync_view`，本地节点名称、来源、绑定、检查结果与编辑版本 |
+| `profile_node_sync_sources` | `source` 可空，`offset`、`limit` | 远程来源 ID 与名称，指定来源时另含按页节点名、偏移和总数。每页至多 512 个 |
+| `profile_node_sync_preview` | `id`、有序 `sources` | 只读视图，含建议和待解绑名称。返回关联视图与名称页分别限制在 32 MiB 以内 |
+| `profile_node_sync_save` | `id`、`edit` | 版本、拟保存的关联以及 `confirm_unlink`。移除已使用来源必须确认。返回最新视图与统计 |
+| `profile_node_sync_run` | `id`、可空 `local` | 指定一个本地名或全部，使用缓存，返回视图与更新、未变、缺失、跳过、失败统计 |
+| `profile_update_batch` | `ids` | 去重后下载，按来源与目标分别报告结果。目标失败不回滚成功来源 |
+| `profile_delete_preview`、`profile_delete_confirmed` | `id`，确认另传 `version` | 查询影响及版本，确认时复查。有关联的来源不能用普通删除绕过确认 |
+
+编辑版本覆盖目标及相关来源的配置、元数据和关联。选组偏好独立变更。过期提交返回 `stale_node_sync`，客户端保留草稿直至确认刷新。接口不返回 YAML、URL 或上游参数。代理目录新增可选的 `missing_nodes`，仅包含激活配置的缺失本地名。流增量保留该集合，重新加载激活配置时重建。原始 `alive` 与 `delay_ms` 不变。
