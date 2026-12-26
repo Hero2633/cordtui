@@ -9,6 +9,10 @@ use tokio::sync::{Mutex as AsyncMutex, mpsc};
 use tokio_util::sync::CancellationToken;
 
 use crate::backend::{BackendCapabilities, CoreBackend, StreamEvent, StreamSubscription};
+use crate::backup::{
+    BackupExportReport, BackupExportRequest, BackupInspectReport, BackupRestoreReport,
+    BackupRestoreRequest, BackupScope, RestoreStrategy,
+};
 use crate::error::BackendError;
 use crate::model::*;
 use crate::profile::{ProfileEntry, ProfileStore, ProfileValidationReport, ValidationWarning};
@@ -62,6 +66,9 @@ pub enum MockCall {
     StopEngine,
     DaemonSettings,
     SetDaemonSettings(DaemonSettings),
+    BackupExport(BackupExportRequest),
+    BackupInspect(std::path::PathBuf),
+    BackupRestore(BackupRestoreRequest),
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -83,6 +90,9 @@ pub struct MockSnapshot {
     pub tailnet: Option<TailnetStatus>,
     pub mitm: Option<MitmStatus>,
     pub daemon_settings: DaemonSettings,
+    pub backup_export_report: Option<BackupExportReport>,
+    pub backup_inspect_report: Option<BackupInspectReport>,
+    pub backup_restore_report: Option<BackupRestoreReport>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -1064,6 +1074,76 @@ impl CoreBackend for MockBackend {
         let mut state = self.begin(MockCall::SetDaemonSettings(settings))?;
         state.snapshot.daemon_settings = settings;
         Ok(())
+    }
+
+    async fn export_backup(
+        &self,
+        request: BackupExportRequest,
+    ) -> Result<BackupExportReport, BackendError> {
+        let state = self.begin(MockCall::BackupExport(request.clone()))?;
+        Ok(state
+            .snapshot
+            .backup_export_report
+            .clone()
+            .unwrap_or(BackupExportReport {
+                path: request.path,
+                created_at_rfc3339: "2025-01-01T00:00:00Z".into(),
+                scope: request.scope,
+                profile_count: 1,
+                source_file_count: 1,
+                has_overrides: request.scope.overrides,
+                has_daemon_settings: request.scope.daemon_settings,
+                archive_size_bytes: 512,
+                sha256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
+            }))
+    }
+
+    async fn inspect_backup(
+        &self,
+        path: &std::path::Path,
+    ) -> Result<BackupInspectReport, BackendError> {
+        let state = self.begin(MockCall::BackupInspect(path.to_path_buf()))?;
+        Ok(state
+            .snapshot
+            .backup_inspect_report
+            .clone()
+            .unwrap_or(BackupInspectReport {
+                path: path.to_path_buf(),
+                format_version: 1,
+                created_at_rfc3339: "2025-01-01T00:00:00Z".into(),
+                scope: BackupScope::all(),
+                profile_count: 1,
+                source_file_count: 1,
+                has_overrides: true,
+                has_daemon_settings: true,
+                archive_size_bytes: 512,
+                sha256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
+                warnings: Vec::new(),
+            }))
+    }
+
+    async fn restore_backup(
+        &self,
+        request: BackupRestoreRequest,
+    ) -> Result<BackupRestoreReport, BackendError> {
+        let state = self.begin(MockCall::BackupRestore(request.clone()))?;
+        Ok(state
+            .snapshot
+            .backup_restore_report
+            .clone()
+            .unwrap_or(BackupRestoreReport {
+                path: request.path,
+                scope: request.scope,
+                strategy: request.strategy,
+                restored_profiles: usize::from(request.scope.profiles),
+                restored_sources: usize::from(request.scope.profiles),
+                restored_overrides: request.scope.overrides,
+                restored_daemon_settings: request.scope.daemon_settings,
+                reloaded: request.scope.profiles || request.scope.overrides,
+                warnings: match request.strategy {
+                    RestoreStrategy::Replace | RestoreStrategy::Merge => Vec::new(),
+                },
+            }))
     }
 }
 

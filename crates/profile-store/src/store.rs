@@ -5,7 +5,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use cordtui_domain::{
-    BackendError, ConfigReloadSource, ProfileEntry, ProfileStore, ProfileValidationReport,
+    BackendError, BackupExportReport, BackupExportRequest, BackupInspectReport,
+    BackupRestoreRequest, ConfigReloadSource, ProfileEntry, ProfileStore, ProfileValidationReport,
     SubscriptionUserInfo,
 };
 use reqwest::Client;
@@ -13,6 +14,7 @@ use tokio::sync::Mutex;
 use tracing::{debug, warn};
 
 use crate::StorePaths;
+use crate::backup::{RestoreOutcome, export_backup_sync, inspect_backup_sync, restore_backup_sync};
 use crate::error::ProfileStoreError;
 use crate::fs_ops::{
     TempFileGuard, atomic_write_no_symlink, compute_file_sha256, compute_sha256_hex,
@@ -132,6 +134,56 @@ impl FileProfileStore {
                 Ok((self.paths().active_config_path.clone(), digest, report))
             }
         }
+    }
+
+    /// 在持有仓库 `io_lock` 的前提下导出本地备份归档，避免与并发订阅写入冲突。
+    pub async fn export_backup(
+        &self,
+        settings_path: &Path,
+        request: &BackupExportRequest,
+    ) -> Result<BackupExportReport, BackendError> {
+        let _guard = self.inner.io_lock.lock().await;
+        let paths = self.paths().clone();
+        let settings_path = settings_path.to_path_buf();
+        let req = request.clone();
+        tokio::task::spawn_blocking(move || export_backup_sync(&paths, &settings_path, &req))
+            .await
+            .map_err(|err| ProfileStoreError::Io {
+                path: None,
+                source: std::io::Error::other(format!("backup export task panicked: {err}")),
+            })?
+            .map_err(Into::into)
+    }
+
+    /// 校验并预览本地备份归档（只读，无需写锁）。
+    pub async fn inspect_backup(&self, path: &Path) -> Result<BackupInspectReport, BackendError> {
+        let target = path.to_path_buf();
+        tokio::task::spawn_blocking(move || inspect_backup_sync(&target))
+            .await
+            .map_err(|err| ProfileStoreError::Io {
+                path: None,
+                source: std::io::Error::other(format!("backup inspect task panicked: {err}")),
+            })?
+            .map_err(Into::into)
+    }
+
+    /// 在持有仓库 `io_lock` 的前提下执行带回滚保护的本地备份恢复。
+    pub async fn restore_backup(
+        &self,
+        settings_path: &Path,
+        request: &BackupRestoreRequest,
+    ) -> Result<RestoreOutcome, BackendError> {
+        let _guard = self.inner.io_lock.lock().await;
+        let paths = self.paths().clone();
+        let settings_path = settings_path.to_path_buf();
+        let req = request.clone();
+        tokio::task::spawn_blocking(move || restore_backup_sync(&paths, &settings_path, &req))
+            .await
+            .map_err(|err| ProfileStoreError::Io {
+                path: None,
+                source: std::io::Error::other(format!("backup restore task panicked: {err}")),
+            })?
+            .map_err(Into::into)
     }
 
     fn paths(&self) -> &StorePaths {

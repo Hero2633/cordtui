@@ -605,6 +605,36 @@ impl EffectExecutor {
                         .await;
                 });
             }
+            Effect::ExportBackup(request) => {
+                let backend = Arc::clone(&self.backend);
+                let tx = self.event_tx.clone();
+                tokio::spawn(async move {
+                    let result = backend.export_backup(request).await;
+                    let _ = tx.send(BackendEvent::BackupExported(result)).await;
+                });
+            }
+            Effect::InspectBackup(path) => {
+                let backend = Arc::clone(&self.backend);
+                let tx = self.event_tx.clone();
+                let path_str = path.to_string_lossy().to_string();
+                tokio::spawn(async move {
+                    let result = backend.inspect_backup(&path).await;
+                    let _ = tx
+                        .send(BackendEvent::BackupInspected {
+                            path: path_str,
+                            result,
+                        })
+                        .await;
+                });
+            }
+            Effect::RestoreBackup(request) => {
+                let backend = Arc::clone(&self.backend);
+                let tx = self.event_tx.clone();
+                tokio::spawn(async move {
+                    let result = backend.restore_backup(request).await;
+                    let _ = tx.send(BackendEvent::BackupRestored(result)).await;
+                });
+            }
         }
     }
 

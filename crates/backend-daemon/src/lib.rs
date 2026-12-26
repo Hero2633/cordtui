@@ -14,12 +14,13 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use cordtui_domain::{
-    BackendCapabilities, BackendError, CaptureOverview, ConfigReloadSource, ConnectionSnapshot,
-    CoreBackend, CoreRuntimeInfo, CoreVersion, CtlRequest, CtlResponse, CtlStreamFrame,
-    CtlStreamKind, DaemonSettings, DnsQueryRecord, DnsQueryResult, ExitIpInfo, GeneralConfig,
-    GeneralPatch, LogEntry, LogLevel, MemorySample, MitmCaInfo, MitmStatus, ProviderCatalog,
-    ProxyCatalog, RuleItem, ServiceProbeResult, ServiceProbeTarget, StreamSubscription,
-    TailnetStatus, TrafficRange, TrafficSample, TrafficStatsReport,
+    BackendCapabilities, BackendError, BackupExportReport, BackupExportRequest,
+    BackupInspectReport, BackupRestoreReport, BackupRestoreRequest, CaptureOverview,
+    ConfigReloadSource, ConnectionSnapshot, CoreBackend, CoreRuntimeInfo, CoreVersion, CtlRequest,
+    CtlResponse, CtlStreamFrame, CtlStreamKind, DaemonSettings, DnsQueryRecord, DnsQueryResult,
+    ExitIpInfo, GeneralConfig, GeneralPatch, LogEntry, LogLevel, MemorySample, MitmCaInfo,
+    MitmStatus, ProviderCatalog, ProxyCatalog, RuleItem, ServiceProbeResult, ServiceProbeTarget,
+    StreamSubscription, TailnetStatus, TrafficRange, TrafficSample, TrafficStatsReport,
 };
 use tracing::warn;
 
@@ -568,6 +569,38 @@ impl CoreBackend for DaemonBackend {
     async fn set_daemon_settings(&self, settings: DaemonSettings) -> Result<(), BackendError> {
         self.call_ack(CtlRequest::SetDaemonSettings { settings })
             .await
+    }
+
+    async fn export_backup(
+        &self,
+        request: BackupExportRequest,
+    ) -> Result<BackupExportReport, BackendError> {
+        match self.call(CtlRequest::BackupExport { request }).await? {
+            CtlResponse::BackupExported(report) => Ok(report),
+            other => Err(frame::unexpected_response("BackupExported", &other)),
+        }
+    }
+
+    async fn inspect_backup(&self, path: &Path) -> Result<BackupInspectReport, BackendError> {
+        match self
+            .call(CtlRequest::BackupInspect {
+                path: path.to_path_buf(),
+            })
+            .await?
+        {
+            CtlResponse::BackupInspected(report) => Ok(report),
+            other => Err(frame::unexpected_response("BackupInspected", &other)),
+        }
+    }
+
+    async fn restore_backup(
+        &self,
+        request: BackupRestoreRequest,
+    ) -> Result<BackupRestoreReport, BackendError> {
+        match self.call(CtlRequest::BackupRestore { request }).await? {
+            CtlResponse::BackupRestored(report) => Ok(report),
+            other => Err(frame::unexpected_response("BackupRestored", &other)),
+        }
     }
 }
 

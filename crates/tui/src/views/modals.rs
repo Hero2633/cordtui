@@ -78,6 +78,46 @@ pub fn render(frame: &mut Frame<'_>, full_area: Rect, state: &AppState, hit_map:
                 hit_map,
             );
         }
+        ModalState::BackupExport {
+            path,
+            scope,
+            focus,
+            error,
+        } => {
+            crate::views::backup::render_export_modal(
+                frame,
+                full_area,
+                path,
+                *scope,
+                *focus,
+                error.as_deref(),
+                lang,
+                hit_map,
+            );
+        }
+        ModalState::BackupRestore {
+            path,
+            scope,
+            strategy,
+            focus,
+            inspect,
+            inspecting,
+            error,
+        } => {
+            crate::views::backup::render_restore_modal(
+                frame,
+                full_area,
+                path,
+                *scope,
+                *strategy,
+                *focus,
+                inspect.as_ref(),
+                *inspecting,
+                error.as_deref(),
+                lang,
+                hit_map,
+            );
+        }
         ModalState::DnsQuery {
             domain,
             record_type,
@@ -120,7 +160,7 @@ pub fn render(frame: &mut Frame<'_>, full_area: Rect, state: &AppState, hit_map:
     }
 }
 
-fn centered_rect(area: Rect, percent_x: u16, height: u16) -> Rect {
+pub(crate) fn centered_rect(area: Rect, percent_x: u16, height: u16) -> Rect {
     let w = ((u32::from(area.width) * u32::from(percent_x)) / 100)
         .max(32)
         .min(u32::from(area.width)) as u16;
@@ -153,7 +193,7 @@ fn dim_backdrop(frame: &mut Frame<'_>, area: Rect) {
 }
 
 /// 绘制无边框浮起弹窗底座 + 顶部标题色条，返回正文区矩形。
-fn render_modal_shell(
+pub(crate) fn render_modal_shell(
     frame: &mut Frame<'_>,
     popup: Rect,
     title: &str,
@@ -805,7 +845,7 @@ fn render_edit_update_interval_modal(
     );
 }
 
-fn render_input_box(
+pub(crate) fn render_input_box(
     frame: &mut Frame<'_>,
     rect: Rect,
     value: &str,
@@ -1073,7 +1113,7 @@ fn render_traffic_rank_detail_modal(
     hit_map.register(btn_rect, MouseTarget::ModalCancel);
 }
 
-fn render_cancel_confirm_buttons(
+pub(crate) fn render_cancel_confirm_buttons(
     frame: &mut Frame<'_>,
     area: Rect,
     cancel_label: &str,

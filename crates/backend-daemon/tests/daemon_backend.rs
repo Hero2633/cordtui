@@ -430,6 +430,18 @@ async fn handle_unary(
         CtlRequest::SetDaemonSettings { settings } => {
             to_ack(backend.set_daemon_settings(settings).await)
         }
+        CtlRequest::BackupExport { request } => to_resp(
+            backend.export_backup(request).await,
+            CtlResponse::BackupExported,
+        ),
+        CtlRequest::BackupInspect { path } => to_resp(
+            backend.inspect_backup(&path).await,
+            CtlResponse::BackupInspected,
+        ),
+        CtlRequest::BackupRestore { request } => to_resp(
+            backend.restore_backup(request).await,
+            CtlResponse::BackupRestored,
+        ),
         CtlRequest::ProfileList => to_resp(profiles.list_profiles().await, CtlResponse::Profiles),
         CtlRequest::ProfileImportUrl { name, url } => {
             to_resp(profiles.import_url(&name, &url).await, CtlResponse::Profile)

@@ -7,7 +7,10 @@ use crossterm::event::{
     KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 
-use crate::action::{Action, ImportField, ModalState, ResourcesTab, Tab, ToolsSubpage};
+use crate::action::{
+    Action, BackupExportField, BackupRestoreField, BackupScopeTarget, ImportField, ModalState,
+    ResourcesTab, Tab, ToolsSubpage,
+};
 use crate::hit_map::{DoubleClickTracker, HitMap, MouseTarget};
 use crate::state::AppState;
 
@@ -134,6 +137,65 @@ fn map_modal_key(modal: &ModalState, key: KeyEvent) -> Action {
                 KeyCode::Enter => Action::ModalConfirm,
                 KeyCode::Backspace => Action::InputBackspace,
                 KeyCode::Char(ch) => Action::InputChar(ch),
+                _ => Action::Noop,
+            }
+        }
+        ModalState::BackupExport { focus, .. } => {
+            if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('u') {
+                return Action::InputClear;
+            }
+            match key.code {
+                KeyCode::Esc => Action::ModalCancel,
+                KeyCode::Enter => Action::ModalConfirm,
+                KeyCode::Tab | KeyCode::Down => Action::ModalSwitchField,
+                KeyCode::BackTab | KeyCode::Up => Action::MoveUp,
+                KeyCode::Char(' ') => match focus {
+                    BackupExportField::ScopeProfiles => {
+                        Action::ToggleBackupScope(BackupScopeTarget::Profiles)
+                    }
+                    BackupExportField::ScopeOverrides => {
+                        Action::ToggleBackupScope(BackupScopeTarget::Overrides)
+                    }
+                    BackupExportField::ScopeSettings => {
+                        Action::ToggleBackupScope(BackupScopeTarget::DaemonSettings)
+                    }
+                    BackupExportField::Path => Action::InputChar(' '),
+                },
+                KeyCode::Backspace => Action::InputBackspace,
+                KeyCode::Char(ch) if *focus == BackupExportField::Path => Action::InputChar(ch),
+                _ => Action::Noop,
+            }
+        }
+        ModalState::BackupRestore { focus, .. } => {
+            if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('u') {
+                return Action::InputClear;
+            }
+            match key.code {
+                KeyCode::Esc => Action::ModalCancel,
+                KeyCode::Enter => Action::ModalConfirm,
+                KeyCode::Tab | KeyCode::Down => Action::ModalSwitchField,
+                KeyCode::BackTab | KeyCode::Up => Action::MoveUp,
+                KeyCode::Left | KeyCode::Right if *focus == BackupRestoreField::Strategy => {
+                    Action::ToggleRestoreStrategy
+                }
+                KeyCode::Char(' ') => match focus {
+                    BackupRestoreField::ScopeProfiles => {
+                        Action::ToggleBackupScope(BackupScopeTarget::Profiles)
+                    }
+                    BackupRestoreField::ScopeOverrides => {
+                        Action::ToggleBackupScope(BackupScopeTarget::Overrides)
+                    }
+                    BackupRestoreField::ScopeSettings => {
+                        Action::ToggleBackupScope(BackupScopeTarget::DaemonSettings)
+                    }
+                    BackupRestoreField::Strategy => Action::ToggleRestoreStrategy,
+                    BackupRestoreField::Path => Action::InputChar(' '),
+                },
+                KeyCode::Char('v') if *focus != BackupRestoreField::Path => {
+                    Action::InspectBackupArchive
+                }
+                KeyCode::Backspace => Action::InputBackspace,
+                KeyCode::Char(ch) if *focus == BackupRestoreField::Path => Action::InputChar(ch),
                 _ => Action::Noop,
             }
         }
@@ -282,6 +344,11 @@ fn map_page_specific_key(state: &AppState, key: KeyEvent) -> Action {
             ToolsSubpage::Mitm => match key.code {
                 KeyCode::Char(' ') => Action::ToggleMitmCapture,
                 KeyCode::Char('g') => Action::GenerateMitmCa,
+                _ => Action::Noop,
+            },
+            ToolsSubpage::Backup => match key.code {
+                KeyCode::Char('e') => Action::OpenBackupExportModal,
+                KeyCode::Char('i') => Action::OpenBackupRestoreModal,
                 _ => Action::Noop,
             },
             _ => Action::Noop,
@@ -451,6 +518,19 @@ pub fn map_mouse_event(
                     Action::SetSubscriptionUpdateInterval(*secs)
                 }
                 MouseTarget::ToolsUpdateIntervalCustom => Action::OpenUpdateIntervalModal,
+                MouseTarget::ToolsBackupExportButton => Action::OpenBackupExportModal,
+                MouseTarget::ToolsBackupRestoreButton => Action::OpenBackupRestoreModal,
+                MouseTarget::BackupExportPathInput => {
+                    Action::SelectBackupExportField(BackupExportField::Path)
+                }
+                MouseTarget::BackupRestorePathInput => {
+                    Action::SelectBackupRestoreField(BackupRestoreField::Path)
+                }
+                MouseTarget::BackupScopeToggle(target) => Action::ToggleBackupScope(*target),
+                MouseTarget::BackupStrategyOption(strategy) => {
+                    Action::SetRestoreStrategy(*strategy)
+                }
+                MouseTarget::BackupInspectButton => Action::InspectBackupArchive,
                 MouseTarget::ScrollArea(_) => Action::Noop,
             }
         }

@@ -3,12 +3,13 @@
 use std::collections::HashMap;
 
 use cordtui_domain::{
-    BackendError, CaptureOverview, ConfigReloadSource, ConnectionSnapshot, CoreRuntimeInfo,
-    CoreVersion, DaemonSettings, DnsQueryRecord, DnsQueryResult, ExitIpInfo, GeneralConfig,
-    GeneralPatch, LogEntry, LogLevel, MemorySample, MitmCaInfo, MitmStatus, ProfileEntry,
-    ProfileValidationReport, ProviderCatalog, ProxyCatalog, RuleItem, ServiceProbeResult,
-    StreamEvent, SystemProxyStatus, TailnetStatus, TrafficRange, TrafficSample, TrafficStatsReport,
-    TunnelMode, UiLanguage, ValidationWarning,
+    BackendError, BackupExportReport, BackupExportRequest, BackupInspectReport,
+    BackupRestoreReport, BackupRestoreRequest, BackupScope, CaptureOverview, ConfigReloadSource,
+    ConnectionSnapshot, CoreRuntimeInfo, CoreVersion, DaemonSettings, DnsQueryRecord,
+    DnsQueryResult, ExitIpInfo, GeneralConfig, GeneralPatch, LogEntry, LogLevel, MemorySample,
+    MitmCaInfo, MitmStatus, ProfileEntry, ProfileValidationReport, ProviderCatalog, ProxyCatalog,
+    RestoreStrategy, RuleItem, ServiceProbeResult, StreamEvent, SystemProxyStatus, TailnetStatus,
+    TrafficRange, TrafficSample, TrafficStatsReport, TunnelMode, UiLanguage, ValidationWarning,
 };
 
 use crate::hit_map::ScrollRegion;
@@ -158,6 +159,72 @@ pub enum DnsQueryField {
     RecordType,
 }
 
+/// 备份/恢复范围复选框目标。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackupScopeTarget {
+    Profiles,
+    Overrides,
+    DaemonSettings,
+}
+
+/// 导出备份弹窗焦点字段。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackupExportField {
+    Path,
+    ScopeProfiles,
+    ScopeOverrides,
+    ScopeSettings,
+}
+
+impl BackupExportField {
+    pub const ALL: [Self; 4] = [
+        Self::Path,
+        Self::ScopeProfiles,
+        Self::ScopeOverrides,
+        Self::ScopeSettings,
+    ];
+
+    pub fn next(self) -> Self {
+        let idx = Self::ALL.iter().position(|f| *f == self).unwrap_or(0);
+        Self::ALL[(idx + 1) % Self::ALL.len()]
+    }
+
+    pub fn prev(self) -> Self {
+        let idx = Self::ALL.iter().position(|f| *f == self).unwrap_or(0);
+        Self::ALL[(idx + Self::ALL.len() - 1) % Self::ALL.len()]
+    }
+}
+
+/// 恢复备份弹窗焦点字段。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackupRestoreField {
+    Path,
+    ScopeProfiles,
+    ScopeOverrides,
+    ScopeSettings,
+    Strategy,
+}
+
+impl BackupRestoreField {
+    pub const ALL: [Self; 5] = [
+        Self::Path,
+        Self::ScopeProfiles,
+        Self::ScopeOverrides,
+        Self::ScopeSettings,
+        Self::Strategy,
+    ];
+
+    pub fn next(self) -> Self {
+        let idx = Self::ALL.iter().position(|f| *f == self).unwrap_or(0);
+        Self::ALL[(idx + 1) % Self::ALL.len()]
+    }
+
+    pub fn prev(self) -> Self {
+        let idx = Self::ALL.iter().position(|f| *f == self).unwrap_or(0);
+        Self::ALL[(idx + Self::ALL.len() - 1) % Self::ALL.len()]
+    }
+}
+
 /// Traffic 排行榜维度（用于「全部应用 / 全部域名 / 全部节点」明细弹窗）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TrafficRankDimension {
@@ -195,6 +262,21 @@ pub enum ModalState {
     },
     EditUpdateInterval {
         value: String,
+        error: Option<String>,
+    },
+    BackupExport {
+        path: String,
+        scope: BackupScope,
+        focus: BackupExportField,
+        error: Option<String>,
+    },
+    BackupRestore {
+        path: String,
+        scope: BackupScope,
+        strategy: RestoreStrategy,
+        focus: BackupRestoreField,
+        inspect: Option<BackupInspectReport>,
+        inspecting: bool,
         error: Option<String>,
     },
     DnsQuery {
@@ -577,9 +659,17 @@ pub enum Action {
     GenerateMitmCa,
     SelectMitmExchange(usize),
 
-    // Tools -> 设置 -> 订阅自动更新间隔
+    // Tools -> 设置 -> 订阅自动更新间隔与本地备份/恢复
     SetSubscriptionUpdateInterval(u64),
     OpenUpdateIntervalModal,
+    OpenBackupExportModal,
+    OpenBackupRestoreModal,
+    SelectBackupExportField(BackupExportField),
+    SelectBackupRestoreField(BackupRestoreField),
+    ToggleBackupScope(BackupScopeTarget),
+    SetRestoreStrategy(RestoreStrategy),
+    ToggleRestoreStrategy,
+    InspectBackupArchive,
 
     // 通用滚动与终端事件
     Scroll {
@@ -714,6 +804,12 @@ pub enum BackendEvent {
         settings: DaemonSettings,
         result: Result<(), BackendError>,
     },
+    BackupExported(Result<BackupExportReport, BackendError>),
+    BackupInspected {
+        path: String,
+        result: Result<BackupInspectReport, BackendError>,
+    },
+    BackupRestored(Result<BackupRestoreReport, BackendError>),
 }
 
 /// 状态机归约产生的异步副作用指令，由 `EffectExecutor` 在后台任务执行。
@@ -812,4 +908,7 @@ pub enum Effect {
     GenerateMitmCa,
     LoadDaemonSettings,
     SetDaemonSettings(DaemonSettings),
+    ExportBackup(BackupExportRequest),
+    InspectBackup(std::path::PathBuf),
+    RestoreBackup(BackupRestoreRequest),
 }

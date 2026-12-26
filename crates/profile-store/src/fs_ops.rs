@@ -310,6 +310,46 @@ pub(crate) fn atomic_write_no_symlink(
     guard.persist_to(target)
 }
 
+/// 同目录临时文件按指定权限原子写入目标文件（全程拒绝符号链接；若目标位于 world-accessible 目录，
+/// 仍强制收紧到 `0o600` 防止敏感备份或设置泄露）。
+pub(crate) fn atomic_write_with_mode_no_symlink(
+    anchor_root: &Path,
+    target: &Path,
+    bytes: &[u8],
+    requested_mode: u32,
+) -> Result<(), ProfileStoreError> {
+    let parent = ensure_regular_target_no_symlink(anchor_root, target)?;
+    let mode = clamp_mode_for_dir(&parent, requested_mode);
+    let prefix = target
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("cordtui");
+    let guard = TempFileGuard::create_with_mode(&parent, prefix, bytes, mode)?;
+    guard.persist_to(target)
+}
+
+#[cfg(unix)]
+fn clamp_mode_for_dir(dir: &Path, requested_mode: u32) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    match fs::metadata(dir) {
+        Ok(meta) => {
+            let dir_mode = meta.permissions().mode();
+            // 仅在非 world-accessible 目录（other 无权限）中保留组读写位，避免泄露配置凭据。
+            if dir_mode & 0o007 == 0 {
+                requested_mode & 0o660
+            } else {
+                requested_mode & 0o600
+            }
+        }
+        Err(_) => requested_mode & 0o600,
+    }
+}
+
+#[cfg(not(unix))]
+fn clamp_mode_for_dir(_dir: &Path, requested_mode: u32) -> u32 {
+    requested_mode & 0o600
+}
+
 /// 计算字节切片的 SHA-256 小写十六进制摘要（64 位十六进制字符）。
 pub fn compute_sha256_hex(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
