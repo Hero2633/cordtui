@@ -171,6 +171,7 @@ impl AppState {
     pub(super) fn yaml_error(&mut self, err: &BackendError) {
         let lang = self.language;
         let message = match err {
+            _ if super::forms::uncertain(err) => super::forms::verify_first(lang).into(),
             BackendError::Rejected {
                 code: Some(code), ..
             } if code == "stale_extension" || code == "stale_overrides" => t(

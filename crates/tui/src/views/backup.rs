@@ -10,7 +10,7 @@ use ratatui::widgets::{Paragraph, Wrap};
 use crate::action::{BackupExportField, BackupRestoreField, BackupScopeTarget};
 use crate::hit_map::{HitMap, MouseTarget};
 use crate::i18n::t;
-use crate::state::AppState;
+use crate::state::{AppState, StatusTone};
 use crate::theme::{self, icons};
 use crate::views::modals::{
     centered_rect, render_cancel_confirm_buttons, render_input_box, render_modal_shell,
@@ -225,11 +225,12 @@ pub fn render_backup(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_ma
             .saturating_sub(notice_y);
         frame.render_widget(
             Paragraph::new(Span::styled(
-                format!("  {notice}"),
-                if state.tools.last_backup_is_error {
-                    theme::status_error_style()
-                } else {
-                    theme::status_ok_style()
+                format!("  {}", notice.text),
+                match notice.tone {
+                    StatusTone::Error => theme::status_error_style(),
+                    StatusTone::Warning => theme::status_warn_style(),
+                    StatusTone::Info => theme::status_info_style(),
+                    StatusTone::Success => theme::status_ok_style(),
                 },
             ))
             .style(theme::card_style())

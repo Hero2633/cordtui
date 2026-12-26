@@ -588,8 +588,7 @@ pub struct ToolsState {
     pub mitm_config_dirty: bool,
     pub info_scroll: usize,
     pub theme_cursor: Option<usize>,
-    pub last_backup_notice: Option<String>,
-    pub last_backup_is_error: bool,
+    pub last_backup_notice: Option<StatusMessage>,
 }
 
 impl ToolsState {
@@ -4081,10 +4080,16 @@ impl AppState {
                     )));
                 }
                 Err(err) => {
-                    self.status = Some(StatusMessage::error(match lang {
+                    let message = match lang {
                         UiLanguage::ZhCn => format!("配置更新失败：{err}"),
                         UiLanguage::EnUs => format!("Update failed: {err}"),
-                    }));
+                    };
+                    if let Some(ModalState::EditPort { error, .. }) = &mut self.modal
+                        && patch.mixed_port.is_some()
+                    {
+                        *error = Some(message.clone());
+                    }
+                    self.status = Some(StatusMessage::error(message));
                 }
             },
             BackendEvent::ProxiesLoaded(Ok(catalog)) => {
@@ -4254,10 +4259,14 @@ impl AppState {
                 }));
             }
             BackendEvent::ProfileImported(Err(err)) => {
-                self.status = Some(StatusMessage::error(match lang {
+                let message = match lang {
                     UiLanguage::ZhCn => format!("导入失败：{err}"),
                     UiLanguage::EnUs => format!("Import failed: {err}"),
-                }));
+                };
+                if let Some(ModalState::ImportProfile { error, .. }) = &mut self.modal {
+                    *error = Some(message.clone());
+                }
+                self.status = Some(StatusMessage::error(message));
             }
             BackendEvent::ProfilesUpdated(result) => {
                 effects.push(Effect::RefreshTab(Tab::Profiles));
@@ -4722,10 +4731,14 @@ impl AppState {
                     }));
                 }
                 Err(err) => {
-                    self.status = Some(StatusMessage::error(match lang {
+                    let message = match lang {
                         UiLanguage::ZhCn => format!("导出日志失败：{err}"),
                         UiLanguage::EnUs => format!("Failed to export logs: {err}"),
-                    }));
+                    };
+                    if let Some(ModalState::LogExport { error, .. }) = &mut self.modal {
+                        *error = Some(message.clone());
+                    }
+                    self.status = Some(StatusMessage::error(message));
                 }
             },
             BackendEvent::ExitIpProbed(result) => {
@@ -5548,9 +5561,8 @@ impl AppState {
                             report.source_file_count,
                         ),
                     };
-                    self.tools.last_backup_notice = Some(msg.clone());
-                    self.tools.last_backup_is_error = false;
                     self.status = Some(StatusMessage::success(msg));
+                    self.tools.last_backup_notice = self.status.clone();
                     if matches!(self.modal, Some(ModalState::BackupExport { .. })) {
                         self.modal = None;
                     }
@@ -5560,9 +5572,8 @@ impl AppState {
                         UiLanguage::ZhCn => format!("导出备份失败：{err}"),
                         UiLanguage::EnUs => format!("Backup export failed: {err}"),
                     };
-                    self.tools.last_backup_notice = Some(msg.clone());
-                    self.tools.last_backup_is_error = true;
                     self.status = Some(StatusMessage::error(msg.clone()));
+                    self.tools.last_backup_notice = self.status.clone();
                     if let Some(ModalState::BackupExport { error, .. }) = &mut self.modal {
                         *error = Some(msg);
                     }
@@ -5652,13 +5663,14 @@ impl AppState {
                             },
                         ),
                     };
-                    self.tools.last_backup_notice = Some(msg.clone());
-                    self.tools.last_backup_is_error = false;
-                    self.status = Some(if report.warnings.is_empty() {
+                    let needs_reload = !report.reloaded
+                        && (report.restored_profiles > 0 || report.restored_overrides);
+                    self.status = Some(if report.warnings.is_empty() && !needs_reload {
                         StatusMessage::success(msg)
                     } else {
                         StatusMessage::warning(msg)
                     });
+                    self.tools.last_backup_notice = self.status.clone();
                     if matches!(self.modal, Some(ModalState::BackupRestore { .. })) {
                         self.modal = None;
                     }
@@ -5675,9 +5687,8 @@ impl AppState {
                             format!("Restore unconfirmed, check current configuration: {err}")
                         }
                     };
-                    self.tools.last_backup_notice = Some(msg.clone());
-                    self.tools.last_backup_is_error = true;
                     self.status = Some(StatusMessage::error(msg.clone()));
+                    self.tools.last_backup_notice = self.status.clone();
                     if let Some(ModalState::BackupRestore {
                         inspecting, error, ..
                     }) = &mut self.modal
@@ -5832,10 +5843,10 @@ impl AppState {
                                 }
                             }));
                         } else {
-                            self.status = Some(StatusMessage::success(t(
+                            self.status = Some(StatusMessage::info(t(
                                 lang,
-                                "覆写配置已保存到 overrides.yaml",
-                                "Overrides saved to overrides.yaml",
+                                "覆写已写盘，激活配置后生效",
+                                "Overrides saved. Activate a profile to apply.",
                             )));
                         }
                     }
