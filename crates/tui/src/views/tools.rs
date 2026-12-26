@@ -965,29 +965,10 @@ fn render_providers_list(
 }
 
 /// 二级子页 2：核心 -> 网络（运行态快捷开关 0..9 + 网络覆写增强 9..15）
-fn render_network(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map: &mut HitMap) {
-    let lang = state.language;
-    if area.height < 5 || area.width < 12 {
-        return;
-    }
-
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .spacing(1)
-        .constraints([Constraint::Length(1), Constraint::Min(4)])
-        .split(area);
-    super::config_overrides::render_toolbar(frame, chunks[0], state, hit_map);
-
-    let block = theme::card_block();
-    let inner = block.inner(chunks[1]);
-    frame.render_widget(block, chunks[1]);
-    hit_map.register(inner, MouseTarget::ScrollArea(ScrollRegion::ToolsNetwork));
-
-    if inner.height == 0 || inner.width < 12 {
-        return;
-    }
-
-    let rows_meta: [(&str, &str); NETWORK_RUNTIME_SETTING_COUNT] = [
+pub(crate) fn network_rows(
+    lang: UiLanguage,
+) -> [(&'static str, &'static str); NETWORK_RUNTIME_SETTING_COUNT] {
+    [
         (
             t(lang, "出站模式", "Outbound Mode"),
             t(lang, "规则 / 全局 / 直连", "Rule / Global / Direct"),
@@ -1040,8 +1021,32 @@ fn render_network(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_m
             t(lang, "进程模式", "Process Mode"),
             t(lang, "strict / always / off", "strict / always / off"),
         ),
-    ];
+    ]
+}
 
+fn render_network(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map: &mut HitMap) {
+    let lang = state.language;
+    if area.height < 5 || area.width < 12 {
+        return;
+    }
+
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .spacing(1)
+        .constraints([Constraint::Length(1), Constraint::Min(4)])
+        .split(area);
+    super::config_overrides::render_toolbar(frame, chunks[0], state, hit_map);
+
+    let block = theme::card_block();
+    let inner = block.inner(chunks[1]);
+    frame.render_widget(block, chunks[1]);
+    hit_map.register(inner, MouseTarget::ScrollArea(ScrollRegion::ToolsNetwork));
+
+    if inner.height == 0 || inner.width < 12 {
+        return;
+    }
+
+    let rows_meta = network_rows(lang);
     let total = NETWORK_SETTING_COUNT;
     let selected = state.tools.network_selected.min(total - 1);
     state.tools.network_selected = selected;

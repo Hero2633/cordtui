@@ -4025,3 +4025,126 @@ fn dashboard_route_follows_mode_and_enabled_rules_instead_of_browsing_focus() {
         Some("DIRECT")
     );
 }
+
+#[test]
+fn command_palette_keyboard_mouse_scroll_and_nested_targets() {
+    use cordtui_tui::action::{DnsTab, SearchScope};
+    use cordtui_tui::views::config_overrides::{field_meta, fields_for_subpage};
+
+    let backend = MockBackend::with_sample_data();
+    for language in [UiLanguage::EnUs, UiLanguage::ZhCn] {
+        for size in [
+            (60, 20),
+            (80, 24),
+            (100, 30),
+            (120, 36),
+            (140, 42),
+            (160, 45),
+            (200, 55),
+        ] {
+            let mut app = AppState::new(
+                &TuiConfig {
+                    language,
+                    ..Default::default()
+                },
+                true,
+                backend.capabilities(),
+            );
+            let mut catalog = backend.snapshot().proxies;
+            catalog.groups[1]
+                .members
+                .extend((0..1000).map(|n| format!("Node-{n:04}")));
+            app.apply_backend_event(BackendEvent::ProxiesLoaded(Ok(catalog)));
+            app.reduce(Action::SwitchTab(Tab::Proxies));
+            app.reduce(Action::ToggleProxiesViewMode);
+            app.reduce(Action::ToggleProxyGroupCollapsed { index: 1 });
+            app.proxies.searching = true;
+            app.proxies.search_query = "missing".into();
+            let mut terminal = Terminal::new(TestBackend::new(size.0, size.1)).unwrap();
+            let mut hits = HitMap::new();
+            let mut tracker = DoubleClickTracker::new();
+            app.reduce(map_key_event(&app, key_ctrl('p')));
+            render_test_frame(&mut terminal, &mut app, &mut hits);
+            for scope in SearchScope::ALL {
+                assert!(hits.center_of(&MouseTarget::CommandScope(scope)).is_some());
+            }
+            let (x, y) = hits
+                .center_of(&MouseTarget::CommandScope(SearchScope::Nodes))
+                .unwrap();
+            app.reduce(map_mouse_event(
+                &hits,
+                &mut tracker,
+                mouse_click(x, y),
+                Instant::now(),
+            ));
+            render_test_frame(&mut terminal, &mut app, &mut hits);
+            let (x, y) = hits.center_of(&MouseTarget::CommandPaletteRow(0)).unwrap();
+            app.reduce(map_mouse_event(
+                &hits,
+                &mut tracker,
+                mouse_scroll(x, y, true),
+                Instant::now(),
+            ));
+            assert!(matches!(
+                &app.modal,
+                Some(ModalState::CommandPalette { selected: 3, .. })
+            ));
+            for ch in "Node-0999".chars() {
+                app.reduce(map_key_event(&app, key(KeyCode::Char(ch))));
+            }
+            let text = render_test_frame(&mut terminal, &mut app, &mut hits);
+            assert!(text.contains("Node-0999"));
+            let (x, y) = hits.center_of(&MouseTarget::CommandPaletteRow(0)).unwrap();
+            let effects = app.reduce(map_mouse_event(
+                &hits,
+                &mut tracker,
+                mouse_click(x, y),
+                Instant::now(),
+            ));
+            assert!(
+                !effects
+                    .iter()
+                    .any(|e| matches!(e, Effect::SelectProxy { .. }))
+            );
+            assert_eq!(app.proxies.selected_group, 1);
+            assert_eq!(app.proxies.selected_node, 1002);
+            let text = render_test_frame(&mut terminal, &mut app, &mut hits);
+            assert!(text.contains("Node-0999"), "{size:?}");
+            assert!(
+                hits.center_of(&MouseTarget::ProxyGroupNodeRow {
+                    group_index: 1,
+                    node_index: 1002
+                })
+                .is_some()
+            );
+
+            app.reduce(map_key_event(&app, key_ctrl('p')));
+            app.reduce(map_key_event(&app, key(KeyCode::BackTab)));
+            for ch in "dns.nameserver-policy".chars() {
+                app.reduce(map_key_event(&app, key(KeyCode::Char(ch))));
+            }
+            let effects = app.reduce(map_key_event(&app, key(KeyCode::Enter)));
+            assert!(effects.contains(&Effect::LoadConfigOverrides));
+            assert_eq!(app.tools.subpage, ToolsSubpage::Dns);
+            assert_eq!(app.tools.dns_tab, DnsTab::Nameserver);
+            let fields = fields_for_subpage(app.tools.subpage, app.tools.dns_tab);
+            assert_eq!(
+                field_meta(fields[app.tools.config_overrides_selected]).yaml_key,
+                "dns.nameserver-policy"
+            );
+            app.reduce(map_key_event(&app, key_ctrl('p')));
+            app.reduce(map_key_event(&app, key(KeyCode::Tab)));
+            for ch in "connections close-all".chars() {
+                app.reduce(Action::InputChar(ch));
+            }
+            assert!(app.reduce(Action::ModalConfirm).is_empty());
+            assert!(matches!(
+                app.modal,
+                Some(ModalState::Confirm {
+                    focus_confirm: false,
+                    ..
+                })
+            ));
+        }
+    }
+}

@@ -73,6 +73,7 @@
 ```text
 crates/tui/src/
 ├── lib.rs              # run(backend, profiles, sysproxy, config) 公共入口与 TerminalGuard RAII 保护
+├── state/palette.rs    # 弹窗会话索引、最近五项与按稳定标识定位
 ├── action.rs           # Action（用户意图）、BackendEvent、ModalState 与 COMMAND_SPECS 命令面板定义
 ├── state.rs            # AppState 及 6 大页面子状态（Dashboard/Proxies/Profiles/Requests/Traffic/Tools）
 ├── hit_map.rs          # HitMap(Vec<(Rect, MouseTarget)>)、ScrollRegion 与 300ms 双击检测

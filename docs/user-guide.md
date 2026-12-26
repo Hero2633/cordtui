@@ -140,7 +140,8 @@ cargo build --release -p cordtui-app -p cordtui-cordd --target x86_64-unknown-li
 ### 3.2 全局快捷键与命令面板
 
 - `1`~`6` 直达主页面，`Tab` / `Shift+Tab` 循环切换；
-- `Ctrl+P` 或 `:` 打开模糊搜索命令面板（支持英文/中文/拼音关键词）；
+- `Ctrl+P` 或 `:` 打开命令面板。输入名称或设置键名，按 `Tab` 或点击分类缩小范围。方向键或滚轮移动焦点，`Enter` 或单击打开，`Ctrl+U` 清空。
+- 试试 `tun.auto-route`、`dns.nameserver` 或订阅名称。节点和订阅先定位，再按 `Enter` 应用。诸如 `mode rule` 的命令直接执行。面板保留本次会话最近五项，退出后清空。见[图示](design/search.md)。
 - `?` 打开/关闭帮助浮层；`r` 刷新当前页；`m` 切换代理模式；`/` 过滤；`Esc` 逐级关闭弹窗/返回菜单；`q` / `Ctrl+C` 退出（不影响后台 `cordd`）。
 - 鼠标左键单击与滚轮均与键盘操作完全对等；弹窗遮罩点击等价于 `Esc`。完整规范见 [docs/keybindings.md](keybindings.md)。
 

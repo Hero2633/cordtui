@@ -491,7 +491,12 @@ fn render_list_view(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit
     let mut total_lines: usize = 0;
     for (idx, g) in state.proxies.catalog.groups.iter().enumerate() {
         if state.proxies.reveal_group && idx == state.proxies.selected_group {
-            state.proxies.list_scroll = total_lines;
+            // 全局搜索命中组内深处的节点时，组头可能在数百行之前。
+            let row = state.proxies.selected_node / cols;
+            let stride = usize::from(card_h + gap_y);
+            let bottom = 1 + row * stride + usize::from(card_h);
+            state.proxies.list_scroll =
+                total_lines + bottom.saturating_sub(usize::from(area.height));
             state.proxies.reveal_group = false;
         }
         let collapsed = state.proxies.collapsed_groups.contains(&g.name);

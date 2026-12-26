@@ -719,6 +719,26 @@ pub enum ModalState {
     },
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SearchScope {
+    #[default]
+    All,
+    Commands,
+    Nodes,
+    Profiles,
+    Settings,
+}
+
+impl SearchScope {
+    pub const ALL: [Self; 5] = [
+        Self::All,
+        Self::Commands,
+        Self::Nodes,
+        Self::Profiles,
+        Self::Settings,
+    ];
+}
+
 /// 命令面板中的内置命令标识。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommandId {
@@ -1014,6 +1034,8 @@ pub enum Action {
     ModalConfirm,
     ModalCancel,
     ModalSelectCommand(usize),
+    FilterCommands(SearchScope),
+    CycleCommandScope(bool),
     SelectImportField(ImportField),
     SelectDnsQueryField(DnsQueryField),
 

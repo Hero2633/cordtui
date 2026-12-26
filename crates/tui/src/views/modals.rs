@@ -26,7 +26,7 @@ pub fn render(frame: &mut Frame<'_>, full_area: Rect, state: &mut AppState, hit_
     let mut detail_offset = None;
     match modal {
         ModalState::CommandPalette { query, selected } => {
-            render_command_palette(frame, full_area, query, *selected, lang, hit_map);
+            render_command_palette(frame, full_area, query, *selected, state, hit_map);
         }
         ModalState::Help { scroll } => {
             render_help_modal(frame, full_area, *scroll, lang, hit_map);
@@ -518,6 +518,16 @@ pub(crate) fn render_modal_shell(
     accent: Color,
     hit_map: &mut HitMap,
 ) -> Rect {
+    // 清掉从遮罩左侧跨进弹窗的双宽字符，避免终端跳过首列强调色。
+    if popup.x > frame.area().x {
+        let buf = frame.buffer_mut();
+        for y in popup.y..popup.bottom().min(buf.area.bottom()) {
+            let cell = &mut buf[(popup.x - 1, y)];
+            if theme::display_width(cell.symbol()) > 1 {
+                cell.set_symbol(" ");
+            }
+        }
+    }
     frame.render_widget(Clear, popup);
     frame.render_widget(Block::default().style(theme::modal_style()), popup);
     hit_map.register(popup, MouseTarget::ModalBody);
@@ -557,116 +567,177 @@ fn render_command_palette(
     full_area: Rect,
     query: &str,
     selected: usize,
-    lang: UiLanguage,
+    state: &AppState,
     hit_map: &mut HitMap,
 ) {
-    let popup = centered_rect(full_area, 72, 20);
+    use crate::action::SearchScope;
+    let lang = state.language;
+    let colors = theme::colors();
+    let palette = &state.palette;
+    let width = full_area.width.saturating_sub(4).min(98);
+    let mut popup = centered_rect(full_area, 100, 22);
+    popup.x += (popup.width - width) / 2;
+    popup.width = width;
+    // 缩短结果区时保留顶部锚点，鼠标仍在原来的搜索分类上。
+    popup.height = popup.height.min(9 + palette.len().clamp(1, 13) as u16);
     let inner = render_modal_shell(
         frame,
         popup,
-        t(
-            lang,
-            "命令面板 (Esc 关闭)",
-            "Command Palette (Esc to close)",
-        ),
-        theme::colors().accent,
+        t(lang, "命令面板", "Command palette"),
+        colors.accent,
         hit_map,
     );
-    if inner.height < 3 || inner.width < 10 {
+    if inner.height < 7 || inner.width < 20 {
         return;
     }
-
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .spacing(1)
-        .constraints([Constraint::Length(1), Constraint::Min(1)])
-        .split(inner);
-
-    let prompt = Line::from(vec![
-        Span::styled(format!(" {} ", icons::CHEVRON_RIGHT), theme::title_style()),
-        Span::styled(query, theme::primary_text_style()),
-        Span::styled("_", Style::default().fg(theme::colors().accent)),
-    ]);
+    let close = Rect::new(inner.right() - 7, popup.y, 7, 1);
+    frame.render_widget(Paragraph::new("[ Esc ]").style(theme::muted_style()), close);
+    hit_map.register(close, MouseTarget::ModalCancel);
+    let width = usize::from(inner.width);
+    let row = |n| Rect::new(inner.x, inner.y + n, inner.width, 1);
+    let selected = selected.min(palette.len().saturating_sub(1));
+    let position = format!(
+        " {} / {} ",
+        (selected + 1).min(palette.len()),
+        palette.len()
+    );
+    let query_width = width.saturating_sub(position.len() + 5);
+    let (text, style) = if query.is_empty() {
+        (
+            theme::truncate_display(
+                t(lang, "输入名称或设置键名", "Search by name or setting key"),
+                query_width,
+            ),
+            theme::muted_style(),
+        )
+    } else {
+        (
+            theme::input_tail(query, query_width),
+            theme::primary_text_style(),
+        )
+    };
+    let text = if query.is_empty() {
+        text
+    } else {
+        format!("{text}_")
+    };
     frame.render_widget(
-        Paragraph::new(prompt).style(theme::inner_card_style()),
-        chunks[0],
+        Paragraph::new(Line::from(vec![
+            Span::styled(format!(" {} ", icons::CHEVRON_RIGHT), theme::title_style()),
+            Span::styled(
+                theme::pad_left_display(&text, width.saturating_sub(position.len() + 3)),
+                style,
+            ),
+            Span::styled(position, theme::muted_style()),
+        ]))
+        .style(Style::default().bg(colors.bg_canvas)),
+        row(0),
     );
 
-    let list_area = chunks[1];
-    hit_map.register(list_area, MouseTarget::ModalScrollable);
-
-    let commands = AppState::filtered_commands(query);
-    if commands.is_empty() {
-        frame.render_widget(
-            Paragraph::new(Span::styled(
-                t(lang, "没有匹配的命令", "No matching commands"),
-                theme::muted_style(),
-            ))
-            .style(theme::modal_style()),
-            list_area,
-        );
-        return;
-    }
-
-    let height = usize::from(list_area.height);
-    let selected = selected.min(commands.len() - 1);
-    let start = if selected >= height {
-        selected + 1 - height
-    } else {
-        0
-    };
-
-    for (row_idx, (abs_idx, spec)) in commands
-        .into_iter()
-        .enumerate()
-        .skip(start)
-        .take(height)
-        .enumerate()
-    {
-        let row_rect = Rect::new(
-            list_area.x,
-            list_area.y + row_idx as u16,
-            list_area.width,
-            1,
-        );
-        let desc = i18n::command_description(spec.id, lang);
-        let is_sel = abs_idx == selected;
-        let bg = if is_sel {
-            theme::colors().bg_active_tint
-        } else {
-            theme::colors().bg_modal
-        };
-        let mut spans = Vec::new();
-        if is_sel {
-            spans.push(theme::accent_bar_span());
-            spans.push(Span::styled(
-                format!(" {} ", icons::ARROW_RIGHT),
-                Style::default().fg(theme::colors().accent).bg(bg),
-            ));
-        } else {
-            spans.push(Span::styled("   ", Style::default().bg(bg)));
+    let mut x = inner.x;
+    for (scope, title) in [
+        (SearchScope::All, t(lang, "全部", "All")),
+        (SearchScope::Commands, t(lang, "命令", "Commands")),
+        (SearchScope::Nodes, t(lang, "节点", "Nodes")),
+        (SearchScope::Profiles, t(lang, "订阅", "Profiles")),
+        (SearchScope::Settings, t(lang, "设置", "Settings")),
+    ] {
+        let w = (theme::display_width(title) as u16 + 2).min(inner.right().saturating_sub(x));
+        if w == 0 {
+            break;
         }
-        spans.push(Span::styled(
-            format!("{:<22} ", spec.name),
-            Style::default()
-                .fg(if is_sel {
-                    theme::colors().accent
-                } else {
-                    theme::colors().text_primary
-                })
-                .bg(bg)
-                .add_modifier(Modifier::BOLD),
-        ));
-        spans.push(Span::styled(
-            theme::truncate_display(desc, usize::from(list_area.width.saturating_sub(27))),
-            Style::default().fg(theme::colors().text_secondary).bg(bg),
-        ));
-        frame.render_widget(
-            Paragraph::new(Line::from(spans)).style(Style::default().bg(bg)),
-            row_rect,
-        );
-        hit_map.register(row_rect, MouseTarget::CommandPaletteRow(abs_idx));
+        let rect = Rect::new(x, row(2).y, w, 1);
+        let (label, style) = if palette.scope == scope {
+            (format!("[{title}]"), theme::pill_accent_style())
+        } else {
+            (format!(" {title} "), theme::secondary_text_style())
+        };
+        frame.render_widget(Paragraph::new(label).style(style), rect);
+        hit_map.register(rect, MouseTarget::CommandScope(scope));
+        x += w + u16::from(width >= 49);
     }
+    let area = Rect::new(inner.x, inner.y + 4, inner.width, inner.height - 6);
+    hit_map.register(area, MouseTarget::ModalScrollable);
+    let height = usize::from(area.height);
+    let start = selected
+        .saturating_sub(height / 2)
+        .min(palette.len().saturating_sub(height));
+    let category_w = if lang == UiLanguage::ZhCn { 7 } else { 9 };
+    let title_w = ((width - category_w - 4) / 2).min(24);
+    let detail_w = width - category_w - 4 - title_w;
+    for idx in start..(start + height).min(palette.len()) {
+        let Some(item) = palette.get(idx) else { break };
+        let active = idx == selected;
+        let rect = Rect::new(area.x, area.y + (idx - start) as u16, area.width, 1);
+        let (category, color) =
+            if item.recent.is_some() && query.is_empty() && palette.scope == SearchScope::All {
+                (t(lang, "最近", "Recent"), colors.warning)
+            } else {
+                let color = match item.scope {
+                    SearchScope::Profiles => colors.success,
+                    SearchScope::Nodes => colors.info,
+                    SearchScope::Settings => colors.accent,
+                    _ => colors.text_muted,
+                };
+                (item.category(lang), color)
+            };
+        let bg = if active {
+            colors.bg_active_tint
+        } else {
+            colors.bg_modal
+        };
+        let style = Style::default().bg(bg);
+        let name = if active {
+            style.fg(colors.accent).add_modifier(Modifier::BOLD)
+        } else {
+            style.fg(colors.text_primary)
+        };
+        let line = Line::from(vec![
+            Span::styled(if active { " > " } else { "   " }, name),
+            Span::styled(
+                theme::pad_left_display(category, category_w),
+                style.fg(color),
+            ),
+            Span::styled(theme::pad_left_display(&item.title, title_w), name),
+            Span::raw(" "),
+            Span::styled(
+                theme::truncate_display(&item.detail, detail_w),
+                style.fg(colors.text_secondary),
+            ),
+        ]);
+        frame.render_widget(Paragraph::new(line).style(style), rect);
+        hit_map.register(rect, MouseTarget::CommandPaletteRow(idx));
+    }
+    if palette.len() == 0 {
+        frame.render_widget(
+            Paragraph::new(t(
+                lang,
+                "未找到结果，按 Ctrl+U 清空或 Tab 切换分类",
+                "No matches. Ctrl+U clears, Tab changes scope.",
+            ))
+            .style(theme::muted_style()),
+            area,
+        );
+    }
+    let footer = t(
+        lang,
+        "Tab 切换分类    Enter 打开    Ctrl+U 清空    Esc 关闭",
+        "Tab category    Enter open    Ctrl+U clear    Esc close",
+    );
+    let compact = t(
+        lang,
+        "Tab 分类   Enter 打开   Esc 关闭",
+        "Tab category   Enter open   Esc close",
+    );
+    let hint = if width >= theme::display_width(footer) {
+        footer
+    } else {
+        compact
+    };
+    frame.render_widget(
+        Paragraph::new(hint).style(theme::muted_style()),
+        row(inner.height - 1),
+    );
 }
 
 fn render_help_modal(

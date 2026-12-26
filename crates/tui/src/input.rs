@@ -35,6 +35,13 @@ pub fn map_key_event(state: &AppState, key: KeyEvent) -> Action {
         return map_modal_key(modal, key);
     }
 
+    if key.modifiers.contains(KeyModifiers::CONTROL)
+        && matches!(key.code, KeyCode::Char('p' | 'P'))
+        && state.recording.is_none()
+    {
+        return Action::OpenCommandPalette;
+    }
+
     // 行内搜索输入模式。
     if state.is_searching() {
         return map_search_input_key(key);
@@ -58,7 +65,6 @@ pub fn map_key_event(state: &AppState, key: KeyEvent) -> Action {
     // Ctrl 组合全局快捷键。
     if key.modifiers.contains(KeyModifiers::CONTROL) {
         return match key.code {
-            KeyCode::Char('p') | KeyCode::Char('P') => Action::OpenCommandPalette,
             KeyCode::Char('u') | KeyCode::Char('U') => Action::PageUp,
             KeyCode::Char('d') | KeyCode::Char('D') => Action::PageDown,
             _ => Action::Noop,
@@ -110,6 +116,13 @@ pub fn map_key_event(state: &AppState, key: KeyEvent) -> Action {
 
 fn map_modal_key(modal: &ModalState, key: KeyEvent) -> Action {
     match modal {
+        ModalState::CommandPalette { .. }
+            if matches!(key.code, KeyCode::Tab | KeyCode::BackTab) =>
+        {
+            Action::CycleCommandScope(key.code == KeyCode::BackTab)
+        }
+        ModalState::CommandPalette { .. } if key.code == KeyCode::Home => Action::JumpTop,
+        ModalState::CommandPalette { .. } if key.code == KeyCode::End => Action::JumpBottom,
         ModalState::TrafficRankDetail { .. }
         | ModalState::GeoUrlEdit { .. }
         | ModalState::LogExport { .. }
@@ -676,6 +689,7 @@ pub fn map_mouse_event(
                 MouseTarget::ModalConfirm => Action::ModalConfirm,
                 MouseTarget::ModalCancel => Action::ModalCancel,
                 MouseTarget::CommandPaletteRow(idx) => Action::ModalSelectCommand(*idx),
+                MouseTarget::CommandScope(scope) => Action::FilterCommands(*scope),
                 MouseTarget::ImportNameInput => Action::SelectImportField(ImportField::Name),
                 MouseTarget::ImportSourceInput => Action::SelectImportField(ImportField::Source),
                 MouseTarget::DnsQueryInput(field) => Action::SelectDnsQueryField(*field),

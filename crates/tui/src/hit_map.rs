@@ -64,6 +64,7 @@ pub enum MouseTarget {
     ModalCancel,
     /// 命令面板候选项（按当前过滤后列表下标）。
     CommandPaletteRow(usize),
+    CommandScope(crate::action::SearchScope),
     /// 导入配置弹窗输入框切换。
     ImportNameInput,
     ImportSourceInput,

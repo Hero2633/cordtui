@@ -1,6 +1,8 @@
 //! TEA 状态机（`AppState`）与纯归约函数（`reduce` / `apply_backend_event`）。
 //! 本模块不做任何网络或终端 I/O，所有异步操作均以 `Vec<Effect>` 返回。
 
+mod palette;
+
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -641,6 +643,7 @@ pub struct AppState {
     pub sysproxy: SystemProxyStatus,
     pub capabilities: BackendCapabilities,
     pub modal: Option<ModalState>,
+    pub(crate) palette: palette::Palette,
     pub status: Option<StatusMessage>,
     pub terminal_size: (u16, u16),
     pub overview: OverviewState,
@@ -692,6 +695,7 @@ impl AppState {
             sysproxy: SystemProxyStatus::default(),
             capabilities,
             modal: None,
+            palette: Default::default(),
             status: Some(StatusMessage::info(t(
                 lang,
                 CONNECTING_STATUS_ZH,
@@ -1172,6 +1176,7 @@ impl AppState {
                 self.switch_tab(self.active_tab.prev(), &mut effects);
             }
             Action::OpenCommandPalette => {
+                self.open_palette();
                 self.modal = Some(ModalState::CommandPalette {
                     query: String::new(),
                     selected: 0,
@@ -1533,9 +1538,13 @@ impl AppState {
                     *focus = field;
                 }
             }
+            Action::FilterCommands(scope) => self.set_command_scope(scope),
+            Action::CycleCommandScope(back) => {
+                self.set_command_scope(self.palette.next_scope(back))
+            }
             Action::ModalSelectCommand(index) => {
-                if let Some(ModalState::CommandPalette { query, selected }) = &mut self.modal {
-                    let count = Self::filtered_commands(query).len();
+                if let Some(ModalState::CommandPalette { selected, .. }) = &mut self.modal {
+                    let count = self.palette.len();
                     if index < count {
                         *selected = index;
                         self.confirm_modal(&mut effects);
@@ -2140,14 +2149,31 @@ impl AppState {
                     effects.push(Effect::CloseConnection { id });
                 }
             }
-            Action::RequestCloseAllConnections if self.connections.showing_closed() => {}
+            Action::RequestCloseAllConnections if self.connections.showing_closed() => {
+                self.status = Some(StatusMessage::warning(t(
+                    lang,
+                    "历史记录只读，请在请求页检查活跃连接",
+                    "History is read-only. Check live connections on Requests.",
+                )));
+            }
             Action::RequestCloseAllConnections => {
                 let count = self.connections.snapshot.connections.len();
                 self.modal = Some(ModalState::Confirm {
                     title: t(lang, "断开全部连接", "Close All Connections").into(),
-                    message: match lang {
-                        UiLanguage::ZhCn => format!("确认断开全部 {count} 条活跃连接？"),
-                        UiLanguage::EnUs => format!("Close all {count} active connections?"),
+                    message: if matches!(self.active_tab, Tab::Dashboard | Tab::Requests)
+                        && !self.connections.paused
+                    {
+                        match lang {
+                            UiLanguage::ZhCn => format!("确认断开全部 {count} 条活跃连接？"),
+                            UiLanguage::EnUs => format!("Close all {count} active connections?"),
+                        }
+                    } else {
+                        t(
+                            lang,
+                            "确认断开全部活跃连接？",
+                            "Close all active connections?",
+                        )
+                        .into()
                     },
                     action: ConfirmAction::CloseAllConnections,
                     focus_confirm: false,
@@ -3100,6 +3126,9 @@ impl AppState {
             Action::Scroll { region, delta } => {
                 self.apply_scroll(region, delta);
             }
+        }
+        if !matches!(self.modal, Some(ModalState::CommandPalette { .. })) {
+            self.palette.close();
         }
         if self.language != lang
             || self.preferences.show_region_code != self.overview.show_region_code
@@ -5841,6 +5870,7 @@ impl AppState {
             match modal {
                 ModalState::CommandPalette { query, selected } => {
                     query.push(ch);
+                    self.palette.filter(query);
                     *selected = 0;
                 }
                 ModalState::ImportProfile {
@@ -6010,6 +6040,7 @@ impl AppState {
             match modal {
                 ModalState::CommandPalette { query, selected } => {
                     query.pop();
+                    self.palette.filter(query);
                     *selected = 0;
                 }
                 ModalState::ImportProfile {
@@ -6143,6 +6174,7 @@ impl AppState {
             match modal {
                 ModalState::CommandPalette { query, selected } => {
                     query.clear();
+                    self.palette.filter(query);
                     *selected = 0;
                 }
                 ModalState::ImportProfile {
@@ -6272,8 +6304,8 @@ impl AppState {
     fn move_cursor(&mut self, delta: isize) {
         if let Some(modal) = &mut self.modal {
             match modal {
-                ModalState::CommandPalette { query, selected } => {
-                    let count = Self::filtered_commands(query).len();
+                ModalState::CommandPalette { selected, .. } => {
+                    let count = self.palette.len();
                     shift_index(selected, count, delta);
                 }
                 ModalState::Help { scroll }
@@ -6550,8 +6582,8 @@ impl AppState {
     fn jump_cursor(&mut self, top: bool) {
         if let Some(modal) = &mut self.modal {
             match modal {
-                ModalState::CommandPalette { query, selected } => {
-                    let count = Self::filtered_commands(query).len();
+                ModalState::CommandPalette { selected, .. } => {
+                    let count = self.palette.len();
                     *selected = if top || count == 0 { 0 } else { count - 1 };
                 }
                 ModalState::Help { scroll }
@@ -7489,15 +7521,7 @@ impl AppState {
                 }
                 self.modal = None;
             }
-            ModalState::CommandPalette { query, selected } => {
-                let items = Self::filtered_commands(&query);
-                let Some(spec) = items.get(selected).copied() else {
-                    self.modal = None;
-                    return;
-                };
-                self.modal = None;
-                self.execute_command(spec.id, effects);
-            }
+            ModalState::CommandPalette { selected, .. } => self.activate_result(selected, effects),
             ModalState::Confirm { action, .. } => {
                 self.modal = None;
                 match action {
@@ -8247,18 +8271,8 @@ impl AppState {
                 )));
                 effects.push(Effect::UpdateGeo);
             }
-            CommandId::ConnectionsCloseAll if self.connections.showing_closed() => {}
             CommandId::ConnectionsCloseAll => {
-                let count = self.connections.snapshot.connections.len();
-                self.modal = Some(ModalState::Confirm {
-                    title: t(lang, "断开全部连接", "Close All Connections").into(),
-                    message: match lang {
-                        UiLanguage::ZhCn => format!("确认断开全部 {count} 条活跃连接？"),
-                        UiLanguage::EnUs => format!("Close all {count} active connections?"),
-                    },
-                    action: ConfirmAction::CloseAllConnections,
-                    focus_confirm: false,
-                });
+                effects.extend(self.reduce(Action::RequestCloseAllConnections));
             }
             CommandId::LangZh => {
                 self.language = UiLanguage::ZhCn;

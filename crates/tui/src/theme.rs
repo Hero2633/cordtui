@@ -562,6 +562,18 @@ pub fn display_width(text: &str) -> usize {
     width
 }
 
+/// 单行编辑始终保留插入点前的字符，避免在双宽字符中间截断。
+pub(crate) fn input_tail(text: &str, width: usize) -> String {
+    let mut used = 0;
+    for (pos, ch) in text.char_indices().rev() {
+        used += char_display_width(ch);
+        if used > width {
+            return text[pos + ch.len_utf8()..].to_owned();
+        }
+    }
+    text.to_owned()
+}
+
 /// 按终端显示列宽安全截断字符串并附加纯 ASCII `..`（避免 `…` 在部分 CJK 终端变宽）。
 pub fn truncate_display(text: &str, max_cols: usize) -> String {
     if max_cols == 0 {

@@ -98,7 +98,9 @@
 
 ## 四、命令面板内置指令（`Ctrl+P` / `:`）
 
-支持英文、中文与拼音子串模糊匹配（完整定义见 `crates/tui/src/action.rs` `COMMAND_SPECS`）：
+每次打开默认搜索全部分类。Tab 与 Shift+Tab 或点击标签切换命令、节点、订阅、设置。上/下方向键、Ctrl+P / Ctrl+N、滚轮移动焦点，Home / End 跳到首尾。Ctrl+U 清空，Enter 或点击打开，Esc 关闭。最近五项只在本次会话中保留。节点和订阅搜索只定位，再按 Enter 才会切换。
+
+内置命令支持英文、中文与拼音子串模糊匹配（完整定义见 `crates/tui/src/action.rs` `COMMAND_SPECS`）：
 - **页面跳转**：`requests`、`traffic`、`logs`、`dns`、`dns query`
 - **代理模式**：`mode rule` / `mode global` / `mode direct`
 - **TUN 与系统代理**：`tun on` / `tun off` / `tun toggle`、`sysproxy on` / `sysproxy off` / `sysproxy toggle`

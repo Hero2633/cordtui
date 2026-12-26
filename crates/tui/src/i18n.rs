@@ -194,14 +194,14 @@ pub fn log_level_label(level: LogLevel) -> &'static str {
 
 pub fn command_description(id: CommandId, lang: UiLanguage) -> &'static str {
     match (id, lang) {
-        (CommandId::GoRequests, UiLanguage::ZhCn) => "打开请求工作台（实时连接 / DNS / 热点主机）",
-        (CommandId::GoTraffic, UiLanguage::ZhCn) => "打开流量统计大屏（日/周/月与三榜排行）",
+        (CommandId::GoRequests, UiLanguage::ZhCn) => "连接、历史与 DNS",
+        (CommandId::GoTraffic, UiLanguage::ZhCn) => "流量趋势与排行",
         (CommandId::CopyEnv, lang) => t(lang, "显示终端代理环境变量", "Show proxy exports"),
         (CommandId::About, lang) => t(lang, "关于与版本检查", "About and updates"),
         (CommandId::General, lang) => t(lang, "常规设置", "General settings"),
-        (CommandId::GoLogs, UiLanguage::ZhCn) => "打开工具 -> 核心 -> 运行日志（按需订阅）",
-        (CommandId::GoDns, UiLanguage::ZhCn) => "打开工具 -> 核心 -> DNS 面板",
-        (CommandId::DnsQueryModal, UiLanguage::ZhCn) => "发起实时 DNS 解析查询（A / AAAA）",
+        (CommandId::GoLogs, UiLanguage::ZhCn) => "实时运行日志",
+        (CommandId::GoDns, UiLanguage::ZhCn) => "DNS 记录与配置",
+        (CommandId::DnsQueryModal, UiLanguage::ZhCn) => "查询 A / AAAA 记录",
         (CommandId::ModeRule, UiLanguage::ZhCn) => "切换出站模式为规则（Rule）",
         (CommandId::ModeGlobal, UiLanguage::ZhCn) => "切换出站模式为全局（Global）",
         (CommandId::ModeDirect, UiLanguage::ZhCn) => "切换出站模式为直连（Direct）",
@@ -221,19 +221,17 @@ pub fn command_description(id: CommandId, lang: UiLanguage) -> &'static str {
         (CommandId::LangZh, UiLanguage::ZhCn) => "切换界面语言为简体中文",
         (CommandId::LangEn, UiLanguage::ZhCn) => "切换界面语言为 English",
         (CommandId::LangToggle, UiLanguage::ZhCn) => "在中英文界面之间即时切换",
-        (CommandId::ProbeRefresh, UiLanguage::ZhCn) => "立即刷新出口 IP 与 2x2 服务延迟探针",
+        (CommandId::ProbeRefresh, UiLanguage::ZhCn) => "刷新出口和服务延迟",
         (CommandId::Quit, UiLanguage::ZhCn) => "退出 cordtui（后台内核保持运行）",
 
-        (CommandId::GoRequests, UiLanguage::EnUs) => {
-            "Open Requests workbench (Conns / DNS / Hosts)"
-        }
-        (CommandId::GoTraffic, UiLanguage::EnUs) => "Open Traffic statistics (Day/Week/Month)",
-        (CommandId::GoLogs, UiLanguage::EnUs) => "Open Tools -> Core -> Logs (on-demand)",
-        (CommandId::GoDns, UiLanguage::EnUs) => "Open Tools -> Core -> DNS panel",
-        (CommandId::DnsQueryModal, UiLanguage::EnUs) => "Run interactive DNS lookup (A / AAAA)",
-        (CommandId::ModeRule, UiLanguage::EnUs) => "Switch outbound mode to Rule",
-        (CommandId::ModeGlobal, UiLanguage::EnUs) => "Switch outbound mode to Global",
-        (CommandId::ModeDirect, UiLanguage::EnUs) => "Switch outbound mode to Direct",
+        (CommandId::GoRequests, UiLanguage::EnUs) => "Connections and DNS",
+        (CommandId::GoTraffic, UiLanguage::EnUs) => "Usage and rankings",
+        (CommandId::GoLogs, UiLanguage::EnUs) => "Live core logs",
+        (CommandId::GoDns, UiLanguage::EnUs) => "DNS activity",
+        (CommandId::DnsQueryModal, UiLanguage::EnUs) => "Lookup A / AAAA",
+        (CommandId::ModeRule, UiLanguage::EnUs) => "Use rules",
+        (CommandId::ModeGlobal, UiLanguage::EnUs) => "Global proxy",
+        (CommandId::ModeDirect, UiLanguage::EnUs) => "Direct routing",
         (CommandId::TunOn, UiLanguage::EnUs) => "Enable TUN virtual interface",
         (CommandId::TunOff, UiLanguage::EnUs) => "Disable TUN virtual interface",
         (CommandId::TunToggle, UiLanguage::EnUs) => "Toggle TUN virtual interface",
@@ -252,7 +250,7 @@ pub fn command_description(id: CommandId, lang: UiLanguage) -> &'static str {
         (CommandId::LangZh, UiLanguage::EnUs) => "Switch UI language to Simplified Chinese",
         (CommandId::LangEn, UiLanguage::EnUs) => "Switch UI language to English",
         (CommandId::LangToggle, UiLanguage::EnUs) => "Toggle UI language (Zh/En)",
-        (CommandId::ProbeRefresh, UiLanguage::EnUs) => "Refresh exit IP and 2x2 service probes",
+        (CommandId::ProbeRefresh, UiLanguage::EnUs) => "Probe exit and services",
         (CommandId::Quit, UiLanguage::EnUs) => "Exit cordtui (keeps core running)",
     }
 }
