@@ -3762,7 +3762,7 @@ async fn proxy_view_survives_a_burst_of_keys_and_immediate_quit() {
     use cordtui_tui::{ProxiesLayout, ProxiesViewMode, ProxyCardSize, preferences::Preferences};
     static SAVED: std::sync::Mutex<Option<Preferences>> = std::sync::Mutex::new(None);
     let config = TuiConfig {
-        persist: Some(|prefs| {
+        persist: Some(|_, prefs| {
             SAVED.lock().unwrap().replace(prefs.clone());
             Ok(())
         }),

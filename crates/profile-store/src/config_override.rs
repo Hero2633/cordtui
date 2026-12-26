@@ -6,12 +6,13 @@
 //! - 始终剥离外部控制器键（`external-controller*`、`secret`），防止意外暴露未鉴权控制端口；
 //! - 拒绝符号链接并采用原子落盘。
 
+use crate::StorePaths;
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use cordtui_domain::{
-    ConfigOverrides, DnsOverrides, GeneralOverrides, NetworkOverrides, NtpOverrides,
-    SnifferOverrides, TunOverrides, validate_port_conflicts,
+    BackendError, ConfigOverrides, DnsOverrides, GeneralOverrides, GeneralPatch, NetworkOverrides,
+    NtpOverrides, SnifferOverrides, TunOverrides, validate_port_conflicts,
 };
 use serde_yaml_ng::{Mapping, Value};
 
@@ -251,6 +252,85 @@ pub fn import_provider_yaml(
     let yaml =
         serde_yaml_ng::to_string(&root).map_err(|_| invalid("cannot serialize providers"))?;
     write_raw_overrides_yaml_file(config_dir, &yaml)
+}
+
+/// 对快捷操作只写本次变更的键，避免把继承值或其它未识别的 YAML 节转成永久覆写。
+fn patch_yaml(raw: Option<&str>, patch: &GeneralPatch) -> Result<String, ProfileStoreError> {
+    let mut root = parse_root_mapping(raw)?;
+    let mut delta = Mapping::new();
+    set_opt_str(&mut delta, "mode", patch.mode.map(|v| v.as_str()));
+    set_opt_str(&mut delta, "log-level", patch.log_level.map(|v| v.as_str()));
+    set_opt_u16(&mut delta, "mixed-port", patch.mixed_port);
+    set_opt_bool(&mut delta, "allow-lan", patch.allow_lan);
+    set_opt_bool(&mut delta, "tcp-concurrent", patch.tcp_concurrent);
+    set_opt_bool(&mut delta, "ipv6", patch.ipv6);
+    set_opt_str(
+        &mut delta,
+        "find-process-mode",
+        patch.find_process_mode.as_deref(),
+    );
+    set_opt_str(&mut delta, "bind-address", patch.bind_address.as_deref());
+    set_opt_str_list(
+        &mut delta,
+        "lan-allowed-ips",
+        patch.lan_allowed_ips.as_deref(),
+    );
+    set_opt_str_list(
+        &mut delta,
+        "lan-disallowed-ips",
+        patch.lan_disallowed_ips.as_deref(),
+    );
+    if let Some(tun) = &patch.tun {
+        apply_section(&mut delta, "tun", |m| {
+            set_opt_bool(m, "enable", tun.enable);
+            set_opt_bool(m, "auto-route", tun.auto_route);
+            set_opt_str(m, "device", tun.device.as_deref());
+        });
+    }
+    strip_controller_keys(&mut root);
+    let mut merged = Value::Mapping(root);
+    crate::merge::deep_merge_yaml(&mut merged, Value::Mapping(delta));
+    let yaml = serde_yaml_ng::to_string(&merged).map_err(|e| ProfileStoreError::InvalidYaml {
+        message: e.to_string(),
+    })?;
+    let conflicts = validate_port_conflicts(&parse_config_overrides_yaml(Some(&yaml))?.general);
+    if !conflicts.is_empty() {
+        return Err(ProfileStoreError::InvalidInput {
+            message: conflicts.join(", "),
+        });
+    }
+    Ok(yaml)
+}
+
+/// 调用方持有配置事务。只修改上次生效文件的相应字段，不能顺带激活尚未应用的扩展。
+pub async fn persist_general_patch(
+    paths: StorePaths,
+    validator: PathBuf,
+    patch: GeneralPatch,
+) -> Result<ConfigOverrides, BackendError> {
+    let (saved, active) = tokio::task::spawn_blocking(move || -> Result<_, ProfileStoreError> {
+        let dir = &paths.config_dir;
+        let raw = read_optional_string_no_symlink(dir, &paths.overrides_path())?;
+        let updated = patch_yaml(raw.as_deref(), &patch)?;
+        let active = read_optional_string_no_symlink(dir, &paths.active_config_path)?;
+        if let Some(raw) = &active {
+            let applied = patch_yaml(Some(raw), &patch)?;
+            atomic_write_no_symlink(dir, &paths.active_config_path, applied.as_bytes())?;
+        }
+        atomic_write_no_symlink(dir, &paths.overrides_path(), updated.as_bytes())?;
+        Ok((
+            parse_config_overrides_yaml(Some(&updated))?,
+            active.map(|_| paths.active_config_path),
+        ))
+    })
+    .await
+    .map_err(|_| BackendError::Internal {
+        message: "configuration write task failed".into(),
+    })??;
+    if let Some(active) = active {
+        crate::validator::run_concord_validate(&validator, &active).await?;
+    }
+    Ok(saved)
 }
 
 fn parse_root_mapping(raw_override: Option<&str>) -> Result<Mapping, ProfileStoreError> {

@@ -159,6 +159,23 @@ impl ProfileStore for DaemonProfileStore {
         }
     }
 
+    async fn activate_profile(
+        &self,
+        id: &str,
+        _backend: &dyn cordtui_domain::CoreBackend,
+    ) -> Result<(ConfigReloadSource, ProfileValidationReport), BackendError> {
+        match exchange_unary(
+            &self.socket_path,
+            self.slow_request_timeout,
+            CtlRequest::ProfileActivate { id: id.to_owned() },
+        )
+        .await?
+        {
+            CtlResponse::ActiveConfig { source, report } => Ok((source, report)),
+            other => Err(unexpected_response("ActiveConfig", &other)),
+        }
+    }
+
     async fn update_profile_meta(
         &self,
         id: &str,

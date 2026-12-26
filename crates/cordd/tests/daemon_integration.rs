@@ -68,6 +68,7 @@ where
         .expect("mock concord initiator handshake");
 
     let mut next_sub: u64 = 1;
+    let mut engine = "created";
     let mut log_req_id: Option<u64> = None;
     let mut general_seq: u64 = 10;
 
@@ -138,10 +139,12 @@ where
                 json!({ "jsonrpc": "2.0", "id": id, "result": {} })
             }
             "engine.start" => {
+                engine = "running";
                 stats.start_calls.fetch_add(1, Ordering::SeqCst);
                 json!({ "jsonrpc": "2.0", "id": id, "result": {} })
             }
             "engine.stop" => {
+                engine = "configured";
                 stats.stop_calls.fetch_add(1, Ordering::SeqCst);
                 json!({ "jsonrpc": "2.0", "id": id, "result": {} })
             }
@@ -153,7 +156,7 @@ where
                     "id": id,
                     "result": {
                         "sub": sub,
-                        "snapshot": { "state": "running", "faults": [] }
+                        "snapshot": { "state": engine, "faults": [] }
                     }
                 })
             }
@@ -599,6 +602,18 @@ async fn end_to_end_handshake_bootstrap_resync_multiclient_streams_and_ledger_pe
     assert_eq!(rt.backend_mode, "daemon");
     assert_eq!(rt.started_at_unix, Some(1_700_000_000));
     assert_eq!(rt.engine_state, "running");
+    let patch = cordtui_domain::GeneralPatch {
+        tun: Some(cordtui_domain::TunPatch {
+            enable: Some(true),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    assert!(matches!(
+        hub.handle_request(CtlRequest::PatchGeneral { patch }).await,
+        CtlResponse::Error(cordtui_domain::CtlError::Rejected {code: Some(code), ..}) if code == "no_active_profile"
+    ));
+    assert!(!paths.store.overrides_path().exists());
     assert!(rt.capabilities.supports_engine_control);
     assert!(
         rt.config_seq >= 20,
@@ -616,7 +631,7 @@ async fn end_to_end_handshake_bootstrap_resync_multiclient_streams_and_ledger_pe
     else {
         panic!("expected RuntimeInfo after StopEngine");
     };
-    assert_eq!(rt_stopped.engine_state, "stopped");
+    assert_eq!(rt_stopped.engine_state, "configured");
     assert_eq!(rt_stopped.started_at_unix, None);
 
     let CtlResponse::Ack = send_rpc(&mut c1, 103, CtlRequest::StartEngine).await else {
@@ -822,6 +837,30 @@ async fn end_to_end_handshake_bootstrap_resync_multiclient_streams_and_ledger_pe
         .expect("expected upstream log.watch to receive $/cancel after last subscriber left");
     assert!(stats.log_watch_cancelled.load(Ordering::SeqCst));
     assert_eq!(hub.active_log_subscribers(LogLevel::Info), 0);
+
+    for node in [Some("sample-exit".to_string()), None] {
+        let response = hub
+            .handle_request(CtlRequest::SetTailnetExitNode { node: node.clone() })
+            .await;
+        assert!(matches!(response, CtlResponse::Ack));
+        let saved = cordtui_cordd::tailnet::PersistentTailnetStore::load_or_default(
+            paths.store.state_dir.join("tailnet.json"),
+        );
+        assert_eq!(saved.public_config().exit_node, node.unwrap_or_default());
+    }
+    let (first, second) = tokio::join!(
+        hub.handle_request(CtlRequest::ChangeDaemonSetting {
+            change: cordtui_domain::DaemonSetting::SubscriptionInterval(3600)
+        }),
+        hub.handle_request(CtlRequest::ChangeDaemonSetting {
+            change: cordtui_domain::DaemonSetting::GeoAutoUpdate(true)
+        })
+    );
+    assert!(matches!(first, CtlResponse::DaemonSettings(_)));
+    assert!(matches!(second, CtlResponse::DaemonSettings(_)));
+    let restored = PersistentSettings::load_or_default(paths.settings_path.clone(), 0).get();
+    assert!(restored.geo_auto_update);
+    assert_eq!(restored.subscription_update_interval_secs, 3600);
 
     // 5. 验证 24h TrafficLedger 原子落盘与重启后恢复查询
     let CtlResponse::TrafficReport(before_restart) = send_rpc(
@@ -1400,6 +1439,7 @@ async fn config_overrides_rpc_persists_losslessly_and_returns_reload_warning_wit
     // 原始 YAML 保存自动剥离外部控制器键
     let CtlResponse::ConfigOverrideSaved(raw_saved) = hub
         .handle_request(CtlRequest::SaveRawOverridesYaml {
+            expected: None,
             raw_yaml: "mixed-port: 7891\nexternal-controller: 0.0.0.0:9090\nsecret: s3cr3t\n"
                 .into(),
         })
@@ -1408,6 +1448,22 @@ async fn config_overrides_rpc_persists_losslessly_and_returns_reload_warning_wit
         panic!("expected ConfigOverrideSaved for raw yaml");
     };
     assert_eq!(raw_saved.overrides.general.mixed_port, Some(7891));
+    let stale = CtlRequest::SaveRawOverridesYaml {
+        expected: Some(String::new()),
+        raw_yaml: "mixed-port: 9999\n".into(),
+    };
+    assert!(matches!(
+        hub.handle_request(stale).await,
+        CtlResponse::Error(cordtui_domain::CtlError::Rejected {
+            status: Some(409),
+            ..
+        })
+    ));
+    assert!(
+        matches!(hub.handle_request(CtlRequest::GetConfigOverrides).await,
+            CtlResponse::ConfigOverrides(cfg) if cfg.general.mixed_port == Some(7891)
+        )
+    );
     assert!(!raw_saved.overrides.raw_yaml.contains("external-controller"));
     assert!(!raw_saved.overrides.raw_yaml.contains("s3cr3t"));
 

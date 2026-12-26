@@ -87,7 +87,21 @@ pub async fn run(cli: Cli) -> Result<()> {
         {
             let ctx = SysProxyContext::from_process(None);
             let mut stdout = std::io::stdout();
-            return commands::execute_sysproxy_command(action, &ctx, None, &mut stdout).await;
+            // 保留离线操作，成功改写本地代理后只做一次有时限的通知。
+            let backend = load_config_with_env(
+                &cli,
+                &EnvVars::from_process(),
+                Some(Path::new(SYSTEM_APP_CONFIG_PATH)),
+            )
+            .ok()
+            .map(|config| DaemonBackend::new(config.to_daemon_backend_config()));
+            return commands::execute_sysproxy_command(
+                action,
+                &ctx,
+                backend.as_ref().map(|b| b as &dyn CoreBackend),
+                &mut stdout,
+            )
+            .await;
         }
         Some(Command::ProxyEnv { port, unset }) if *unset || port.is_some() => {
             let ctx = SysProxyContext::from_process(None);

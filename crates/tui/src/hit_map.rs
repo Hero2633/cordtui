@@ -274,6 +274,7 @@ pub enum MouseTarget {
     ToolsDnsTab(DnsTab),
     ToolsOverrideRow(usize),
     ToolsOverrideSaveButton,
+    ToolsOverrideReloadButton,
     ToolsOverrideResetButton,
     ToolsOverrideYamlButton,
 }

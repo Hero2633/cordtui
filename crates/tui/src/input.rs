@@ -77,6 +77,7 @@ pub fn map_key_event(state: &AppState, key: KeyEvent) -> Action {
         KeyCode::Char(':') => return Action::OpenCommandPalette,
         KeyCode::Char('?') => return Action::ToggleHelpModal,
         KeyCode::Char('m') => return Action::CycleMode,
+        KeyCode::Char('R') if is_override_editor_active(state) => return Action::ReloadOverrides,
         KeyCode::Char('r') if !is_override_editor_active(state) => {
             return Action::RefreshCurrentView;
         }
@@ -928,6 +929,7 @@ pub fn map_mouse_event(
                     activate: true,
                 },
                 MouseTarget::ToolsOverrideSaveButton => Action::SaveConfigOverrides,
+                MouseTarget::ToolsOverrideReloadButton => Action::ReloadOverrides,
                 MouseTarget::ToolsOverrideResetButton => Action::ResetSelectedOverride,
                 MouseTarget::ToolsOverrideYamlButton => Action::OpenOverridesYamlModal,
                 MouseTarget::ScrollArea(_) => Action::Noop,

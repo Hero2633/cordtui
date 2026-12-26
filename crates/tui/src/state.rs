@@ -6,14 +6,14 @@ use std::path::PathBuf;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use cordtui_domain::{
-    AgeKeyPatch, AuthKeyUpdate, BackendCapabilities, BackupExportRequest, BackupRestoreRequest,
-    BackupScope, CaptureOverview, ConfigOverrides, ConfigReloadSource, ConnectionItem,
-    ConnectionSnapshot, ConnectionSortField, CoreMemoryDetail, CoreRuntimeInfo, CoreVersion,
-    DaemonSettings, DnsQueryRecord, ExitIpInfo, GeneralConfig, GeneralPatch, GeoAssetKind,
-    GeoStatus, LogEntry, LogLevel, MemorySample, MitmBodyPreview, MitmConfig, MitmExchangeDetail,
-    MitmExchangeSummary, MitmModuleStatus, MitmScriptRunResult, MitmStatus, MitmTrustCheck,
-    MitmValidationIssue, ProfileEntry, ProfilePatch, ProviderCatalog, ProviderItem, ProxyCatalog,
-    ProxyMemberView, ProxySortOrder, RestoreStrategy, RuleItem, ServiceProbeResult,
+    AgeKeyPatch, AuthKeyUpdate, BackendCapabilities, BackendError, BackupExportRequest,
+    BackupRestoreRequest, BackupScope, CaptureOverview, ConfigOverrides, ConfigReloadSource,
+    ConnectionItem, ConnectionSnapshot, ConnectionSortField, CoreMemoryDetail, CoreRuntimeInfo,
+    CoreVersion, DaemonSettings, DnsQueryRecord, ExitIpInfo, GeneralConfig, GeneralPatch,
+    GeoAssetKind, GeoStatus, LogEntry, LogLevel, MemorySample, MitmBodyPreview, MitmConfig,
+    MitmExchangeDetail, MitmExchangeSummary, MitmModuleStatus, MitmScriptRunResult, MitmStatus,
+    MitmTrustCheck, MitmValidationIssue, ProfileEntry, ProfilePatch, ProviderCatalog, ProviderItem,
+    ProxyCatalog, ProxyMemberView, ProxySortOrder, RestoreStrategy, RuleItem, ServiceProbeResult,
     ServiceProbeTarget, StreamEvent, SystemProxyStatus, TailnetConfig, TailnetConfigUpdate,
     TailnetInboundPorts, TailnetPingResult, TailnetStatus, TrafficRange, TrafficSample,
     TrafficStatsReport, TunPatch, TunnelMode, UiLanguage, parse_tailnet_port_list,
@@ -138,6 +138,7 @@ impl OverviewState {
             })
             .collect();
         Self {
+            show_region_code: config.preferences.show_region_code,
             app_memory_bytes: theme::read_self_rss_bytes(),
             exit_ip_probing: config.probe_exit_ip,
             service_probes,
@@ -1885,6 +1886,7 @@ impl AppState {
                         .map(|m| m.to_string())
                         .unwrap_or_default();
                     self.modal = Some(ModalState::EditProfile {
+                        original: Box::new(entry.clone()),
                         id: entry.id.clone(),
                         name: entry.name.clone(),
                         source_url: entry.source_url.clone().unwrap_or_default(),
@@ -2404,7 +2406,9 @@ impl AppState {
                         "Disabling Geo auto-update...",
                     )
                 }));
-                effects.push(Effect::SetDaemonSettings(settings));
+                effects.push(Effect::ChangeDaemonSetting(
+                    cordtui_domain::DaemonSetting::GeoAutoUpdate(settings.geo_auto_update),
+                ));
             }
             Action::CycleGeoUpdateInterval => {
                 const PRESETS: [u32; 6] = [6, 12, 24, 48, 72, 168];
@@ -2422,7 +2426,9 @@ impl AppState {
                     UiLanguage::ZhCn => format!("正在设置 Geo 更新间隔为 {next} 小时..."),
                     UiLanguage::EnUs => format!("Setting Geo update interval to {next}h..."),
                 }));
-                effects.push(Effect::SetDaemonSettings(settings));
+                effects.push(Effect::ChangeDaemonSetting(
+                    cordtui_domain::DaemonSetting::GeoInterval(next),
+                ));
             }
             Action::OpenGeoUrlEdit(kind) => {
                 let current = self
@@ -2924,16 +2930,14 @@ impl AppState {
                 effects.push(Effect::SaveMitmConfig(self.mitm_config.clone()));
             }
             Action::SetSubscriptionUpdateInterval(secs) => {
-                let settings = DaemonSettings {
-                    subscription_update_interval_secs: secs,
-                    ..self.daemon_settings
-                };
                 self.status = Some(StatusMessage::info(t(
                     lang,
                     "正在保存订阅自动更新间隔...",
                     "Saving subscription auto-update interval...",
                 )));
-                effects.push(Effect::SetDaemonSettings(settings));
+                effects.push(Effect::ChangeDaemonSetting(
+                    cordtui_domain::DaemonSetting::SubscriptionInterval(secs),
+                ));
             }
             Action::OpenUpdateIntervalModal => {
                 let current_secs = self.daemon_settings.subscription_update_interval_secs;
@@ -3048,6 +3052,25 @@ impl AppState {
             Action::ResetSelectedOverride => {
                 self.reset_selected_override_field();
             }
+            Action::ReloadOverrides => {
+                if !self.tools.config_overrides_saving {
+                    if self.tools.config_overrides_dirty {
+                        self.modal = Some(ModalState::Confirm {
+                            title: t(lang, "放弃未保存的修改？", "Discard unsaved edits?").into(),
+                            message: t(
+                                lang,
+                                "从磁盘重新加载覆写，丢弃当前表单修改。",
+                                "Reload overrides from disk and discard edits in this form.",
+                            )
+                            .into(),
+                            action: ConfirmAction::DiscardOverrides,
+                            focus_confirm: false,
+                        });
+                    } else {
+                        effects.push(Effect::LoadConfigOverrides);
+                    }
+                }
+            }
             Action::SaveConfigOverrides => {
                 self.request_save_config_overrides(&mut effects);
             }
@@ -3077,6 +3100,15 @@ impl AppState {
             Action::Scroll { region, delta } => {
                 self.apply_scroll(region, delta);
             }
+        }
+        if self.language != lang
+            || self.preferences.show_region_code != self.overview.show_region_code
+        {
+            if self.language != lang {
+                self.preferences.language = Some(self.language);
+            }
+            self.preferences.show_region_code = self.overview.show_region_code;
+            effects.push(Effect::Persist(self.preferences.clone()));
         }
         let p = &mut self.preferences.proxies;
         let view = &self.proxies;
@@ -3738,10 +3770,10 @@ impl AppState {
             if entry.active {
                 msg.push_str(match lang {
                     UiLanguage::ZhCn => {
-                        "\n[!] 该配置当前处于激活状态，删除后运行中内核将保持旧配置直至激活其他配置。"
+                        "\n[!] 该配置当前处于激活状态，删除后旧配置只保留到内核进程重启或切换配置。"
                     }
                     UiLanguage::EnUs => {
-                        "\n[!] This profile is currently active; core keeps the running config until another is activated."
+                        "\n[!] The running profile stays in memory until the core process restarts or you switch profiles."
                     }
                 });
             }
@@ -3811,6 +3843,24 @@ impl AppState {
         let mut effects = Vec::new();
         let lang = self.language;
         match event {
+            BackendEvent::ConfigChanged => {
+                effects.push(Effect::RefreshConfig);
+                if self.active_tab == Tab::Tools
+                    && !self.tools.config_overrides_dirty
+                    && !self.tools.config_overrides_saving
+                    && self.modal.is_none()
+                {
+                    effects.push(Effect::LoadConfigOverrides);
+                }
+            }
+            BackendEvent::ControlQueueFull => {
+                self.tools.config_overrides_saving = false;
+                self.status = Some(StatusMessage::error(t(
+                    lang,
+                    "操作过多，本次未提交。请稍后重试",
+                    "Too many changes. This operation was not submitted. Retry shortly.",
+                )));
+            }
             BackendEvent::ReleaseChecked(result) => {
                 self.release_status = result.unwrap_or_else(|err| err);
             }
@@ -3833,7 +3883,14 @@ impl AppState {
                 }));
             }
             BackendEvent::GeneralLoaded(Ok(general)) => {
+                let route_changed = self.connected
+                    && (self.general.mode != general.mode
+                        || self.general.mixed_port != general.mixed_port
+                        || self.general.tun != general.tun);
                 self.general = general;
+                if route_changed {
+                    self.route_changed(&mut effects);
+                }
                 self.mark_connected();
             }
             BackendEvent::GeneralLoaded(Err(err)) => {
@@ -3853,6 +3910,15 @@ impl AppState {
                         lang,
                         "配置已更新",
                         "Configuration updated",
+                    )));
+                }
+                Err(BackendError::Rejected {
+                    code: Some(code), ..
+                }) if code == "no_active_profile" => {
+                    self.status = Some(StatusMessage::warning(t(
+                        lang,
+                        "请先激活可用配置，或在工具中保存覆写供下次激活",
+                        "Activate a profile first or save overrides in Tools for later.",
                     )));
                 }
                 Err(err) => {
@@ -3989,7 +4055,16 @@ impl AppState {
             }
             BackendEvent::ProfilesLoaded(Ok(entries)) => {
                 self.profiles.loaded = true;
+                let previous = self.profiles.selected_entry().map(|p| p.id.clone());
                 self.profiles.entries = entries;
+                if let Some(selected) = previous.and_then(|id| {
+                    self.profiles
+                        .filtered_entries()
+                        .iter()
+                        .position(|p| p.id == id)
+                }) {
+                    self.profiles.selected = selected;
+                }
                 self.profiles.clamp_selection();
             }
             BackendEvent::ProfilesLoaded(Err(err)) => {
@@ -5193,9 +5268,12 @@ impl AppState {
                 self.tools.geo_status.update_interval_hours = settings.geo_update_interval_hours;
             }
             BackendEvent::DaemonSettingsLoaded(Err(_)) => {}
-            BackendEvent::DaemonSettingsSaved { settings, result } => match result {
-                Ok(()) => {
+            BackendEvent::DaemonSettingsSaved(result) => match result {
+                Ok(settings) => {
                     self.daemon_settings = settings;
+                    self.tools.geo_status.auto_update = settings.geo_auto_update;
+                    self.tools.geo_status.update_interval_hours =
+                        settings.geo_update_interval_hours;
                     self.status = Some(StatusMessage::success(t(
                         lang,
                         "自动更新设置已保存",
@@ -5532,7 +5610,16 @@ impl AppState {
             },
             BackendEvent::ConfigOverridesLoaded(result) => match result {
                 Ok(overrides) => {
-                    if !self.tools.config_overrides_dirty {
+                    if !self.tools.config_overrides_dirty
+                        && !self.tools.config_overrides_saving
+                        && !matches!(
+                            self.modal,
+                            Some(
+                                ModalState::EditConfigOverride { .. }
+                                    | ModalState::EditOverridesYaml { .. }
+                            )
+                        )
+                    {
                         self.tools.config_overrides = *overrides;
                     }
                 }
@@ -6676,10 +6763,9 @@ impl AppState {
                     "正在保存订阅自动更新间隔...",
                     "Saving subscription auto-update interval...",
                 )));
-                effects.push(Effect::SetDaemonSettings(DaemonSettings {
-                    subscription_update_interval_secs: secs,
-                    ..self.daemon_settings
-                }));
+                effects.push(Effect::ChangeDaemonSetting(
+                    cordtui_domain::DaemonSetting::SubscriptionInterval(secs),
+                ));
             }
             _ => {}
         }
@@ -7146,6 +7232,9 @@ impl AppState {
     }
 
     fn activate_override_field(&mut self, field: OverrideField) {
+        if self.tools.config_overrides_saving {
+            return;
+        }
         if crate::views::config_overrides::try_cycle_inline(&mut self.tools.config_overrides, field)
         {
             self.tools.config_overrides_dirty = true;
@@ -7161,6 +7250,9 @@ impl AppState {
     }
 
     fn reset_selected_override_field(&mut self) {
+        if self.tools.config_overrides_saving {
+            return;
+        }
         let lang = self.language;
         let Some(field) = self.current_selected_override_field() else {
             return;
@@ -7180,6 +7272,9 @@ impl AppState {
     }
 
     fn request_save_config_overrides(&mut self, effects: &mut Vec<Effect>) {
+        if self.tools.config_overrides_saving {
+            return;
+        }
         let lang = self.language;
         let conflicts = validate_port_conflicts(&self.tools.config_overrides.general);
         if !conflicts.is_empty() {
@@ -7406,6 +7501,10 @@ impl AppState {
             ModalState::Confirm { action, .. } => {
                 self.modal = None;
                 match action {
+                    ConfirmAction::DiscardOverrides => {
+                        self.tools.config_overrides_dirty = false;
+                        effects.push(Effect::LoadConfigOverrides);
+                    }
                     ConfirmAction::DeleteProfile { id, name } => {
                         self.status = Some(StatusMessage::info(match lang {
                             UiLanguage::ZhCn => format!("正在删除配置 '{name}'..."),
@@ -7607,7 +7706,10 @@ impl AppState {
                 effects.push(if providers_only {
                     Effect::ImportProviderYaml(content)
                 } else {
-                    Effect::SaveRawOverridesYaml(content)
+                    Effect::SaveRawOverridesYaml {
+                        expected: self.tools.config_overrides.raw_yaml.clone(),
+                        raw_yaml: content,
+                    }
                 });
             }
             ModalState::TailnetEditField { field, value, .. } => {
@@ -7740,10 +7842,9 @@ impl AppState {
                             "正在保存订阅自动更新间隔...",
                             "Saving subscription auto-update interval...",
                         )));
-                        effects.push(Effect::SetDaemonSettings(DaemonSettings {
-                            subscription_update_interval_secs: secs,
-                            ..self.daemon_settings
-                        }));
+                        effects.push(Effect::ChangeDaemonSetting(
+                            cordtui_domain::DaemonSetting::SubscriptionInterval(secs),
+                        ));
                     }
                     _ => {
                         if let Some(ModalState::EditUpdateInterval { error, .. }) = &mut self.modal
@@ -7913,6 +8014,7 @@ impl AppState {
                 }
             }
             ModalState::EditProfile {
+                original,
                 id,
                 name,
                 source_url,
@@ -7982,10 +8084,11 @@ impl AppState {
                     AgeKeyPatch::Keep
                 };
                 let patch = ProfilePatch {
-                    name: Some(trimmed_name.to_owned()),
-                    source_url: url_patch,
-                    auto_update: Some(auto_update),
-                    auto_update_interval_minutes: interval_patch,
+                    name: (original.name != trimmed_name).then(|| trimmed_name.to_owned()),
+                    source_url: url_patch.filter(|s| original.source_url.as_ref() != Some(s)),
+                    auto_update: (auto_update != original.auto_update).then_some(auto_update),
+                    auto_update_interval_minutes: interval_patch
+                        .filter(|value| *value != original.auto_update_interval_minutes),
                     age_key,
                 };
                 self.status = Some(StatusMessage::info(match lang {

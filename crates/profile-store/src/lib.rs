@@ -11,6 +11,8 @@ mod merge;
 mod mitm_override;
 mod store;
 mod time;
+mod transaction;
+pub use transaction::{ConfigFile, ConfigTransaction};
 mod userinfo;
 mod validator;
 
@@ -22,8 +24,8 @@ pub use backup::{
 };
 pub use config_override::{
     apply_config_overrides_yaml, import_provider_yaml, parse_config_overrides_yaml,
-    read_config_overrides_file, sanitize_raw_overrides_yaml, write_config_overrides_file,
-    write_raw_overrides_yaml_file,
+    persist_general_patch, read_config_overrides_file, sanitize_raw_overrides_yaml,
+    write_config_overrides_file, write_raw_overrides_yaml_file,
 };
 pub use error::ProfileStoreError;
 pub use fs_ops::{compute_file_sha256, compute_file_sha256_async, compute_sha256_hex};
@@ -36,7 +38,7 @@ pub use mitm_override::{
     apply_mitm_override_yaml, parse_mitm_override_yaml, read_mitm_override_file,
     write_mitm_override_file,
 };
-pub use store::{FileProfileStore, ProfileStoreConfig};
+pub use store::{FileProfileStore, PendingImport, ProfileStoreConfig, ProfileUpdate};
 pub use userinfo::parse_subscription_userinfo;
 
 /// 配置与运行态路径布局：

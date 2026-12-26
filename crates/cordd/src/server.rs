@@ -157,7 +157,7 @@ impl CtlServer {
         }
 
         drop(self.listener);
-        conn_tasks.abort_all();
+        // 关闭连接的同时允许已进入配置事务的请求完成。异常终止由启动恢复处理。
         while conn_tasks.join_next().await.is_some() {}
         if std::fs::symlink_metadata(&self.socket_path).is_ok() {
             let _ = std::fs::remove_file(&self.socket_path);
@@ -293,7 +293,7 @@ async fn handle_client(stream: UnixStream, hub: Arc<DaemonHub>, shutdown: Cancel
             tok.cancel();
         }
     }
-    rpc_tasks.abort_all();
+    // 连接中断可能发生在磁盘写入与内核确认之间。让在途操作结束，响应通道可先关闭。
     while rpc_tasks.join_next().await.is_some() {}
     drop(outbox);
     let _ = writer_task.await;

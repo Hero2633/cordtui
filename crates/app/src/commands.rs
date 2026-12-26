@@ -242,8 +242,7 @@ async fn run_profile_action(
             Ok(())
         }
         ProfileAction::Activate { id } => {
-            let (source, report) = profiles.build_active_config(id).await?;
-            backend.reload_config(source.clone()).await?;
+            let (source, report) = profiles.activate_profile(id, backend).await?;
             writeln!(out, "Activated and reloaded profile '{id}'")?;
             write_reload_notice(&source, out)?;
             write_warnings(&report, out)?;
@@ -262,8 +261,7 @@ async fn run_profile_action(
                     active.id
                 }
             };
-            let (source, report) = profiles.build_active_config(&target_id).await?;
-            backend.reload_config(source.clone()).await?;
+            let (source, report) = profiles.activate_profile(&target_id, backend).await?;
             writeln!(out, "Rebuilt and reloaded profile '{target_id}'")?;
             write_reload_notice(&source, out)?;
             write_warnings(&report, out)?;
@@ -323,7 +321,6 @@ async fn run_profile_update(
     let before = profiles.list_profiles().await?;
 
     if let Some(id) = target_id {
-        let was_active = before.iter().any(|entry| entry.id == id && entry.active);
         let updated = profiles.update_profile(id).await?;
         writeln!(
             out,
@@ -331,9 +328,10 @@ async fn run_profile_update(
             updated.name, updated.id
         )?;
 
-        if was_active || force_reload {
-            let (source, report) = profiles.build_active_config(&updated.id).await?;
-            backend.reload_config(source.clone()).await?;
+        if updated.active {
+            writeln!(out, "Rebuilt and reloaded active profile '{}'", updated.id)?;
+        } else if force_reload {
+            let (source, report) = profiles.activate_profile(&updated.id, backend).await?;
             writeln!(out, "Rebuilt and reloaded active profile '{}'", updated.id)?;
             write_reload_notice(&source, out)?;
             write_warnings(&report, out)?;
@@ -381,24 +379,20 @@ async fn run_profile_update(
         }
     }
 
-    let mut reload_error: Option<String> = None;
     if let Some(active_id) = active_id {
-        let active_updated = succeeded.iter().any(|id| id == &active_id);
-        if active_updated || force_reload {
-            match profiles.build_active_config(&active_id).await {
-                Ok((source, report)) => {
-                    if let Err(err) = backend.reload_config(source.clone()).await {
-                        reload_error = Some(redact_text(&err.to_string(), secrets));
-                    } else {
-                        writeln!(out, "Rebuilt and reloaded active profile '{active_id}'")?;
-                        write_reload_notice(&source, out)?;
-                        write_warnings(&report, out)?;
-                    }
-                }
-                Err(err) => {
-                    reload_error = Some(redact_text(&err.to_string(), secrets));
-                }
-            }
+        if succeeded.contains(&active_id) {
+            writeln!(out, "Rebuilt and reloaded active profile '{active_id}'")?;
+        } else if force_reload
+            && profiles
+                .list_profiles()
+                .await?
+                .iter()
+                .any(|entry| entry.id == active_id && entry.active)
+        {
+            let (source, report) = profiles.activate_profile(&active_id, backend).await?;
+            writeln!(out, "Rebuilt and reloaded active profile '{active_id}'")?;
+            write_reload_notice(&source, out)?;
+            write_warnings(&report, out)?;
         }
     }
 
@@ -408,14 +402,6 @@ async fn run_profile_update(
         succeeded.len(),
         failures.len()
     )?;
-
-    if let Some(err) = reload_error {
-        bail!(
-            "profile update finished ({} succeeded, {} failed), but reloading active config failed: {err}",
-            succeeded.len(),
-            failures.len()
-        );
-    }
 
     if !failures.is_empty() {
         let failed_ids: Vec<&str> = failures.iter().map(|(id, _, _)| id.as_str()).collect();
@@ -640,6 +626,13 @@ pub async fn execute_sysproxy_command(
                 None => resolve_port_from_backend(backend).await?,
             };
             let status = sysproxy::apply_enabled(ctx, true, resolved_port)?;
+            if let Some(backend) = backend {
+                let _ = tokio::time::timeout(
+                    std::time::Duration::from_millis(300),
+                    backend.system_proxy_changed(),
+                )
+                .await;
+            }
             writeln!(
                 out,
                 "System proxy enabled (127.0.0.1:{}, scope={})",
@@ -659,6 +652,13 @@ pub async fn execute_sysproxy_command(
         }
         SysProxyAction::Off => {
             let status = sysproxy::apply_enabled(ctx, false, 0)?;
+            if let Some(backend) = backend {
+                let _ = tokio::time::timeout(
+                    std::time::Duration::from_millis(300),
+                    backend.system_proxy_changed(),
+                )
+                .await;
+            }
             writeln!(out, "System proxy disabled (scope={})", status.scope)?;
             Ok(())
         }

@@ -165,6 +165,7 @@ impl From<CtlError> for BackendError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "stream", rename_all = "snake_case")]
 pub enum CtlStreamKind {
+    Changes,
     Traffic,
     Memory,
     Connections,
@@ -212,6 +213,7 @@ impl<T> From<CtlStreamEvent<T>> for StreamEvent<T> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "stream", content = "frame", rename_all = "snake_case")]
 pub enum CtlStreamFrame {
+    Changes(CtlStreamEvent<()>),
     Traffic(CtlStreamEvent<TrafficSample>),
     Memory(CtlStreamEvent<MemorySample>),
     Connections(CtlStreamEvent<ConnectionSnapshot>),
@@ -227,6 +229,7 @@ pub enum CtlStreamFrame {
 pub enum CtlRequest {
     // 能力协商与运行态
     GetCapabilities,
+    SystemProxyChanged,
     Version,
     RuntimeInfo,
     General,
@@ -369,6 +372,9 @@ pub enum CtlRequest {
         response: bool,
     },
     GetDaemonSettings,
+    ChangeDaemonSetting {
+        change: DaemonSetting,
+    },
     SetDaemonSettings {
         settings: DaemonSettings,
     },
@@ -395,6 +401,8 @@ pub enum CtlRequest {
         raw_yaml: String,
     },
     SaveRawOverridesYaml {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected: Option<String>,
         raw_yaml: String,
     },
 
@@ -415,6 +423,9 @@ pub enum CtlRequest {
         id: String,
     },
     ProfileValidate {
+        id: String,
+    },
+    ProfileActivate {
         id: String,
     },
     ProfileBuildActiveConfig {
@@ -568,6 +579,26 @@ mod tests {
     use super::*;
     use crate::backup::{BackupScope, RestoreStrategy};
     use crate::profile::ValidationWarning;
+
+    #[test]
+    fn subscription_schedule_distinguishes_inherit_from_legacy_null() {
+        use crate::ProfilePatch;
+        for auto in [None, Some(None), Some(Some(false)), Some(Some(true))] {
+            for minutes in [None, Some(None), Some(Some(60))] {
+                let patch = ProfilePatch {
+                    auto_update: auto,
+                    auto_update_interval_minutes: minutes,
+                    ..Default::default()
+                };
+                let wire = serde_json::to_string(&patch).unwrap();
+                assert_eq!(serde_json::from_str::<ProfilePatch>(&wire).unwrap(), patch);
+            }
+        }
+        let old: ProfilePatch =
+            serde_json::from_str(r#"{"auto_update":null,"auto_update_interval_minutes":null}"#)
+                .unwrap();
+        assert_eq!(old, ProfilePatch::default());
+    }
 
     #[test]
     fn ctl_error_roundtrips_all_backend_error_variants() {

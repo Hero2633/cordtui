@@ -6,6 +6,8 @@
 >
 > 本项目为独立开源项目，采用 **GPL-3.0-or-later** 协议发布，与 Concord 及 FlClash 官方无隶属关系。
 
+当前开发版支持保留模式、TUN 与各订阅的手动选组。升级前请阅读[旧版设置迁移和重启验证](docs/persistence.md)。
+
 ![Obsidian 仪表盘，脱敏示例](docs/design/obsidian/120x36/Dashboard.png)
 
 [查看六个页面、常规设置和窄屏对照](docs/design/obsidian.md)

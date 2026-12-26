@@ -4,8 +4,11 @@
 //! - 维护常驻状态镜像（24h 持久化 `TrafficLedger`、活跃连接表、最近 500 条 DNS 环形缓冲）与严格按需引用计数流扇出；
 //! - 统一分发全部 `CtlRequest`（覆盖 `CoreBackend` 与 `ProfileStore`）。
 
+mod config;
+
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
@@ -64,6 +67,7 @@ struct CoreRuntimeMirror {
     faults: Vec<String>,
     started_at_unix: Option<u64>,
     config_seq: u64,
+    fell_back: bool,
     general: GeneralConfig,
     options: ipc::Options,
     mitm_capture_enabled: bool,
@@ -310,7 +314,10 @@ pub struct DaemonHub {
     tailnet_store: PersistentTailnetStore,
     probes: ProbeService,
     preferences: std::sync::RwLock<cordtui_domain::GeneralOverrides>,
-    override_write: tokio::sync::Mutex<()>,
+    control: RwLock<()>,
+    subscription_update: tokio::sync::Mutex<()>,
+    apply_count: AtomicU64,
+    changes_tx: broadcast::Sender<CtlStreamEvent<()>>,
     active_client: RwLock<Option<IpcClient>>,
     session_token: StdMutex<CancellationToken>,
     mirror: RwLock<CoreRuntimeMirror>,
@@ -366,7 +373,10 @@ impl DaemonHub {
             tailnet_store,
             probes: ProbeService::new(),
             preferences: std::sync::RwLock::new(preferences),
-            override_write: tokio::sync::Mutex::new(()),
+            control: RwLock::new(()),
+            subscription_update: tokio::sync::Mutex::new(()),
+            apply_count: AtomicU64::new(0),
+            changes_tx: broadcast::channel(16).0,
             active_client: RwLock::new(None),
             session_token: StdMutex::new(CancellationToken::new()),
             mirror: RwLock::new(CoreRuntimeMirror {
@@ -602,6 +612,7 @@ impl DaemonHub {
         started_at_unix: u64,
         prefer_replay: bool,
     ) -> Result<(), BackendError> {
+        let _guard = self.control.write().await;
         // 先取消旧会话的后台任务，开启新会话取消令牌。
         let session = {
             let mut guard = match self.session_token.lock() {
@@ -667,9 +678,11 @@ impl DaemonHub {
             m.started_at_unix = Some(started_at_unix);
             m.engine_state = engine_state_label(hello.engine.state).to_string();
             m.faults = hello.engine.faults.iter().map(format_fault).collect();
-            if applied_sha.is_some() {
-                m.last_applied_sha256 = applied_sha;
-            }
+            m.last_applied_sha256 = applied_sha;
+            m.config_seq = 0;
+            m.fell_back = false;
+            m.mitm_capture_enabled = false;
+            m.options = ipc::Options::default();
         }
 
         // 拉起 engine.state 流、seq 四步同步与常驻后台流（traffic / connections / dns）
@@ -684,6 +697,7 @@ impl DaemonHub {
 
         // 若重启前已有按需订阅客户端在线，自动为新会话续接对应上游流
         self.rearm_on_demand_streams(client, &session);
+        self.notify_change();
 
         info!(
             version = %hello.server.version,
@@ -702,10 +716,20 @@ impl DaemonHub {
         prefer_replay: bool,
     ) -> Result<Option<String>, BackendError> {
         let last_sha = self.mirror.read().await.last_applied_sha256.clone();
-        let active_opt = self.profile_store.active_config_with_sha256().await.ok();
+        let active_opt = match self.profile_store.active_config_with_sha256().await {
+            Ok(pair) => Some(pair),
+            Err(cordtui_profile_store::ProfileStoreError::Io { source, .. })
+                if source.kind() == std::io::ErrorKind::NotFound =>
+            {
+                None
+            }
+            Err(e) => return Err(e.into()),
+        };
+        let selection = self.profile_store.active_selections().await?;
 
         // 若重启且磁盘配置摘要与上次成功摘要一致，先尝试秒级 replay 恢复。
         if prefer_replay
+            && selection.is_empty()
             && let (Some(prev), Some((_, cur))) = (&last_sha, &active_opt)
             && prev == cur
         {
@@ -735,6 +759,7 @@ impl DaemonHub {
                 .stage_config_into_state_dir(&path, Some(digest.clone()))
                 .await?;
             let whole = ipc::ApplyWholeSource {
+                selection,
                 path: staged_path.to_string_lossy().to_string(),
                 // 仅当内核声明 checksProfileSha256 时才携带 sha256，完全兼容远端 v0.1.1+3。
                 sha256: checks_sha256.then(|| staged_digest.clone()).flatten(),
@@ -940,60 +965,45 @@ impl DaemonHub {
         let base_seq = general.seq;
         {
             let mut m = self.mirror.write().await;
-            m.config_seq = base_seq;
-            m.general = general_from_ipc(&general);
+            if base_seq >= m.config_seq {
+                m.config_seq = base_seq;
+                m.fell_back = general.fell_back;
+                m.general = general_from_ipc(&general);
+            }
         }
         Ok((stream, base_seq))
     }
 
     async fn apply_state_change(&self, seq: u64, change: ipc::StateChangeKind, client: &IpcClient) {
-        match change {
-            ipc::StateChangeKind::General(state) => {
-                let mut m = self.mirror.write().await;
-                m.config_seq = seq;
-                let next = general_from_ipc(&state);
-                let changed = next != m.general;
-                m.general = next;
-                drop(m);
-                if changed {
-                    self.probes.invalidate().await;
-                }
+        let _guard = self.control.read().await;
+        if client.is_closed() {
+            return;
+        }
+        {
+            let mut m = self.mirror.write().await;
+            if seq <= m.config_seq {
+                return;
             }
-            ipc::StateChangeKind::Selected { group, proxy } => {
-                let mut m = self.mirror.write().await;
-                m.config_seq = seq;
-                if let Some(g) = m.proxies.groups.iter_mut().find(|g| g.name == group) {
-                    if proxy.is_empty() {
-                        g.fixed = None;
-                    } else {
-                        g.now = Some(proxy.clone());
-                        g.fixed = Some(proxy);
-                    }
-                }
-                let updated = m.proxies.clone();
-                drop(m);
-                self.proxies_slot
-                    .send(CtlStreamEvent::Data { payload: updated });
-                self.probes.invalidate().await;
-            }
-            ipc::StateChangeKind::Applied => {
-                self.mirror.write().await.config_seq = seq;
-                if let Ok(general) = client.config_general().await {
-                    let mut m = self.mirror.write().await;
-                    m.config_seq = m.config_seq.max(general.seq);
-                    m.general = general_from_ipc(&general);
-                }
-                if let Ok(catalog) = fetch_proxy_catalog(client).await {
-                    self.mirror.write().await.proxies = catalog.clone();
-                    self.proxies_slot
-                        .send(CtlStreamEvent::Data { payload: catalog });
-                }
-                self.probes.invalidate().await;
-            }
-            ipc::StateChangeKind::Unknown => {
-                self.mirror.write().await.config_seq = seq;
+            m.config_seq = seq;
+            if let ipc::StateChangeKind::General(state) = &change {
+                m.general = general_from_ipc(state);
+                m.fell_back = state.fell_back;
             }
         }
+        match change {
+            ipc::StateChangeKind::Applied => {
+                let _ = self.read_general(client).await;
+                let _ = self.reload_catalog(client).await;
+                self.notify_change();
+            }
+            ipc::StateChangeKind::Selected { .. } => {
+                // 自动策略变动不代表用户固定，读取真实 fixed 而不从事件猜测。
+                let _ = self.reload_catalog(client).await;
+            }
+            ipc::StateChangeKind::General(_) => self.notify_change(),
+            ipc::StateChangeKind::Unknown => return,
+        }
+        self.probes.invalidate().await;
     }
 
     fn spawn_engine_state_loop(self: &Arc<Self>, client: IpcClient, session: CancellationToken) {
@@ -1025,7 +1035,7 @@ impl DaemonHub {
                     }
                 };
                 if let Some(snap) = stream.take_snapshot() {
-                    hub.update_engine_status(snap).await;
+                    hub.reconcile_engine_event(&client, &session, snap).await;
                 }
                 loop {
                     let next_item = tokio::select! {
@@ -1036,7 +1046,7 @@ impl DaemonHub {
                     match next_item {
                         Ok(Some(IpcStreamItem::Batch { events, .. })) => {
                             if let Some(last) = events.into_iter().last() {
-                                hub.update_engine_status(last).await;
+                                hub.reconcile_engine_event(&client, &session, last).await;
                             }
                         }
                         Ok(Some(IpcStreamItem::Resync { .. })) => {
@@ -1070,8 +1080,37 @@ impl DaemonHub {
         });
     }
 
+    async fn reconcile_engine_event(
+        &self,
+        client: &IpcClient,
+        session: &CancellationToken,
+        event: ipc::EngineStatus,
+    ) {
+        let _guard = self.control.read().await;
+        if session.is_cancelled() || client.is_closed() {
+            return;
+        }
+        // engine.state 没有配置 seq。冲突时读取当前快照，避免旧监听故障覆盖刚完成的回滚。
+        {
+            let m = self.mirror.read().await;
+            if m.engine_state == engine_state_label(event.state)
+                && m.faults
+                    .iter()
+                    .cloned()
+                    .eq(event.faults.iter().map(format_fault))
+            {
+                return;
+            }
+        }
+        if let Err(err) = self.verify_listeners(client).await {
+            debug!(error = %err, "engine state verification");
+        }
+    }
+
     async fn update_engine_status(&self, status: ipc::EngineStatus) {
         let mut m = self.mirror.write().await;
+        let old_state = m.engine_state.clone();
+        let old_faults = m.faults.clone();
         m.engine_state = engine_state_label(status.state).to_string();
         if status.state == ipc::EngineState::Running {
             if m.started_at_unix.is_none() {
@@ -1081,6 +1120,9 @@ impl DaemonHub {
             m.started_at_unix = None;
         }
         m.faults = status.faults.iter().map(format_fault).collect();
+        if m.engine_state != old_state || m.faults != old_faults {
+            self.notify_change();
+        }
     }
 
     fn spawn_traffic_loop(self: &Arc<Self>, client: IpcClient, session: CancellationToken) {
@@ -1485,14 +1527,12 @@ impl DaemonHub {
                         continue;
                     }
                 };
-                if let Some(snap) = stream.take_snapshot() {
-                    let states = client
-                        .proxy_states(&ipc::ProxyStatesParams::default())
-                        .await
-                        .ok();
-                    let catalog = catalog_from_ipc(&snap, states.as_ref());
-                    hub.mirror.write().await.proxies = catalog.clone();
-                    slot.send(CtlStreamEvent::Data { payload: catalog });
+                if stream.take_snapshot().is_some() {
+                    let _guard = hub.control.read().await;
+                    if cancel.is_cancelled() {
+                        return;
+                    }
+                    let _ = hub.reload_catalog(&client).await;
                 }
                 loop {
                     let next_item = tokio::select! {
@@ -1502,6 +1542,17 @@ impl DaemonHub {
                     };
                     match next_item {
                         Ok(Some(IpcStreamItem::Batch { events, .. })) => {
+                            let _guard = hub.control.read().await;
+                            if cancel.is_cancelled() {
+                                return;
+                            }
+                            // 组变化可能是较早的选择事件。读回当前 now 与 fixed，纯节点增量仍走轻量合并。
+                            if events.iter().any(|d| {
+                                !d.groups.is_empty() || !d.removed.is_empty() || d.order.is_some()
+                            }) {
+                                let _ = hub.reload_catalog(&client).await;
+                                continue;
+                            }
                             let updated = {
                                 let mut m = hub.mirror.write().await;
                                 for delta in events {
@@ -1782,6 +1833,18 @@ impl DaemonHub {
         let cancel = CancellationToken::new();
 
         match kind {
+            CtlStreamKind::Changes => {
+                let bcast = self.changes_tx.subscribe();
+                let _ = tx.try_send(CtlStreamFrame::Changes(CtlStreamEvent::Data {
+                    payload: (),
+                }));
+                spawn_broadcast_forwarder(bcast, tx, cancel.clone(), CtlStreamFrame::Changes);
+                Ok(HubSubscription {
+                    rx,
+                    cancel,
+                    release_fn: None,
+                })
+            }
             CtlStreamKind::Traffic => {
                 let bcast = self.traffic_tx.subscribe();
                 spawn_broadcast_forwarder(bcast, tx, cancel.clone(), CtlStreamFrame::Traffic);
@@ -1993,12 +2056,20 @@ impl DaemonHub {
         let checks_sha = self.mirror.read().await.checks_profile_sha256;
         let tailnet_cfg = self.tailnet_store.snapshot();
         let (staged_path, digest) = self.stage_config_into_state_dir(path, sha256).await?;
+        let selection = if path == self.paths.store.active_config_path {
+            self.profile_store.active_selections().await?
+        } else {
+            Default::default()
+        };
         let whole = ipc::ApplyWholeSource {
+            selection,
+            options: Some(self.mirror.read().await.options.clone()),
             path: staged_path.to_string_lossy().to_string(),
             sha256: if checks_sha { digest.clone() } else { None },
             tailscale_inbound: tailnet_cfg.to_ipc_inbound(),
             ..ipc::ApplyWholeSource::default()
         };
+        self.apply_count.fetch_add(1, Ordering::Relaxed);
         let res = run_config_apply(
             &client,
             &ipc::ConfigApplyParams {
@@ -2008,68 +2079,28 @@ impl DaemonHub {
         )
         .await
         .map_err(|e| redact_backend_error(e, &tailnet_cfg.auth_key))?;
+        self.read_general(&client).await?;
+        if self.mirror.read().await.fell_back {
+            return Err(BackendError::Rejected {
+                status: Some(409),
+                code: Some("config_fallback".into()),
+                message: "Concord fell back instead of applying the profile".into(),
+            });
+        }
+        self.verify_listeners(&client).await?;
+        self.reload_catalog(&client).await?;
         self.mirror.write().await.last_applied_sha256 = res.digest.or(digest);
         self.probes.invalidate().await;
         Ok(())
     }
 
-    /// 覆写配置原子落盘后尝试重建 `active.yaml` 并热重载内核；
-    /// 若重建或重载失败，返回脱敏告警而不丢弃已落盘的 `overrides.yaml`。
-    async fn reload_active_after_override_save(
-        &self,
-        auth_entries: Option<&[String]>,
-    ) -> (bool, Option<String>) {
-        let active_id = match self.profile_store.list_profiles().await {
-            Ok(profiles) => profiles.into_iter().find(|p| p.active).map(|p| p.id),
-            Err(err) => {
-                let msg = cordtui_domain::redact_auth_secrets(&err.to_string(), auth_entries);
-                warn!(error = %msg, "overrides saved, but listing profiles failed");
-                return (false, Some(format!("failed to list profiles: {msg}")));
-            }
-        };
-
-        let Some(active_id) = active_id else {
-            return (
-                false,
-                Some("no active profile; saved to overrides.yaml for next activation".into()),
-            );
-        };
-
-        let path = match self.profile_store.build_active_config(&active_id).await {
-            Ok((cordtui_domain::ConfigReloadSource::Path(path), _)) => path,
-            Ok(_) => {
-                return (
-                    false,
-                    Some("active profile did not produce a file path".into()),
-                );
-            }
-            Err(err) => {
-                let msg = cordtui_domain::redact_auth_secrets(&err.to_string(), auth_entries);
-                warn!(error = %msg, "overrides saved, but rebuilding active.yaml failed");
-                return (false, Some(format!("rebuild active.yaml failed: {msg}")));
-            }
-        };
-
-        if self.mirror.read().await.engine_state == "stopped" {
-            return (
-                false,
-                Some("engine is stopped; saved to overrides.yaml and active.yaml".into()),
-            );
-        }
-
-        match self.apply_active_config_path(&path, None).await {
-            Ok(()) => (true, None),
-            Err(err) => {
-                let msg = cordtui_domain::redact_auth_secrets(&err.to_string(), auth_entries);
-                warn!(error = %msg, "overrides saved, but live reload failed");
-                (false, Some(format!("live reload failed: {msg}")))
-            }
-        }
+    fn notify_change(&self) {
+        let _ = self.changes_tx.send(CtlStreamEvent::Data { payload: () });
     }
 
     /// 处理全部控制面 unary 请求并映射为 `CtlResponse`。
     pub async fn handle_request(&self, request: CtlRequest) -> CtlResponse {
-        match self.dispatch_request(request).await {
+        match self.controlled_request(request).await {
             Ok(resp) => resp,
             Err(err) => CtlResponse::Error(err.into()),
         }
@@ -2097,6 +2128,10 @@ impl DaemonHub {
 
     async fn dispatch_request(&self, request: CtlRequest) -> Result<CtlResponse, BackendError> {
         match request {
+            CtlRequest::SystemProxyChanged => {
+                self.notify_change();
+                Ok(CtlResponse::Ack)
+            }
             CtlRequest::GetCapabilities => Ok(CtlResponse::Capabilities(
                 self.mirror.read().await.capabilities,
             )),
@@ -2121,10 +2156,16 @@ impl DaemonHub {
                     Err(_) => self.paths.store.active_config_path.is_file(),
                 };
                 let m = self.mirror.read().await;
+                let mut faults = m.faults.clone();
+                if has_active_profile && m.fell_back {
+                    faults.push(
+                        "Active profile was rejected. Concord is using fallback defaults".into(),
+                    );
+                }
                 Ok(CtlResponse::RuntimeInfo(CoreRuntimeInfo {
                     engine_state: m.engine_state.clone(),
                     started_at_unix: m.started_at_unix,
-                    faults: m.faults.clone(),
+                    faults,
                     config_seq: m.config_seq,
                     backend_mode: "daemon".to_string(),
                     capabilities: m.capabilities,
@@ -2132,6 +2173,15 @@ impl DaemonHub {
                 }))
             }
             CtlRequest::GetDaemonSettings => Ok(CtlResponse::DaemonSettings(self.settings.get())),
+            CtlRequest::ChangeDaemonSetting { change } => {
+                self.settings
+                    .set(self.settings.get().with_change(change))
+                    .await
+                    .map_err(|err| BackendError::Internal {
+                        message: format!("failed to persist cordd settings: {err}"),
+                    })?;
+                Ok(CtlResponse::DaemonSettings(self.settings.get()))
+            }
             CtlRequest::SetDaemonSettings { settings } => {
                 self.settings
                     .set(settings)
@@ -2173,7 +2223,6 @@ impl DaemonHub {
                 Ok(CtlResponse::BackupInspected(report))
             }
             CtlRequest::BackupRestore { request } => {
-                let _guard = self.override_write.lock().await;
                 let mut outcome = self
                     .profile_store
                     .restore_backup(self.settings.path(), &request)
@@ -2261,31 +2310,9 @@ impl DaemonHub {
             }
             CtlRequest::General => {
                 let client = self.require_client().await?;
-                let state = client
-                    .config_general()
-                    .await
-                    .map_err(ipc_error_to_backend)?;
-                let cfg = general_from_ipc(&state);
-                let mut m = self.mirror.write().await;
-                m.config_seq = m.config_seq.max(state.seq);
-                m.general = cfg.clone();
-                Ok(CtlResponse::General(cfg))
+                Ok(CtlResponse::General(self.read_general(&client).await?))
             }
-            CtlRequest::PatchGeneral { patch } => {
-                let client = self.require_client().await?;
-                let current_tun_enable = self.mirror.read().await.general.tun.enable;
-                let seq = client
-                    .config_patch(&patch_to_ipc(&patch, current_tun_enable))
-                    .await
-                    .map_err(ipc_error_to_backend)?;
-                {
-                    let mut m = self.mirror.write().await;
-                    m.config_seq = m.config_seq.max(seq.seq);
-                    m.general.apply_patch(&patch);
-                }
-                self.probes.invalidate().await;
-                Ok(CtlResponse::Ack)
-            }
+            CtlRequest::PatchGeneral { patch } => self.patch_and_save(patch).await,
             CtlRequest::ReloadConfig { source } => {
                 match source {
                     ConfigReloadSource::Path(path) => {
@@ -2322,23 +2349,14 @@ impl DaemonHub {
                     .engine_start_with(&ipc::EngineStartParams::default())
                     .await
                     .map_err(ipc_error_to_backend)?;
-                let now = unix_now_secs();
-                {
-                    let mut m = self.mirror.write().await;
-                    m.engine_state = "running".to_string();
-                    m.started_at_unix = Some(now);
-                }
+                self.verify_engine(&client, true).await?;
                 self.probes.invalidate().await;
                 Ok(CtlResponse::Ack)
             }
             CtlRequest::StopEngine => {
                 let client = self.require_client().await?;
                 client.engine_stop().await.map_err(ipc_error_to_backend)?;
-                {
-                    let mut m = self.mirror.write().await;
-                    m.engine_state = "stopped".to_string();
-                    m.started_at_unix = None;
-                }
+                self.verify_engine(&client, false).await?;
                 self.probes.invalidate().await;
                 Ok(CtlResponse::Ack)
             }
@@ -2350,59 +2368,8 @@ impl DaemonHub {
                 self.mirror.write().await.proxies = catalog.clone();
                 Ok(CtlResponse::Proxies(catalog))
             }
-            CtlRequest::SelectProxy { group, proxy } => {
-                let client = self.require_client().await?;
-                let res = client
-                    .proxy_select(&ipc::ProxySelectParams {
-                        group: group.clone(),
-                        proxy: proxy.clone(),
-                    })
-                    .await
-                    .map_err(ipc_error_to_backend)?;
-                {
-                    let mut m = self.mirror.write().await;
-                    m.config_seq = m.config_seq.max(res.seq);
-                    if let Some(g) = m.proxies.groups.iter_mut().find(|g| g.name == group) {
-                        if proxy.is_empty() {
-                            g.fixed = None;
-                        } else {
-                            g.now = Some(proxy.clone());
-                            g.fixed = Some(proxy);
-                        }
-                    }
-                }
-                if self.preferences().close_connections == Some(true) {
-                    client
-                        .connection_close(&ipc::ConnectionCloseParams {
-                            ids: None,
-                            all: true,
-                        })
-                        .await
-                        .map_err(ipc_error_to_backend)?;
-                }
-                self.probes.invalidate().await;
-                Ok(CtlResponse::Ack)
-            }
-            CtlRequest::UnfixProxy { group } => {
-                let client = self.require_client().await?;
-                // 上游约定：`proxy.select` 传入空字符串 `proxy: ""` 清除固定节点。
-                let res = client
-                    .proxy_select(&ipc::ProxySelectParams {
-                        group: group.clone(),
-                        proxy: String::new(),
-                    })
-                    .await
-                    .map_err(ipc_error_to_backend)?;
-                {
-                    let mut m = self.mirror.write().await;
-                    m.config_seq = m.config_seq.max(res.seq);
-                    if let Some(g) = m.proxies.groups.iter_mut().find(|g| g.name == group) {
-                        g.fixed = None;
-                    }
-                }
-                self.probes.invalidate().await;
-                Ok(CtlResponse::Ack)
-            }
+            CtlRequest::SelectProxy { group, proxy } => self.select_and_save(group, proxy).await,
+            CtlRequest::UnfixProxy { group } => self.select_and_save(group, String::new()).await,
             CtlRequest::TestProxyDelay {
                 proxy,
                 url,
@@ -2611,11 +2578,10 @@ impl DaemonHub {
                 }
             }
             CtlRequest::SetGeoUrlOverride { kind, url } => {
-                let _guard = self.override_write.lock().await;
                 let overrides_path = self.paths.store.overrides_path();
                 let anchor_root = self.paths.store.config_dir.clone();
                 let url_for_store = url.clone();
-                let updated_map = tokio::task::spawn_blocking(move || {
+                tokio::task::spawn_blocking(move || {
                     cordtui_profile_store::write_geox_url_override_file(
                         &anchor_root,
                         &overrides_path,
@@ -2633,24 +2599,7 @@ impl DaemonHub {
                     message: err.to_string(),
                 })?;
 
-                // 上游忽略空链接，清除覆写时必须从当前订阅重建配置。
-                if url.as_deref().is_none_or(|u| u.trim().is_empty()) {
-                    self.reload_active_after_override_save(None).await;
-                } else if let Ok(client) = self.require_client().await {
-                    let patch = ipc::ConfigPatchParams {
-                        geox_url: Some(
-                            updated_map
-                                .into_iter()
-                                .map(|(k, v)| (k.override_key().to_owned(), v))
-                                .collect(),
-                        ),
-                        ..Default::default()
-                    };
-                    client
-                        .config_patch(&patch)
-                        .await
-                        .map_err(ipc_error_to_backend)?;
-                }
+                self.reload_overrides(None).await?;
                 Ok(CtlResponse::GeoStatus(self.geo_status_snapshot()?))
             }
             CtlRequest::UpdateGeo => {
@@ -2827,17 +2776,25 @@ impl DaemonHub {
                 }
                 let target = node.unwrap_or_default();
                 let client = self.require_client().await?;
-                let secret = self.tailnet_store.snapshot().auth_key;
+                let mut next = self.tailnet_store.snapshot();
+                next.configured = true;
+                next.exit_node = target.clone();
+                self.tailnet_store.save(next.clone()).await.map_err(|err| {
+                    BackendError::Internal {
+                        message: format!("failed to persist tailnet exit node: {err}"),
+                    }
+                })?;
                 match client
                     .mesh_set_exit_node(&ipc::MeshExitNodeParams {
                         network: ipc::MeshNetwork::Tailscale,
-                        exit_node: target.clone(),
+                        exit_node: target,
                     })
                     .await
                 {
-                    Ok(()) => Ok(CtlResponse::Ack),
-                    // 宿主托管模式下上游 `mesh.setExitNode` 返回 unsupported(exit_node_live)，
-                    // 需通过更新 `mesh.tailscale.exit-node` 并重应用配置生效。
+                    Ok(()) => {
+                        self.mirror.write().await.last_applied_sha256 = None;
+                    }
+                    // 宿主托管模式下部分版本只支持通过 whole 应用 exit-node。
                     Err(IpcError::Rpc(rpc))
                         if matches!(
                             &rpc.data,
@@ -2845,28 +2802,19 @@ impl DaemonHub {
                                 if capability.as_deref() == Some("exit_node_live")
                         ) =>
                     {
-                        let prev = self.tailnet_store.snapshot();
-                        let mut next = prev.clone();
-                        next.configured = true;
-                        next.exit_node = target;
-                        self.tailnet_store.save(next.clone()).await.map_err(|err| {
-                            BackendError::Internal {
-                                message: format!("failed to persist tailnet exit node: {err}"),
-                            }
-                        })?;
-                        if let Ok((active_path, digest)) =
-                            self.profile_store.active_config_with_sha256().await
-                            && let Err(err) = self
-                                .apply_active_config_path(&active_path, Some(digest))
-                                .await
-                        {
-                            let _ = self.tailnet_store.save(prev).await;
-                            return Err(redact_backend_error(err, &next.auth_key));
-                        }
-                        Ok(CtlResponse::Ack)
+                        let (path, digest) = self.profile_store.active_config_with_sha256().await?;
+                        self.apply_active_config_path(&path, Some(digest))
+                            .await
+                            .map_err(|err| redact_backend_error(err, &next.auth_key))?;
                     }
-                    Err(err) => Err(redact_backend_error(ipc_error_to_backend(err), &secret)),
+                    Err(err) => {
+                        return Err(redact_backend_error(
+                            ipc_error_to_backend(err),
+                            &next.auth_key,
+                        ));
+                    }
                 }
+                Ok(CtlResponse::Ack)
             }
             CtlRequest::TailnetConfig => {
                 if !self.mirror.read().await.capabilities.supports_tailnet {
@@ -2905,7 +2853,6 @@ impl DaemonHub {
                         .apply_active_config_path(&active_path, Some(digest))
                         .await
                 {
-                    let _ = self.tailnet_store.save(prev).await;
                     return Err(redact_backend_error(err, &active_secret));
                 }
 
@@ -3099,19 +3046,7 @@ impl DaemonHub {
                 })?
                 .map_err(BackendError::from)?;
 
-                // 若当前已有激活订阅，自动重建 active.yaml 并热重载使其立即生效。
-                if let Ok(profiles) = self.profile_store.list_profiles().await
-                    && let Some(active) = profiles.into_iter().find(|p| p.active)
-                    && let Ok((cordtui_domain::ConfigReloadSource::Path(path), _)) =
-                        self.profile_store.build_active_config(&active.id).await
-                    && self.mirror.read().await.engine_state != "stopped"
-                    && let Err(err) = self.apply_active_config_path(&path, None).await
-                {
-                    tracing::warn!(
-                        error = %err,
-                        "mitm config saved to overrides.yaml, but live reload failed"
-                    );
-                }
+                self.reload_overrides(None).await?;
                 Ok(CtlResponse::MitmConfig(config))
             }
             CtlRequest::MitmValidateHostnames { hostnames } => {
@@ -3263,20 +3198,11 @@ impl DaemonHub {
             }
 
             // 核心配置覆写（General / Network / TUN / DNS / Sniffer / NTP + 原始 YAML）
-            CtlRequest::GetConfigOverrides => {
-                let config_dir = self.paths.store.config_dir.clone();
-                let cfg = tokio::task::spawn_blocking(move || {
-                    cordtui_profile_store::read_config_overrides_file(&config_dir)
-                })
-                .await
-                .map_err(|err| BackendError::Internal {
-                    message: format!("read config overrides task panicked: {err}"),
-                })?
-                .map_err(BackendError::from)?;
-                Ok(CtlResponse::ConfigOverrides(Box::new(cfg)))
-            }
+            CtlRequest::GetConfigOverrides => Ok(CtlResponse::ConfigOverrides(Box::new(
+                self.read_overrides().await?,
+            ))),
             CtlRequest::SaveConfigOverrides { overrides } => {
-                let _guard = self.override_write.lock().await;
+                self.check_overrides(&overrides.raw_yaml).await?;
                 let conflicts = cordtui_domain::validate_port_conflicts(&overrides.general);
                 if !conflicts.is_empty() {
                     return Err(BackendError::Rejected {
@@ -3310,8 +3236,8 @@ impl DaemonHub {
                 *self.preferences.write().unwrap_or_else(|e| e.into_inner()) =
                     saved.general.clone();
                 let (reload_applied, reload_warning) = self
-                    .reload_active_after_override_save(saved.general.authentication.as_deref())
-                    .await;
+                    .reload_overrides(saved.general.authentication.as_deref())
+                    .await?;
                 Ok(CtlResponse::ConfigOverrideSaved(Box::new(
                     cordtui_domain::ConfigOverrideSaveResult {
                         overrides: saved,
@@ -3322,13 +3248,19 @@ impl DaemonHub {
             }
             req @ (CtlRequest::SaveRawOverridesYaml { .. }
             | CtlRequest::ImportProviderYaml { .. }) => {
-                let _guard = self.override_write.lock().await;
+                if let CtlRequest::SaveRawOverridesYaml {
+                    expected: Some(previous),
+                    ..
+                } = &req
+                {
+                    self.check_overrides(previous).await?;
+                }
                 let config_dir = self.paths.store.config_dir.clone();
                 let saved = tokio::task::spawn_blocking(move || match req {
                     CtlRequest::ImportProviderYaml { raw_yaml } => {
                         cordtui_profile_store::import_provider_yaml(&config_dir, &raw_yaml)
                     }
-                    CtlRequest::SaveRawOverridesYaml { raw_yaml } => {
+                    CtlRequest::SaveRawOverridesYaml { raw_yaml, .. } => {
                         cordtui_profile_store::write_raw_overrides_yaml_file(&config_dir, &raw_yaml)
                     }
                     _ => unreachable!("matched YAML requests only"),
@@ -3346,8 +3278,8 @@ impl DaemonHub {
                 *self.preferences.write().unwrap_or_else(|e| e.into_inner()) =
                     saved.general.clone();
                 let (reload_applied, reload_warning) = self
-                    .reload_active_after_override_save(saved.general.authentication.as_deref())
-                    .await;
+                    .reload_overrides(saved.general.authentication.as_deref())
+                    .await?;
                 Ok(CtlResponse::ConfigOverrideSaved(Box::new(
                     cordtui_domain::ConfigOverrideSaveResult {
                         overrides: saved,
@@ -3361,15 +3293,13 @@ impl DaemonHub {
             CtlRequest::ProfileList => Ok(CtlResponse::Profiles(
                 self.profile_store.list_profiles().await?,
             )),
-            CtlRequest::ProfileImportUrl { name, url } => Ok(CtlResponse::Profile(
-                self.profile_store.import_url(&name, &url).await?,
-            )),
+            CtlRequest::ProfileImportUrl { .. } | CtlRequest::ProfileUpdate { .. } => {
+                unreachable!("handled before the configuration write lock")
+            }
             CtlRequest::ProfileImportLocalFile { name, path } => Ok(CtlResponse::Profile(
                 self.profile_store.import_local_file(&name, &path).await?,
             )),
-            CtlRequest::ProfileUpdate { id } => Ok(CtlResponse::Profile(
-                self.profile_store.update_profile(&id).await?,
-            )),
+            CtlRequest::ProfileActivate { id } => self.activate(&id).await,
             CtlRequest::ProfileDelete { id } => {
                 self.profile_store.delete_profile(&id).await?;
                 Ok(CtlResponse::Ack)

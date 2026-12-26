@@ -66,6 +66,8 @@ pub struct ProxyPreferences {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Preferences {
+    pub language: Option<cordtui_domain::UiLanguage>,
+    pub show_region_code: bool,
     pub proxies: ProxyPreferences,
     pub palette: Palette,
     pub today: bool,
@@ -120,7 +122,7 @@ impl Preferences {
         }
     }
 }
-pub type Persist = fn(&Preferences) -> Result<(), String>;
+pub type Persist = fn(&Preferences, &Preferences) -> Result<(), String>;
 pub type CheckRelease = fn(u16) -> Result<String, String>;
 
 #[cfg(test)]

@@ -116,3 +116,9 @@ flowchart TD
   - 上游 Concord 原生 IPC 要求 `config.apply(whole)` 传入的路径严格位于 `core.init` 指定的 `home`（即 `state_dir`）目录内。
   - `DaemonHub::stage_config_into_state_dir` 通过 `symlink_metadata` 拒绝符号链接与非常规文件，读取规范化源文件内容并原子写入 `<state_dir>/runtime/active.yaml`（权限 `0640`），再向内核下发 `config.apply(whole)`。
 - **路径与原子落盘安全**：配置、`cordd-settings.json` 与 `traffic_ledger.json` 写入均拒绝跟随符号链接，统一采用同目录临时文件 → `sync_all` → 权限收紧 → 原子 `rename` 模式，避免跨文件系统移动失败或半写文件损坏。
+
+## 配置提交与故障恢复
+
+守护进程是共享配置的唯一写入者。网络下载在写锁外完成，提交时再核对订阅标识、来源与激活状态。配置读锁隔离写入中间值。涉及多个文件的操作使用状态目录的私有写前日志，检查内核状态后删除日志。只有持有该目录实例锁的进程才能在启动时恢复。连接断开后，服务端完成已接收的操作，其他客户端按变更事件拉取新状态。
+
+偏好与 Linux 系统代理文件由应用层处理。偏好按当前用户和字段合并，系统代理按用户或系统作用域写入，客户端之间只发送失效通知。具体文件、继承规则和测试边界见[持久化矩阵](persistence.md)。

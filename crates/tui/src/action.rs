@@ -351,6 +351,7 @@ pub enum TailnetSettingField {
 /// 需要二次确认的高风险操作。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConfirmAction {
+    DiscardOverrides,
     DeleteProfile { id: String, name: String },
     CloseAllConnections,
     EnableMitm,
@@ -602,6 +603,7 @@ pub enum ModalState {
         error: Option<String>,
     },
     EditProfile {
+        original: Box<ProfileEntry>,
         id: String,
         name: String,
         source_url: String,
@@ -1249,6 +1251,7 @@ pub enum Action {
     },
     ResetSelectedOverride,
     SaveConfigOverrides,
+    ReloadOverrides,
     OpenProviderEditor(bool),
     OpenOverridesYamlModal,
 
@@ -1264,6 +1267,8 @@ pub enum Action {
 /// 后台异步任务回流到主状态机的事件。
 #[derive(Debug, Clone)]
 pub enum BackendEvent {
+    ConfigChanged,
+    ControlQueueFull,
     ReleaseChecked(Result<String, String>),
     PreferencesSaved(Result<(), String>),
     VersionLoaded(Result<CoreVersion, BackendError>),
@@ -1434,10 +1439,7 @@ pub enum BackendEvent {
         result: Result<Option<MitmBodyPreview>, BackendError>,
     },
     DaemonSettingsLoaded(Result<DaemonSettings, BackendError>),
-    DaemonSettingsSaved {
-        settings: DaemonSettings,
-        result: Result<(), BackendError>,
-    },
+    DaemonSettingsSaved(Result<DaemonSettings, BackendError>),
     BackupExported(Result<BackupExportReport, BackendError>),
     BackupInspected {
         path: String,
@@ -1464,6 +1466,7 @@ pub enum Effect {
     CheckRelease(u16),
     Persist(crate::preferences::Preferences),
     LoadInitialData,
+    RefreshConfig,
     RefreshTab(Tab),
     SyncStreams {
         tab: Tab,
@@ -1603,7 +1606,7 @@ pub enum Effect {
         response: bool,
     },
     LoadDaemonSettings,
-    SetDaemonSettings(DaemonSettings),
+    ChangeDaemonSetting(cordtui_domain::DaemonSetting),
     ExportBackup(BackupExportRequest),
     InspectBackup(std::path::PathBuf),
     RestoreBackup(BackupRestoreRequest),
@@ -1629,5 +1632,8 @@ pub enum Effect {
     LoadConfigOverrides,
     SaveConfigOverrides(Box<ConfigOverrides>),
     ImportProviderYaml(String),
-    SaveRawOverridesYaml(String),
+    SaveRawOverridesYaml {
+        raw_yaml: String,
+        expected: String,
+    },
 }

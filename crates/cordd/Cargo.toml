@@ -18,6 +18,7 @@ cordtui-concord-ipc = { workspace = true }
 cordtui-domain = { workspace = true }
 cordtui-profile-store = { workspace = true }
 reqwest = { workspace = true }
+rustix = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

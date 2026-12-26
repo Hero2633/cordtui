@@ -48,6 +48,46 @@ impl fmt::Debug for AgeKeyPatch {
     }
 }
 
+// 旧客户端把「不修改」编码为 null。恢复继承必须与其区分，避免重命名等操作意外清空定时设置。
+mod schedule_patch {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    enum Reset {
+        Inherit,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Change<T> {
+        Set(T),
+        Reset(Reset),
+    }
+
+    pub fn serialize<T: Serialize, S: Serializer>(
+        value: &Option<Option<T>>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        match value {
+            None => serializer.serialize_none(),
+            Some(None) => serializer.serialize_str("inherit"),
+            Some(Some(v)) => v.serialize(serializer),
+        }
+    }
+
+    pub fn deserialize<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<Option<T>>, D::Error> {
+        Ok(
+            Option::<Change<T>>::deserialize(deserializer)?.map(|change| match change {
+                Change::Set(v) => Some(v),
+                Change::Reset(Reset::Inherit) => None,
+            }),
+        )
+    }
+}
+
 /// 单条配置元数据编辑补丁。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProfilePatch {
@@ -56,10 +96,18 @@ pub struct ProfilePatch {
     #[serde(default)]
     pub source_url: Option<String>,
     /// `None` 不修改；`Some(None)` 清除以跟随全局；`Some(Some(bool))` 显式开关。
-    #[serde(default)]
+    #[serde(
+        default,
+        with = "schedule_patch",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub auto_update: Option<Option<bool>>,
     /// `None` 不修改；`Some(None)` 清除以跟随全局；`Some(Some(minutes))` 设定分钟数。
-    #[serde(default)]
+    #[serde(
+        default,
+        with = "schedule_patch",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub auto_update_interval_minutes: Option<Option<u32>>,
     #[serde(default)]
     pub age_key: AgeKeyPatch,
@@ -122,6 +170,7 @@ pub trait ProfileStore: Send + Sync {
         name: &str,
         path: &Path,
     ) -> Result<ProfileEntry, BackendError>;
+    /// 更新源。托管运行时若目标仍是激活配置，须在返回成功前完成重载。
     async fn update_profile(&self, id: &str) -> Result<ProfileEntry, BackendError>;
     async fn delete_profile(&self, id: &str) -> Result<(), BackendError>;
     async fn validate_profile(&self, id: &str) -> Result<ProfileValidationReport, BackendError>;
@@ -130,6 +179,17 @@ pub trait ProfileStore: Send + Sync {
         &self,
         id: &str,
     ) -> Result<(ConfigReloadSource, ProfileValidationReport), BackendError>;
+
+    /// 守护进程实现必须在同一个写事务内完成构建与应用。
+    async fn activate_profile(
+        &self,
+        id: &str,
+        backend: &dyn crate::CoreBackend,
+    ) -> Result<(ConfigReloadSource, ProfileValidationReport), BackendError> {
+        let (source, report) = self.build_active_config(id).await?;
+        backend.reload_config(source.clone()).await?;
+        Ok((source, report))
+    }
 
     async fn update_profile_meta(
         &self,

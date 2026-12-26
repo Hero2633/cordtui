@@ -270,39 +270,16 @@ async fn run_scheduled_subscription_update(
         }
     };
 
-    let mut active_updated_id: Option<String> = None;
     for entry in entries {
         if !is_profile_update_due(&entry, global_interval_secs, now_unix) {
             continue;
         }
-        match hub.profile_store().update_profile(&entry.id).await {
+        match hub.update_subscription(&entry.id).await {
             Ok(updated) => {
                 info!(profile_id = %updated.id, "scheduled subscription update succeeded");
-                if updated.active {
-                    active_updated_id = Some(updated.id);
-                }
             }
             Err(err) => {
                 warn!(profile_id = %entry.id, error = %err, "scheduled subscription update failed");
-            }
-        }
-    }
-
-    if let Some(active_id) = active_updated_id {
-        match hub
-            .profile_store()
-            .build_active_config_with_sha256(&active_id)
-            .await
-        {
-            Ok((path, sha256, _)) => {
-                if let Err(err) = hub.apply_active_config_path(&path, Some(sha256)).await {
-                    warn!(profile_id = %active_id, error = %err, "hot-apply after scheduled update failed");
-                } else {
-                    info!(profile_id = %active_id, "hot-applied updated active subscription");
-                }
-            }
-            Err(err) => {
-                warn!(profile_id = %active_id, error = %err, "failed to rebuild active profile after update");
             }
         }
     }

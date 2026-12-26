@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -42,12 +42,20 @@ static ID_COUNTER: AtomicU64 = AtomicU64::new(0);
 /// 转换为领域 `ProfileEntry` 时自动剥离明文，仅暴露 `has_age_key`。
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct StoredProfileRecord {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    selections: BTreeMap<String, ManualSelection>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     extension: String,
     #[serde(flatten)]
     entry: ProfileEntry,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     age_key: Option<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct ManualSelection {
+    kind: cordtui_domain::ProxyGroupType,
+    member: String,
 }
 
 impl std::ops::Deref for StoredProfileRecord {
@@ -68,6 +76,7 @@ impl StoredProfileRecord {
             entry,
             age_key,
             extension: String::new(),
+            selections: BTreeMap::new(),
         }
     }
 
@@ -96,6 +105,19 @@ impl ProfileStoreConfig {
     }
 }
 
+/// 仅由当前进程构造，下载完成后在持有配置锁时核对订阅身份。
+pub struct ProfileUpdate {
+    id: String,
+    url: String,
+    downloaded: DownloadedSubscription,
+}
+
+pub struct PendingImport {
+    name: String,
+    url: String,
+    downloaded: DownloadedSubscription,
+}
+
 struct DownloadedSubscription {
     body: String,
     userinfo: Option<SubscriptionUserInfo>,
@@ -116,6 +138,141 @@ pub struct FileProfileStore {
 }
 
 impl FileProfileStore {
+    pub async fn prepare_update(&self, id: &str) -> Result<ProfileUpdate, BackendError> {
+        validate_profile_id(id)?;
+
+        // 先读取目标 URL，释放锁后再执行网络下载，避免慢速订阅阻塞其他读写操作。
+        let url = {
+            let _guard = self.inner.io_lock.lock().await;
+            let entries = self.read_index_unlocked().await?;
+            let entry = entries
+                .iter()
+                .find(|entry| entry.id == id)
+                .ok_or_else(|| ProfileStoreError::NotFound { id: id.to_owned() })?;
+            entry
+                .source_url
+                .clone()
+                .ok_or_else(|| ProfileStoreError::LocalProfileNotUpdatable { id: id.to_owned() })?
+        };
+
+        let downloaded = self.fetch_subscription(&url).await?;
+        Ok(ProfileUpdate {
+            id: id.to_owned(),
+            url,
+            downloaded,
+        })
+    }
+
+    pub async fn commit_update(&self, update: ProfileUpdate) -> Result<ProfileEntry, BackendError> {
+        let ProfileUpdate {
+            id,
+            url,
+            downloaded,
+        } = update;
+        let id = id.as_str();
+
+        let _guard = self.inner.io_lock.lock().await;
+        let mut records = self.read_records_unlocked().await?;
+        let Some(pos) = records.iter().position(|rec| rec.entry.id == id) else {
+            return Err(ProfileStoreError::NotFound { id: id.to_owned() }.into());
+        };
+
+        if records[pos].entry.source_url.as_deref() != Some(url.as_str()) {
+            return Err(ProfileStoreError::InvalidInput {
+                message: "Subscription changed during download, retry the update".into(),
+            }
+            .into());
+        }
+        let source_path = self.source_path(id)?;
+        let state_dir = self.paths().state_dir.clone();
+        let body_bytes = downloaded.body.into_bytes();
+
+        tokio::task::spawn_blocking(move || {
+            atomic_write_no_symlink(&state_dir, &source_path, &body_bytes)
+        })
+        .await
+        .map_err(|err| ProfileStoreError::InvalidYaml {
+            message: format!("source update task panicked: {err}"),
+        })??;
+
+        let rec = &mut records[pos];
+        rec.entry.updated_at_rfc3339 = Some(now_rfc3339_utc());
+        if downloaded.userinfo.is_some() {
+            rec.entry.subscription_info = downloaded.userinfo;
+        }
+        let updated = rec.to_public();
+        self.write_records_unlocked(&records).await?;
+        debug!(profile_id = %updated.id, "updated remote subscription profile");
+        Ok(updated)
+    }
+
+    pub async fn prepare_import(
+        &self,
+        name: &str,
+        url: &str,
+    ) -> Result<PendingImport, BackendError> {
+        let trimmed_name = validate_profile_name(name)?;
+        let trimmed_url = url.trim();
+        let downloaded = self.fetch_subscription(trimmed_url).await?;
+        Ok(PendingImport {
+            name: trimmed_name,
+            url: trimmed_url.to_owned(),
+            downloaded,
+        })
+    }
+
+    pub async fn commit_import(&self, import: PendingImport) -> Result<ProfileEntry, BackendError> {
+        let PendingImport {
+            name: trimmed_name,
+            url: trimmed_url,
+            downloaded,
+        } = import;
+
+        let _guard = self.inner.io_lock.lock().await;
+        let mut records = self.read_records_unlocked().await?;
+        let entries_snapshot: Vec<ProfileEntry> = records.iter().map(|r| r.to_public()).collect();
+        let id = allocate_profile_id(
+            &trimmed_name,
+            &entries_snapshot,
+            &self.paths().sources_dir(),
+        );
+        let source_path = self.source_path(&id)?;
+        let state_dir = self.paths().state_dir.clone();
+        let body_bytes = downloaded.body.into_bytes();
+
+        let cleanup_path = source_path.clone();
+        let cleanup_root = state_dir.clone();
+        tokio::task::spawn_blocking(move || {
+            atomic_write_no_symlink(&state_dir, &source_path, &body_bytes)
+        })
+        .await
+        .map_err(|err| ProfileStoreError::InvalidYaml {
+            message: format!("source write task panicked: {err}"),
+        })??;
+
+        let entry = ProfileEntry {
+            id,
+            name: trimmed_name,
+            source_url: Some(trimmed_url),
+            updated_at_rfc3339: Some(now_rfc3339_utc()),
+            active: false,
+            subscription_info: downloaded.userinfo,
+            auto_update: None,
+            auto_update_interval_minutes: None,
+            has_age_key: false,
+        };
+        records.push(StoredProfileRecord::from_entry(entry.clone(), None));
+        if let Err(err) = self.write_records_unlocked(&records).await {
+            let _ = tokio::task::spawn_blocking(move || {
+                remove_file_no_symlink(&cleanup_root, &cleanup_path)
+            })
+            .await;
+            return Err(err.into());
+        }
+        debug!(profile_id = %entry.id, "imported remote subscription profile");
+        Ok(entry)
+    }
+
     pub fn new(config: ProfileStoreConfig) -> Self {
         let http_client = Client::builder()
             .timeout(HTTP_TIMEOUT)
@@ -143,6 +300,63 @@ impl FileProfileStore {
 
     pub fn config(&self) -> &ProfileStoreConfig {
         &self.inner.config
+    }
+
+    /// 只接受用户发起、内核确认的选择。自动策略的当前最优节点不属于这里。
+    pub async fn save_selection(
+        &self,
+        group: &str,
+        kind: cordtui_domain::ProxyGroupType,
+        member: &str,
+    ) -> Result<(), BackendError> {
+        let _guard = self.inner.io_lock.lock().await;
+        let mut records = self.read_records_unlocked().await?;
+        let Some(active) = records.iter_mut().find(|r| r.active) else {
+            return Err(BackendError::Rejected {
+                status: Some(409),
+                code: Some("no_active_profile".into()),
+                message: "Activate a profile before selecting a proxy".into(),
+            });
+        };
+        if member.is_empty() {
+            active.selections.remove(group);
+        } else {
+            active.selections.insert(
+                group.into(),
+                ManualSelection {
+                    kind,
+                    member: member.into(),
+                },
+            );
+        }
+        self.write_records_unlocked(&records).await?;
+        Ok(())
+    }
+
+    /// 同名组在更新后可能从手选变成自动。按新配置的类型和静态成员校验，动态集合交给内核。
+    pub async fn active_selections(&self) -> Result<BTreeMap<String, String>, BackendError> {
+        let _guard = self.inner.io_lock.lock().await;
+        let choices = self
+            .read_records_unlocked()
+            .await?
+            .into_iter()
+            .find(|r| r.active)
+            .map(|r| r.selections)
+            .unwrap_or_default();
+        if choices.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let paths = self.paths().clone();
+        tokio::task::spawn_blocking(move || {
+            let yaml =
+                read_optional_string_no_symlink(&paths.config_dir, &paths.active_config_path)?;
+            valid_selections(yaml.as_deref().unwrap_or_default(), choices)
+        })
+        .await
+        .map_err(|_| BackendError::Internal {
+            message: "selection validation task failed".into(),
+        })?
+        .map_err(Into::into)
     }
 
     /// 读取已落盘的 `active_config_path` 并返回 `(path, sha256_hex)`，供 `cordd` 启动时传给 `config.apply`。
@@ -454,53 +668,8 @@ impl ProfileStore for FileProfileStore {
     }
 
     async fn import_url(&self, name: &str, url: &str) -> Result<ProfileEntry, BackendError> {
-        let trimmed_name = validate_profile_name(name)?;
-        let trimmed_url = url.trim();
-        let downloaded = self.fetch_subscription(trimmed_url).await?;
-
-        let _guard = self.inner.io_lock.lock().await;
-        let mut records = self.read_records_unlocked().await?;
-        let entries_snapshot: Vec<ProfileEntry> = records.iter().map(|r| r.to_public()).collect();
-        let id = allocate_profile_id(
-            &trimmed_name,
-            &entries_snapshot,
-            &self.paths().sources_dir(),
-        );
-        let source_path = self.source_path(&id)?;
-        let state_dir = self.paths().state_dir.clone();
-        let body_bytes = downloaded.body.into_bytes();
-
-        let cleanup_path = source_path.clone();
-        let cleanup_root = state_dir.clone();
-        tokio::task::spawn_blocking(move || {
-            atomic_write_no_symlink(&state_dir, &source_path, &body_bytes)
-        })
-        .await
-        .map_err(|err| ProfileStoreError::InvalidYaml {
-            message: format!("source write task panicked: {err}"),
-        })??;
-
-        let entry = ProfileEntry {
-            id,
-            name: trimmed_name,
-            source_url: Some(trimmed_url.to_owned()),
-            updated_at_rfc3339: Some(now_rfc3339_utc()),
-            active: false,
-            subscription_info: downloaded.userinfo,
-            auto_update: None,
-            auto_update_interval_minutes: None,
-            has_age_key: false,
-        };
-        records.push(StoredProfileRecord::from_entry(entry.clone(), None));
-        if let Err(err) = self.write_records_unlocked(&records).await {
-            let _ = tokio::task::spawn_blocking(move || {
-                remove_file_no_symlink(&cleanup_root, &cleanup_path)
-            })
-            .await;
-            return Err(err.into());
-        }
-        debug!(profile_id = %entry.id, "imported remote subscription profile");
-        Ok(entry)
+        self.commit_import(self.prepare_import(name, url).await?)
+            .await
     }
 
     async fn import_local_file(
@@ -567,51 +736,7 @@ impl ProfileStore for FileProfileStore {
     }
 
     async fn update_profile(&self, id: &str) -> Result<ProfileEntry, BackendError> {
-        validate_profile_id(id)?;
-
-        // 先读取目标 URL，释放锁后再执行网络下载，避免慢速订阅阻塞其他读写操作。
-        let url = {
-            let _guard = self.inner.io_lock.lock().await;
-            let entries = self.read_index_unlocked().await?;
-            let entry = entries
-                .iter()
-                .find(|entry| entry.id == id)
-                .ok_or_else(|| ProfileStoreError::NotFound { id: id.to_owned() })?;
-            entry
-                .source_url
-                .clone()
-                .ok_or_else(|| ProfileStoreError::LocalProfileNotUpdatable { id: id.to_owned() })?
-        };
-
-        let downloaded = self.fetch_subscription(&url).await?;
-
-        let _guard = self.inner.io_lock.lock().await;
-        let mut records = self.read_records_unlocked().await?;
-        let Some(pos) = records.iter().position(|rec| rec.entry.id == id) else {
-            return Err(ProfileStoreError::NotFound { id: id.to_owned() }.into());
-        };
-
-        let source_path = self.source_path(id)?;
-        let state_dir = self.paths().state_dir.clone();
-        let body_bytes = downloaded.body.into_bytes();
-
-        tokio::task::spawn_blocking(move || {
-            atomic_write_no_symlink(&state_dir, &source_path, &body_bytes)
-        })
-        .await
-        .map_err(|err| ProfileStoreError::InvalidYaml {
-            message: format!("source update task panicked: {err}"),
-        })??;
-
-        let rec = &mut records[pos];
-        rec.entry.updated_at_rfc3339 = Some(now_rfc3339_utc());
-        if downloaded.userinfo.is_some() {
-            rec.entry.subscription_info = downloaded.userinfo;
-        }
-        let updated = rec.to_public();
-        self.write_records_unlocked(&records).await?;
-        debug!(profile_id = %updated.id, "updated remote subscription profile");
-        Ok(updated)
+        self.commit_update(self.prepare_update(id).await?).await
     }
 
     async fn delete_profile(&self, id: &str) -> Result<(), BackendError> {
@@ -630,6 +755,16 @@ impl ProfileStore for FileProfileStore {
                 message: format!("source delete task panicked: {err}"),
             })??;
 
+        if records[pos].active {
+            let paths = self.paths().clone();
+            tokio::task::spawn_blocking(move || {
+                remove_file_no_symlink(&paths.config_dir, &paths.active_config_path)
+            })
+            .await
+            .map_err(|_| BackendError::Internal {
+                message: "Active configuration cleanup failed".into(),
+            })??;
+        }
         records.remove(pos);
         self.write_records_unlocked(&records).await?;
         debug!(profile_id = %id, "deleted profile");
@@ -982,6 +1117,52 @@ impl ProfileStore for FileProfileStore {
             sha256,
         })
     }
+}
+
+fn valid_selections(
+    yaml: &str,
+    choices: BTreeMap<String, ManualSelection>,
+) -> Result<BTreeMap<String, String>, ProfileStoreError> {
+    use cordtui_domain::ProxyGroupType;
+    let config = validate_profile_yaml(yaml, None)?;
+    let groups: BTreeMap<_, _> = config["proxy-groups"]
+        .as_sequence()
+        .into_iter()
+        .flatten()
+        .filter_map(|g| Some((g["name"].as_str()?, g)))
+        .collect();
+    Ok(choices
+        .into_iter()
+        .filter_map(|(name, choice)| {
+            if choice.member.is_empty() || !choice.kind.supports_manual_select() {
+                return None;
+            }
+            if let Some(group) = groups.get(name.as_str()) {
+                if ProxyGroupType::from_raw(group["type"].as_str()?) != choice.kind {
+                    return None;
+                }
+                let dynamic = group["use"].is_sequence()
+                    || [
+                        "include-all",
+                        "include-all-proxies",
+                        "include-all-providers",
+                    ]
+                    .iter()
+                    .any(|k| group[*k].as_bool() == Some(true));
+                if !dynamic
+                    && !group["proxies"]
+                        .as_sequence()?
+                        .iter()
+                        .any(|p| p.as_str() == Some(&choice.member))
+                {
+                    return None;
+                }
+            } else if name != "GLOBAL" || choice.kind != ProxyGroupType::Selector {
+                return None;
+            }
+            Some((name, choice.member))
+        })
+        .collect())
 }
 
 fn read_records_sync(

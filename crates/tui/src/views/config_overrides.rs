@@ -1629,7 +1629,7 @@ pub fn render_toolbar(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_m
         )
     } else if state.tools.config_overrides_dirty {
         Span::styled(
-            format!(" * {} ", t(lang, "有未保存修改", "Unsaved changes")),
+            format!(" * R {} ", t(lang, "放弃未保存修改", "Discard edits")),
             theme::status_warn_style(),
         )
     } else {
@@ -1682,9 +1682,20 @@ pub fn render_toolbar(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_m
     }
 
     if x < right_edge {
+        let status_area = Rect::new(x, inner.y, right_edge - x, 1);
+        if state.tools.config_overrides_dirty && !state.tools.config_overrides_saving {
+            let width = (status_badge.width() as u16).min(status_area.width);
+            hit_map.register(
+                Rect {
+                    width,
+                    ..status_area
+                },
+                MouseTarget::ToolsOverrideReloadButton,
+            );
+        }
         frame.render_widget(
             Paragraph::new(status_badge).style(theme::card_style()),
-            Rect::new(x, inner.y, right_edge - x, 1),
+            status_area,
         );
     }
 }

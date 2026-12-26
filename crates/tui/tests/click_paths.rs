@@ -217,6 +217,13 @@ impl Audit {
             assert_ne!(s.tools.subpage, ToolsSubpage::Menu);
             self.screen(s.clone(), size);
             match s.tools.subpage {
+                ToolsSubpage::Tun => {
+                    s.tools.config_overrides_dirty = true;
+                    self.screen(s.clone(), size);
+                    s.reduce(Action::ReloadOverrides);
+                    self.screen(s.clone(), size);
+                    s.reduce(Action::ModalCancel);
+                }
                 ToolsSubpage::Resources => {
                     for tab in [ResourcesTab::Providers, ResourcesTab::Geo] {
                         s.tools.resources_tab = tab;
@@ -271,7 +278,15 @@ impl Audit {
 fn all_click_paths() {
     let mut audit = Audit::default();
     for lang in [UiLanguage::ZhCn, UiLanguage::EnUs] {
-        for size in [(60, 20), (80, 24), (100, 30), (120, 36), (160, 45)] {
+        for size in [
+            (60, 20),
+            (80, 24),
+            (100, 30),
+            (120, 36),
+            (140, 42),
+            (160, 45),
+            (200, 55),
+        ] {
             audit.pages(lang, size);
         }
     }

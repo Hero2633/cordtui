@@ -192,7 +192,7 @@ impl CoreBackend for DaemonBackend {
     }
 
     async fn patch_general(&self, patch: GeneralPatch) -> Result<(), BackendError> {
-        self.call_ack(CtlRequest::PatchGeneral { patch }).await
+        self.call_slow_ack(CtlRequest::PatchGeneral { patch }).await
     }
 
     async fn reload_config(&self, source: ConfigReloadSource) -> Result<(), BackendError> {
@@ -522,6 +522,24 @@ impl CoreBackend for DaemonBackend {
         }
     }
 
+    async fn system_proxy_changed(&self) -> Result<(), BackendError> {
+        self.call_ack(CtlRequest::SystemProxyChanged).await
+    }
+
+    async fn subscribe_changes(&self) -> Result<StreamSubscription<()>, BackendError> {
+        Ok(stream::spawn_ctl_stream(
+            self.socket_path.clone(),
+            CtlStreamKind::Changes,
+            self.request_timeout,
+            |frame| match frame {
+                CtlStreamFrame::Changes(ev) => Ok(ev.into()),
+                other => Err(BackendError::Protocol {
+                    message: format!("expected Changes stream frame, got {other:?}"),
+                }),
+            },
+        ))
+    }
+
     async fn subscribe_proxies(&self) -> Result<StreamSubscription<ProxyCatalog>, BackendError> {
         Ok(stream::spawn_ctl_stream(
             self.socket_path.clone(),
@@ -788,6 +806,19 @@ impl CoreBackend for DaemonBackend {
         }
     }
 
+    async fn change_daemon_setting(
+        &self,
+        change: cordtui_domain::DaemonSetting,
+    ) -> Result<DaemonSettings, BackendError> {
+        match self
+            .call(CtlRequest::ChangeDaemonSetting { change })
+            .await?
+        {
+            CtlResponse::DaemonSettings(settings) => Ok(settings),
+            other => Err(frame::unexpected_response("DaemonSettings", &other)),
+        }
+    }
+
     async fn set_daemon_settings(&self, settings: DaemonSettings) -> Result<(), BackendError> {
         self.call_ack(CtlRequest::SetDaemonSettings { settings })
             .await
@@ -871,12 +902,32 @@ impl CoreBackend for DaemonBackend {
             other => Err(frame::unexpected_response("ConfigOverrideSaved", &other)),
         }
     }
+    async fn save_raw_overrides_checked(
+        &self,
+        expected: String,
+        raw_yaml: String,
+    ) -> Result<ConfigOverrideSaveResult, BackendError> {
+        match self
+            .call_slow(CtlRequest::SaveRawOverridesYaml {
+                raw_yaml,
+                expected: Some(expected),
+            })
+            .await?
+        {
+            CtlResponse::ConfigOverrideSaved(result) => Ok(*result),
+            other => Err(frame::unexpected_response("ConfigOverrideSaved", &other)),
+        }
+    }
+
     async fn save_raw_overrides_yaml(
         &self,
         raw_yaml: String,
     ) -> Result<ConfigOverrideSaveResult, BackendError> {
         match self
-            .call_slow(CtlRequest::SaveRawOverridesYaml { raw_yaml })
+            .call_slow(CtlRequest::SaveRawOverridesYaml {
+                raw_yaml,
+                expected: None,
+            })
             .await?
         {
             CtlResponse::ConfigOverrideSaved(result) => Ok(*result),

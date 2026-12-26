@@ -232,7 +232,8 @@ fn yaml_quick_editor_modal_edits_and_submits_raw_yaml() {
     let effects = state.reduce(Action::ModalConfirm);
     assert!(effects.iter().any(|e| matches!(
         e,
-        cordtui_tui::action::Effect::SaveRawOverridesYaml(raw) if raw.ends_with('#')
+        cordtui_tui::action::Effect::SaveRawOverridesYaml { raw_yaml, expected }
+            if raw_yaml.ends_with('#') && expected == "ntp:\n  enable: true\n"
     )));
 }
 

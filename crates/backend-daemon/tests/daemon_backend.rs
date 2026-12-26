@@ -249,6 +249,22 @@ impl MockCtlServer {
                                 )
                                 .await;
                             }
+                            CtlStreamKind::Changes => {
+                                let frame =
+                                    CtlStreamFrame::Changes(CtlStreamEvent::Data { payload: () });
+                                let _ = write_ctl_frame(
+                                    &mut stream,
+                                    &CtlEnvelope::response(
+                                        0,
+                                        CtlResponse::StreamFrame {
+                                            stream_id: sid,
+                                            frame,
+                                        },
+                                    ),
+                                    CTL_WRITE_TIMEOUT,
+                                )
+                                .await;
+                            }
                             CtlStreamKind::Proxies => {
                                 let catalog = backend.proxies().await.unwrap_or_default();
                                 let frame = CtlStreamFrame::Proxies(CtlStreamEvent::Data {
@@ -335,6 +351,7 @@ async fn handle_unary(
     req: CtlRequest,
 ) -> CtlResponse {
     match req {
+        CtlRequest::SystemProxyChanged => CtlResponse::Ack,
         CtlRequest::GetCapabilities => CtlResponse::Capabilities(backend.capabilities()),
         CtlRequest::Version => to_resp(backend.version().await, CtlResponse::Version),
         CtlRequest::RuntimeInfo => to_resp(backend.runtime_info().await, CtlResponse::RuntimeInfo),
@@ -503,6 +520,10 @@ async fn handle_unary(
         CtlRequest::GetDaemonSettings => {
             to_resp(backend.daemon_settings().await, CtlResponse::DaemonSettings)
         }
+        CtlRequest::ChangeDaemonSetting { change } => to_resp(
+            backend.change_daemon_setting(change).await,
+            CtlResponse::DaemonSettings,
+        ),
         CtlRequest::SetDaemonSettings { settings } => {
             to_ack(backend.set_daemon_settings(settings).await)
         }
@@ -538,6 +559,10 @@ async fn handle_unary(
             profiles.validate_profile(&id).await,
             CtlResponse::ProfileValidation,
         ),
+        CtlRequest::ProfileActivate { id } => match profiles.activate_profile(&id, backend).await {
+            Ok((source, report)) => CtlResponse::ActiveConfig { source, report },
+            Err(err) => CtlResponse::Error(err.into()),
+        },
         CtlRequest::ProfileBuildActiveConfig { id } => {
             match profiles.build_active_config(&id).await {
                 Ok((source, report)) => CtlResponse::ActiveConfig { source, report },
@@ -580,10 +605,12 @@ async fn handle_unary(
                 CtlResponse::ConfigOverrideSaved(Box::new(v))
             })
         }
-        CtlRequest::SaveRawOverridesYaml { raw_yaml } => {
-            to_resp(backend.save_raw_overrides_yaml(raw_yaml).await, |v| {
-                CtlResponse::ConfigOverrideSaved(Box::new(v))
-            })
+        CtlRequest::SaveRawOverridesYaml { raw_yaml, expected } => {
+            let saved = match expected {
+                Some(prev) => backend.save_raw_overrides_checked(prev, raw_yaml).await,
+                None => backend.save_raw_overrides_yaml(raw_yaml).await,
+            };
+            to_resp(saved, |v| CtlResponse::ConfigOverrideSaved(Box::new(v)))
         }
         CtlRequest::Subscribe { .. } | CtlRequest::Unsubscribe { .. } => {
             CtlResponse::Error(BackendError::Unsupported("unexpected stream control").into())
@@ -775,6 +802,10 @@ async fn unary_rpc_capabilities_errors_and_profile_store_proxy() -> Result<(), B
     );
     assert!(!active_report.has_warnings());
     backend.reload_config(source).await?;
+    let (_, report) = store.activate_profile(&remote.id, &backend).await?;
+    assert!(!report.has_warnings());
+    let mut changes = backend.subscribe_changes().await?;
+    assert!(matches!(changes.recv().await, Some(StreamEvent::Data(()))));
     store.delete_profile(&local.id).await?;
     assert_eq!(store.list_profiles().await?.len(), 1);
 

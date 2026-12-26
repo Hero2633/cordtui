@@ -201,6 +201,15 @@ pub trait CoreBackend: Send + Sync {
         Err(BackendError::Unsupported("recent dns queries"))
     }
 
+    /// 系统/用户作用域文件由客户端写入，仅通知其他客户端重新读取各自作用域。
+    async fn system_proxy_changed(&self) -> Result<(), BackendError> {
+        Ok(())
+    }
+
+    async fn subscribe_changes(&self) -> Result<StreamSubscription<()>, BackendError> {
+        Err(BackendError::Unsupported("configuration changes"))
+    }
+
     async fn subscribe_proxies(&self) -> Result<StreamSubscription<ProxyCatalog>, BackendError> {
         Err(BackendError::Unsupported("proxy watch"))
     }
@@ -369,6 +378,15 @@ pub trait CoreBackend: Send + Sync {
         Err(BackendError::Unsupported("daemon settings"))
     }
 
+    async fn change_daemon_setting(
+        &self,
+        change: crate::DaemonSetting,
+    ) -> Result<DaemonSettings, BackendError> {
+        let settings = self.daemon_settings().await?.with_change(change);
+        self.set_daemon_settings(settings).await?;
+        Ok(settings)
+    }
+
     async fn set_daemon_settings(&self, _settings: DaemonSettings) -> Result<(), BackendError> {
         Err(BackendError::Unsupported("daemon settings"))
     }
@@ -419,6 +437,21 @@ pub trait CoreBackend: Send + Sync {
     ) -> Result<ConfigOverrideSaveResult, BackendError> {
         Err(BackendError::Unsupported("config overrides"))
     }
+    async fn save_raw_overrides_checked(
+        &self,
+        expected: String,
+        raw_yaml: String,
+    ) -> Result<ConfigOverrideSaveResult, BackendError> {
+        if self.config_overrides().await?.raw_yaml != expected {
+            return Err(BackendError::Rejected {
+                status: Some(409),
+                code: Some("stale_overrides".into()),
+                message: "Overrides changed in another client. Refresh and retry".into(),
+            });
+        }
+        self.save_raw_overrides_yaml(raw_yaml).await
+    }
+
     async fn save_raw_overrides_yaml(
         &self,
         _raw_yaml: String,

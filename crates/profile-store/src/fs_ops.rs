@@ -205,11 +205,23 @@ pub(crate) fn remove_file_no_symlink(
                     path: path.to_path_buf(),
                 });
             }
-            fs::remove_file(path).map_err(|err| ProfileStoreError::from_io(path, err))
+            fs::remove_file(path).map_err(|err| ProfileStoreError::from_io(path, err))?;
+            sync_parent(path)
         }
         Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
         Err(err) => Err(ProfileStoreError::from_io(path, err)),
     }
+}
+
+// 文件内容和目录项分别同步，避免掉电后已确认的 rename 或删除回退。
+fn sync_parent(path: &Path) -> Result<(), ProfileStoreError> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    File::open(parent)
+        .and_then(|f| f.sync_all())
+        .map_err(|e| ProfileStoreError::from_io(parent, e))
 }
 
 /// RAII 临时文件守护：未显式 `disarm()` 时在离开作用域自动清理，避免校验失败或异常遗留垃圾文件。
@@ -283,7 +295,7 @@ impl TempFileGuard {
         reject_if_symlink(target)?;
         fs::rename(&self.path, target).map_err(|err| ProfileStoreError::from_io(target, err))?;
         self.armed = false;
-        Ok(())
+        sync_parent(target)
     }
 }
 

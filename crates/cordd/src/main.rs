@@ -24,6 +24,19 @@ async fn main() -> Result<()> {
         "starting cordd daemon"
     );
 
+    // 先建立状态目录的单写者约束。重复启动的进程不能恢复正在提交的事务。
+    use rustix::fs::{FlockOperation, Mode, OFlags, flock, open};
+    std::fs::create_dir_all(&paths.store.state_dir)?;
+    let owner = open(
+        paths.store.state_dir.join(".cordd.lock"),
+        OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::RUSR | Mode::WUSR,
+    )?;
+    flock(&owner, FlockOperation::NonBlockingLockExclusive)
+        .context("Another cordd instance owns this state directory")?;
+    if cordtui_profile_store::ConfigTransaction::recover(paths.store.clone()).await? {
+        warn!("rolled back an interrupted configuration change");
+    }
     let hub = DaemonHub::new_with_default_interval(
         paths.clone(),
         cli.concord_bin.clone(),

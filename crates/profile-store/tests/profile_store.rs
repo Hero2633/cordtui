@@ -1240,3 +1240,162 @@ async fn profile_edit_reorder_preview_and_private_export() {
             .is_err()
     );
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn explicit_selections_follow_profile_identity_type_and_membership() {
+    use cordtui_domain::ProxyGroupType::{Selector, UrlTest};
+    let dir = TestDir::new("manual-choices");
+    let bin = dir.write_fake_concord("validator", "exit 0");
+    let store = make_store(&dir, bin.clone());
+    let fixture = "proxy-groups:
+  - {name: Route, type: select, proxies: [Auto, DIRECT]}
+  - {name: Auto, type: url-test, proxies: [DIRECT, REJECT]}
+rules: [MATCH,DIRECT]
+";
+    let input = dir.write_file("profile.yaml", fixture);
+    let a = store.import_local_file("First", &input).await.unwrap();
+    let b = store.import_local_file("Second", &input).await.unwrap();
+    store.build_active_config(&a.id).await.unwrap();
+    assert!(store.active_selections().await.unwrap().is_empty());
+    store
+        .save_selection("Route", Selector, "Auto")
+        .await
+        .unwrap();
+    store
+        .save_selection("Auto", UrlTest, "DIRECT")
+        .await
+        .unwrap();
+    let store = make_store(&dir, bin);
+    let choices = store.active_selections().await.unwrap();
+    assert_eq!(choices["Route"], "Auto");
+    assert_eq!(choices["Auto"], "DIRECT");
+    store.build_active_config(&b.id).await.unwrap();
+    assert!(store.active_selections().await.unwrap().is_empty());
+    store.build_active_config(&a.id).await.unwrap();
+    assert_eq!(store.active_selections().await.unwrap(), choices);
+    store.save_selection("Auto", UrlTest, "").await.unwrap();
+    assert_eq!(store.active_selections().await.unwrap().len(), 1);
+    let active = &dir.store_paths().active_config_path;
+    for changed in [
+        fixture.replace("type: select", "type: url-test"),
+        fixture.replace("[Auto, DIRECT]", "[DIRECT]"),
+        fixture.replace("name: Route", "name: New"),
+    ] {
+        fs::write(active, changed).unwrap();
+        assert!(store.active_selections().await.unwrap().is_empty());
+    }
+    store.delete_profile(&b.id).await.unwrap();
+    assert!(active.exists());
+    store.delete_profile(&a.id).await.unwrap();
+    assert!(!active.exists());
+    assert!(
+        store
+            .save_selection("Auto", UrlTest, "DIRECT")
+            .await
+            .is_err()
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn interrupted_changes_restore_all_files_and_can_be_retried() {
+    use cordtui_profile_store::{ConfigFile::*, ConfigTransaction};
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TestDir::new("journal");
+    let mut paths = dir.store_paths();
+    paths.state_dir = dir.path().join("data");
+    let original = [
+        (paths.active_config_path.clone(), "mode: rule"),
+        (paths.profiles_index_path(), "[]"),
+        (paths.sources_dir().join("sample.yaml"), "mode: direct"),
+    ];
+    for (file, data) in &original {
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, data).unwrap();
+    }
+    let files = || vec![Active, Index, Overrides, Source("sample".into())];
+    let _uncommitted = ConfigTransaction::begin(paths.clone(), files())
+        .await
+        .unwrap();
+    let journal = paths.state_dir.join("pending-config.json");
+    assert_eq!(
+        fs::metadata(&journal).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert!(
+        ConfigTransaction::begin(paths.clone(), files())
+            .await
+            .is_err()
+    );
+    fs::write(&original[0].0, "changed").unwrap();
+    fs::remove_file(&original[1].0).unwrap();
+    fs::write(paths.overrides_path(), "added").unwrap();
+    fs::remove_file(&original[2].0).unwrap();
+    assert!(ConfigTransaction::recover(paths.clone()).await.unwrap());
+    assert!(!ConfigTransaction::recover(paths.clone()).await.unwrap());
+    for (file, data) in &original {
+        assert_eq!(fs::read_to_string(file).unwrap(), *data);
+    }
+    assert!(!paths.overrides_path().exists());
+    let txn = ConfigTransaction::begin(paths.clone(), files())
+        .await
+        .unwrap();
+    fs::write(paths.overrides_path(), "mode: global").unwrap();
+    txn.commit().await.unwrap();
+    assert!(!ConfigTransaction::recover(paths.clone()).await.unwrap());
+    assert_eq!(
+        fs::read_to_string(paths.overrides_path()).unwrap(),
+        "mode: global"
+    );
+    assert!(
+        ConfigTransaction::begin(paths.clone(), vec![Source("../bad".into())])
+            .await
+            .is_err()
+    );
+    fs::write(&journal, "broken").unwrap();
+    assert!(ConfigTransaction::recover(paths.clone()).await.is_err());
+    assert!(journal.exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn quick_patches_preserve_pending_overrides_and_inherited_values() {
+    use cordtui_domain::{GeneralPatch, TunPatch, TunnelMode};
+    use cordtui_profile_store::persist_general_patch;
+    let dir = TestDir::new("quick-patch");
+    let validator = dir.write_fake_concord("validator", "exit 0");
+    let paths = dir.store_paths();
+    dir.write_file(
+        "config/runtime/active.yaml",
+        "mode: rule\nmixed-port: 7890\ntun:\n  stack: system\ndns:\n  enable: true\n",
+    );
+    dir.write_file(
+        "config/overrides.yaml",
+        "custom-key: [keep]\ntun:\n  mtu: 1400\n",
+    );
+    let patch = GeneralPatch {
+        tun: Some(TunPatch {
+            enable: Some(true),
+            ..Default::default()
+        }),
+        mode: Some(TunnelMode::Global),
+        ..Default::default()
+    };
+    let saved = persist_general_patch(paths.clone(), validator, patch)
+        .await
+        .unwrap();
+    assert_eq!(saved.tun.enable, Some(true));
+    let active: Value =
+        serde_yaml_ng::from_str(&fs::read_to_string(paths.active_config_path).unwrap()).unwrap();
+    assert_eq!(active["mode"], "global");
+    assert_eq!(active["tun"]["enable"], true);
+    assert_eq!(active["tun"]["stack"], "system");
+    assert_eq!(active["dns"]["enable"], true);
+    assert!(active["custom-key"].is_null());
+    let disk: Value = serde_yaml_ng::from_str(&saved.raw_yaml).unwrap();
+    assert!(disk["mixed-port"].is_null());
+    assert!(disk["dns"].is_null());
+    assert_eq!(disk["custom-key"][0], "keep");
+    assert_eq!(disk["tun"]["mtu"], 1400);
+}

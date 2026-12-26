@@ -2,7 +2,6 @@
 //! 所有网络/子进程/订阅/探针调用全部在后台 `tokio` 任务执行，主线程零阻塞。
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -36,6 +35,7 @@ impl ActiveStream {
 
 #[derive(Default)]
 struct StreamRegistry {
+    changes: Option<ActiveStream>,
     traffic: Option<ActiveStream>,
     memory: Option<ActiveStream>,
     connections: Option<ActiveStream>,
@@ -52,17 +52,41 @@ struct PreferenceWriter {
     task: JoinHandle<Result<(), String>>,
 }
 
+type ControlOperation = std::pin::Pin<Box<dyn Future<Output = ()> + Send>>;
+
+struct ControlWriter {
+    tx: mpsc::Sender<ControlOperation>,
+    task: JoinHandle<()>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Read {
+    General,
+    Proxies,
+    Profiles,
+    Settings,
+    Overrides,
+    Runtime,
+    SystemProxy,
+    Rules,
+    Providers,
+    Connections,
+    Dns,
+    Capture,
+}
+
 /// 驱动 `CoreBackend`、可选 `ProfileStore` 与可选 `SystemProxyController` 执行副作用并通过有界通道回流 `BackendEvent`。
 pub struct EffectExecutor {
     backend: Arc<dyn CoreBackend>,
     profiles: Option<Arc<dyn ProfileStore>>,
     sysproxy: Option<Arc<dyn SystemProxyController>>,
-    mixed_port: Arc<AtomicU16>,
     config: TuiConfig,
     event_tx: mpsc::Sender<BackendEvent>,
     root_cancel: CancellationToken,
     streams: Arc<Mutex<StreamRegistry>>,
     preference_writer: std::sync::OnceLock<PreferenceWriter>,
+    control_writer: std::sync::OnceLock<ControlWriter>,
+    reads: Mutex<std::collections::HashMap<Read, JoinHandle<()>>>,
 }
 
 impl EffectExecutor {
@@ -76,11 +100,12 @@ impl EffectExecutor {
             backend,
             profiles,
             sysproxy: None,
-            mixed_port: Arc::new(AtomicU16::new(0)),
             config,
             event_tx,
             root_cancel: CancellationToken::new(),
             preference_writer: Default::default(),
+            control_writer: Default::default(),
+            reads: Default::default(),
             streams: Arc::new(Mutex::new(StreamRegistry::default())),
         }
     }
@@ -94,6 +119,9 @@ impl EffectExecutor {
     /// 启动常驻核心流（`/traffic` 与 `/memory`），供侧边栏与 Dashboard/Traffic 实时展示。
     pub fn start_core_streams(&self) {
         let mut guard = self.streams.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.changes.is_none() {
+            guard.changes = Some(self.spawn_changes_stream());
+        }
         if guard.traffic.is_none() {
             guard.traffic = Some(self.spawn_traffic_stream());
         }
@@ -105,7 +133,13 @@ impl EffectExecutor {
     /// 停止全部后台流与测速任务（退出 TUI 时调用）。
     pub fn shutdown(&self) {
         self.root_cancel.cancel();
+        for (_, task) in self.reads.lock().unwrap_or_else(|e| e.into_inner()).drain() {
+            task.abort();
+        }
         let mut guard = self.streams.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(s) = guard.changes.take() {
+            s.stop_now();
+        }
         if let Some(s) = guard.traffic.take() {
             s.stop_now();
         }
@@ -134,13 +168,53 @@ impl EffectExecutor {
 
     // 关闭最后一个发送端后，watch 仍会交付未处理的最终快照。
     pub(crate) async fn finish_preferences(mut self) -> std::io::Result<()> {
+        let writes = self
+            .control_writer
+            .take()
+            .map(|ControlWriter { task, .. }| task);
         if let Some(PreferenceWriter { send, task }) = self.preference_writer.take() {
             drop(send);
             task.await
                 .map_err(std::io::Error::other)?
                 .map_err(std::io::Error::other)?;
         }
+        if let Some(task) = writes {
+            tokio::time::timeout(std::time::Duration::from_secs(3), task)
+                .await
+                .map_err(|_| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        "Pending changes are unconfirmed. Check status after reconnecting",
+                    )
+                })?
+                .map_err(std::io::Error::other)?;
+        }
         Ok(())
+    }
+
+    // 同类快照只消费最近一次请求，避免较慢的旧响应覆盖新状态。
+    fn latest(&self, kind: Read, op: impl Future<Output = ()> + Send + 'static) {
+        let mut reads = self.reads.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(task) = reads.remove(&kind) {
+            task.abort();
+        }
+        reads.insert(kind, tokio::spawn(op));
+    }
+
+    // 按操作顺序提交。多个独立 spawn 的调度顺序不能用来判断用户最后选择了哪个节点。
+    fn write(&self, op: impl Future<Output = ()> + Send + 'static) {
+        let writer = self.control_writer.get_or_init(|| {
+            let (tx, mut rx) = mpsc::channel::<ControlOperation>(32);
+            let task = tokio::spawn(async move {
+                while let Some(op) = rx.recv().await {
+                    op.await;
+                }
+            });
+            ControlWriter { tx, task }
+        });
+        if writer.tx.try_send(Box::pin(op)).is_err() {
+            let _ = self.event_tx.try_send(BackendEvent::ControlQueueFull);
+        }
     }
 
     /// 非阻塞派发一批副作用指令。
@@ -169,17 +243,24 @@ impl EffectExecutor {
                     // 连续切换时串行写入最新快照，避免旧任务最后完成并覆盖新设置。
                     let writer = self.preference_writer.get_or_init(|| {
                         let tx = self.event_tx.clone();
-                        let (send, mut recv) = tokio::sync::watch::channel(None);
+                        let (send, mut recv) =
+                            tokio::sync::watch::channel(None::<crate::preferences::Preferences>);
+                        let mut previous = self.config.preferences.clone();
                         let task = tokio::spawn(async move {
                             let mut last = Ok(());
                             while recv.changed().await.is_ok() {
                                 let Some(snapshot) = recv.borrow_and_update().clone() else {
                                     continue;
                                 };
+                                let before = previous.clone();
+                                let next = snapshot.clone();
                                 let result =
-                                    tokio::task::spawn_blocking(move || handler(&snapshot))
+                                    tokio::task::spawn_blocking(move || handler(&before, &next))
                                         .await
                                         .unwrap_or_else(|_| Err("Cannot save preferences".into()));
+                                if result.is_ok() {
+                                    previous = snapshot;
+                                }
                                 last = result;
                                 let _ = tx.send(BackendEvent::PreferencesSaved(last.clone())).await;
                             }
@@ -221,6 +302,15 @@ impl EffectExecutor {
                 if caps.supports_mitm {
                     self.spawn_mitm_status_load();
                 }
+            }
+            Effect::RefreshConfig => {
+                self.spawn_general_load();
+                self.spawn_runtime_info_load();
+                self.spawn_profiles_load();
+                self.spawn_daemon_settings_load();
+                self.spawn_sysproxy_load();
+                self.spawn_rules_load();
+                self.spawn_proxies_load();
             }
             Effect::RefreshTab(tab) => {
                 let caps = self.backend.capabilities();
@@ -331,15 +421,9 @@ impl EffectExecutor {
             }
             Effect::PatchGeneral(patch) => {
                 let backend = Arc::clone(&self.backend);
-                let mixed_port = Arc::clone(&self.mixed_port);
                 let tx = self.event_tx.clone();
-                tokio::spawn(async move {
+                self.write(async move {
                     let result = backend.patch_general(patch.clone()).await;
-                    if result.is_ok() {
-                        if let Some(port) = patch.mixed_port {
-                            mixed_port.store(port, Ordering::Relaxed);
-                        }
-                    }
                     let _ = tx
                         .send(BackendEvent::GeneralPatched { patch, result })
                         .await;
@@ -348,7 +432,7 @@ impl EffectExecutor {
             Effect::SelectProxy { group, proxy } => {
                 let backend = Arc::clone(&self.backend);
                 let tx = self.event_tx.clone();
-                tokio::spawn(async move {
+                self.write(async move {
                     let result = backend.select_proxy(&group, &proxy).await;
                     let _ = tx
                         .send(BackendEvent::ProxySelected {
@@ -362,7 +446,7 @@ impl EffectExecutor {
             Effect::UnfixProxy { group } => {
                 let backend = Arc::clone(&self.backend);
                 let tx = self.event_tx.clone();
-                tokio::spawn(async move {
+                self.write(async move {
                     let result = backend.unfix_proxy(&group).await;
                     let _ = tx.send(BackendEvent::ProxyUnfixed { group, result }).await;
                 });
@@ -385,7 +469,7 @@ impl EffectExecutor {
             Effect::ImportProfileUrl { name, url } => {
                 if let Some(store) = self.profiles.as_ref().map(Arc::clone) {
                     let tx = self.event_tx.clone();
-                    tokio::spawn(async move {
+                    self.write(async move {
                         let result = store.import_url(&name, &url).await;
                         let _ = tx.send(BackendEvent::ProfileImported(result)).await;
                     });
@@ -394,7 +478,7 @@ impl EffectExecutor {
             Effect::ImportProfileFile { name, path } => {
                 if let Some(store) = self.profiles.as_ref().map(Arc::clone) {
                     let tx = self.event_tx.clone();
-                    tokio::spawn(async move {
+                    self.write(async move {
                         let path_buf = PathBuf::from(path);
                         let result = store.import_local_file(&name, &path_buf).await;
                         let _ = tx.send(BackendEvent::ProfileImported(result)).await;
@@ -404,7 +488,7 @@ impl EffectExecutor {
             Effect::UpdateProfile { id } => {
                 if let Some(store) = self.profiles.as_ref().map(Arc::clone) {
                     let tx = self.event_tx.clone();
-                    tokio::spawn(async move {
+                    self.write(async move {
                         let result = store.update_profile(&id).await;
                         let _ = tx.send(BackendEvent::ProfileUpdated(result)).await;
                     });
@@ -413,7 +497,7 @@ impl EffectExecutor {
             Effect::UpdateAllRemoteProfiles { ids } => {
                 if let Some(store) = self.profiles.as_ref().map(Arc::clone) {
                     let tx = self.event_tx.clone();
-                    tokio::spawn(async move {
+                    self.write(async move {
                         let mut updated = 0usize;
                         let mut failed = 0usize;
                         let mut last_error = None;
@@ -441,7 +525,7 @@ impl EffectExecutor {
             Effect::DeleteProfile { id } => {
                 if let Some(store) = self.profiles.as_ref().map(Arc::clone) {
                     let tx = self.event_tx.clone();
-                    tokio::spawn(async move {
+                    self.write(async move {
                         let result = store.delete_profile(&id).await;
                         let _ = tx.send(BackendEvent::ProfileDeleted { id, result }).await;
                     });
@@ -462,10 +546,10 @@ impl EffectExecutor {
                 if let Some(store) = self.profiles.as_ref().map(Arc::clone) {
                     let backend = Arc::clone(&self.backend);
                     let tx = self.event_tx.clone();
-                    tokio::spawn(async move {
+                    self.write(async move {
                         let result = async {
-                            let (source, report) = store.build_active_config(&id).await?;
-                            backend.reload_config(source.clone()).await?;
+                            let (source, report) =
+                                store.activate_profile(&id, backend.as_ref()).await?;
                             let entries = store.list_profiles().await?;
                             Ok((source, report, entries))
                         }
@@ -669,7 +753,7 @@ impl EffectExecutor {
             Effect::SetEngineRunning { enable } => {
                 let backend = Arc::clone(&self.backend);
                 let tx = self.event_tx.clone();
-                tokio::spawn(async move {
+                self.write(async move {
                     let result = if enable {
                         backend.start_engine().await
                     } else {
@@ -897,14 +981,12 @@ impl EffectExecutor {
             Effect::LoadDaemonSettings => {
                 self.spawn_daemon_settings_load();
             }
-            Effect::SetDaemonSettings(settings) => {
+            Effect::ChangeDaemonSetting(change) => {
                 let backend = Arc::clone(&self.backend);
                 let tx = self.event_tx.clone();
-                tokio::spawn(async move {
-                    let result = backend.set_daemon_settings(settings).await;
-                    let _ = tx
-                        .send(BackendEvent::DaemonSettingsSaved { settings, result })
-                        .await;
+                self.write(async move {
+                    let result = backend.change_daemon_setting(change).await;
+                    let _ = tx.send(BackendEvent::DaemonSettingsSaved(result)).await;
                 });
             }
             Effect::ExportBackup(request) => {
@@ -932,7 +1014,7 @@ impl EffectExecutor {
             Effect::RestoreBackup(request) => {
                 let backend = Arc::clone(&self.backend);
                 let tx = self.event_tx.clone();
-                tokio::spawn(async move {
+                self.write(async move {
                     let result = backend.restore_backup(request).await;
                     let _ = tx.send(BackendEvent::BackupRestored(result)).await;
                 });
@@ -940,7 +1022,7 @@ impl EffectExecutor {
             Effect::UpdateProfileMeta { id, patch } => {
                 if let Some(store) = self.profiles.as_ref().map(Arc::clone) {
                     let tx = self.event_tx.clone();
-                    tokio::spawn(async move {
+                    self.write(async move {
                         let result = store.update_profile_meta(&id, patch).await;
                         let _ = tx.send(BackendEvent::ProfileMetaUpdated(result)).await;
                     });
@@ -949,7 +1031,7 @@ impl EffectExecutor {
             Effect::ReorderProfiles { ordered_ids } => {
                 if let Some(store) = self.profiles.as_ref().map(Arc::clone) {
                     let tx = self.event_tx.clone();
-                    tokio::spawn(async move {
+                    self.write(async move {
                         let result = store.reorder_profiles(&ordered_ids).await;
                         let _ = tx.send(BackendEvent::ProfilesReordered(result)).await;
                     });
@@ -997,7 +1079,7 @@ impl EffectExecutor {
             Effect::LoadConfigOverrides => {
                 let backend = Arc::clone(&self.backend);
                 let tx = self.event_tx.clone();
-                tokio::spawn(async move {
+                self.latest(Read::Overrides, async move {
                     let result = backend.config_overrides().await.map(Box::new);
                     let _ = tx.send(BackendEvent::ConfigOverridesLoaded(result)).await;
                 });
@@ -1005,7 +1087,7 @@ impl EffectExecutor {
             Effect::SaveConfigOverrides(overrides) => {
                 let backend = Arc::clone(&self.backend);
                 let tx = self.event_tx.clone();
-                tokio::spawn(async move {
+                self.write(async move {
                     let result = backend
                         .save_config_overrides(*overrides)
                         .await
@@ -1016,17 +1098,17 @@ impl EffectExecutor {
             Effect::ImportProviderYaml(raw_yaml) => {
                 let backend = Arc::clone(&self.backend);
                 let tx = self.event_tx.clone();
-                tokio::spawn(async move {
+                self.write(async move {
                     let result = backend.import_provider_yaml(raw_yaml).await.map(Box::new);
                     let _ = tx.send(BackendEvent::ConfigOverridesSaved(result)).await;
                 });
             }
-            Effect::SaveRawOverridesYaml(raw_yaml) => {
+            Effect::SaveRawOverridesYaml { raw_yaml, expected } => {
                 let backend = Arc::clone(&self.backend);
                 let tx = self.event_tx.clone();
-                tokio::spawn(async move {
+                self.write(async move {
                     let result = backend
-                        .save_raw_overrides_yaml(raw_yaml)
+                        .save_raw_overrides_checked(expected, raw_yaml)
                         .await
                         .map(Box::new);
                     let _ = tx.send(BackendEvent::ConfigOverridesSaved(result)).await;
@@ -1288,13 +1370,9 @@ impl EffectExecutor {
 
     fn spawn_general_load(&self) {
         let backend = Arc::clone(&self.backend);
-        let mixed_port = Arc::clone(&self.mixed_port);
         let tx = self.event_tx.clone();
-        tokio::spawn(async move {
+        self.latest(Read::General, async move {
             let res = backend.general().await;
-            if let Ok(general) = &res {
-                mixed_port.store(general.mixed_port, Ordering::Relaxed);
-            }
             let _ = tx.send(BackendEvent::GeneralLoaded(res)).await;
         });
     }
@@ -1304,7 +1382,7 @@ impl EffectExecutor {
             return;
         };
         let tx = self.event_tx.clone();
-        tokio::spawn(async move {
+        self.latest(Read::SystemProxy, async move {
             let event = match controller.status().await {
                 Ok(status) => BackendEvent::SystemProxyUpdated(status),
                 Err(err) => BackendEvent::SystemProxyFailed(err),
@@ -1326,15 +1404,18 @@ impl EffectExecutor {
             return;
         };
         let backend = Arc::clone(&self.backend);
-        let mixed_port = Arc::clone(&self.mixed_port);
-        tokio::spawn(async move {
-            let mut port = mixed_port.load(Ordering::Relaxed);
-            if enabled && port == 0 {
-                if let Ok(general) = backend.general().await {
-                    port = general.mixed_port;
-                    mixed_port.store(port, Ordering::Relaxed);
+        self.write(async move {
+            let port = if enabled {
+                match backend.general().await {
+                    Ok(g) => g.mixed_port,
+                    Err(err) => {
+                        let _ = tx.send(BackendEvent::SystemProxyFailed(err)).await;
+                        return;
+                    }
                 }
-            }
+            } else {
+                0
+            };
             if enabled && port == 0 {
                 let _ = tx
                     .send(BackendEvent::SystemProxyFailed(BackendError::Rejected {
@@ -1346,7 +1427,14 @@ impl EffectExecutor {
                 return;
             }
             let event = match controller.set_enabled(enabled, port).await {
-                Ok(status) => BackendEvent::SystemProxyUpdated(status),
+                Ok(status) => {
+                    let _ = tokio::time::timeout(
+                        std::time::Duration::from_millis(300),
+                        backend.system_proxy_changed(),
+                    )
+                    .await;
+                    BackendEvent::SystemProxyUpdated(status)
+                }
                 Err(err) => BackendEvent::SystemProxyFailed(err),
             };
             let _ = tx.send(event).await;
@@ -1356,7 +1444,7 @@ impl EffectExecutor {
     fn spawn_proxies_load(&self) {
         let backend = Arc::clone(&self.backend);
         let tx = self.event_tx.clone();
-        tokio::spawn(async move {
+        self.latest(Read::Proxies, async move {
             let _ = tx
                 .send(BackendEvent::ProxiesLoaded(backend.proxies().await))
                 .await;
@@ -1366,7 +1454,7 @@ impl EffectExecutor {
     fn spawn_profiles_load(&self) {
         if let Some(store) = self.profiles.as_ref().map(Arc::clone) {
             let tx = self.event_tx.clone();
-            tokio::spawn(async move {
+            self.latest(Read::Profiles, async move {
                 let _ = tx
                     .send(BackendEvent::ProfilesLoaded(store.list_profiles().await))
                     .await;
@@ -1377,7 +1465,7 @@ impl EffectExecutor {
     fn spawn_connections_snapshot(&self) {
         let backend = Arc::clone(&self.backend);
         let tx = self.event_tx.clone();
-        tokio::spawn(async move {
+        self.latest(Read::Connections, async move {
             let _ = tx
                 .send(BackendEvent::ConnectionsSnapshotLoaded(
                     backend.connections_snapshot().await,
@@ -1389,7 +1477,7 @@ impl EffectExecutor {
     fn spawn_rules_load(&self) {
         let backend = Arc::clone(&self.backend);
         let tx = self.event_tx.clone();
-        tokio::spawn(async move {
+        self.latest(Read::Rules, async move {
             let _ = tx
                 .send(BackendEvent::RulesLoaded(backend.rules().await))
                 .await;
@@ -1399,7 +1487,7 @@ impl EffectExecutor {
     fn spawn_providers_load(&self) {
         let backend = Arc::clone(&self.backend);
         let tx = self.event_tx.clone();
-        tokio::spawn(async move {
+        self.latest(Read::Providers, async move {
             let _ = tx
                 .send(BackendEvent::ProvidersLoaded(backend.providers().await))
                 .await;
@@ -1409,7 +1497,7 @@ impl EffectExecutor {
     fn spawn_runtime_info_load(&self) {
         let backend = Arc::clone(&self.backend);
         let tx = self.event_tx.clone();
-        tokio::spawn(async move {
+        self.latest(Read::Runtime, async move {
             let _ = tx
                 .send(BackendEvent::RuntimeInfoLoaded(
                     backend.runtime_info().await,
@@ -1421,7 +1509,7 @@ impl EffectExecutor {
     fn spawn_capture_overview_load(&self) {
         let backend = Arc::clone(&self.backend);
         let tx = self.event_tx.clone();
-        tokio::spawn(async move {
+        self.latest(Read::Capture, async move {
             let _ = tx
                 .send(BackendEvent::CaptureOverviewLoaded(
                     backend.capture_overview().await,
@@ -1433,7 +1521,7 @@ impl EffectExecutor {
     fn spawn_recent_dns_load(&self, limit: usize) {
         let backend = Arc::clone(&self.backend);
         let tx = self.event_tx.clone();
-        tokio::spawn(async move {
+        self.latest(Read::Dns, async move {
             let _ = tx
                 .send(BackendEvent::RecentDnsLoaded(
                     backend.recent_dns_queries(limit).await,
@@ -1445,7 +1533,7 @@ impl EffectExecutor {
     fn spawn_daemon_settings_load(&self) {
         let backend = Arc::clone(&self.backend);
         let tx = self.event_tx.clone();
-        tokio::spawn(async move {
+        self.latest(Read::Settings, async move {
             let result = backend.daemon_settings().await;
             let _ = tx.send(BackendEvent::DaemonSettingsLoaded(result)).await;
         });
@@ -1510,6 +1598,33 @@ impl EffectExecutor {
                 .send(BackendEvent::MitmStatusLoaded(backend.mitm_status().await))
                 .await;
         });
+    }
+
+    fn spawn_changes_stream(&self) -> ActiveStream {
+        let backend = Arc::clone(&self.backend);
+        let tx = self.event_tx.clone();
+        let stop = self.root_cancel.child_token();
+        let cancel = stop.clone();
+        let handle = tokio::spawn(async move {
+            let Ok(mut sub) = backend.subscribe_changes().await else {
+                return;
+            };
+            while let Some(Some(event)) = cancel.run_until_cancelled(sub.recv()).await {
+                match event {
+                    StreamEvent::Data(()) | StreamEvent::ResyncRequired => {
+                        // 多个文件与状态事件属于同一操作，聚合后只读一次最新快照。
+                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                        while sub.try_recv().is_ok() {}
+                        if tx.send(BackendEvent::ConfigChanged).await.is_err() {
+                            return;
+                        }
+                    }
+                    StreamEvent::Closed { .. } => return,
+                    StreamEvent::Reconnecting { .. } => {}
+                }
+            }
+        });
+        ActiveStream { stop, handle }
     }
 
     fn spawn_traffic_stream(&self) -> ActiveStream {

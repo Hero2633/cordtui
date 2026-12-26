@@ -79,10 +79,18 @@
 
 ### 资源与流量查询（FC-10）
 
-- `ctl.sock` 的 `geo_status` 返回三类文件大小、修改时间、覆写 URL 和更新策略。`update_geo_item` 调用 `geo.update`。`set_geo_url_override` 写入 `geox-url`，在线设置使用 `config.patch`，清除时尝试重新应用激活配置。无激活配置时，下次激活生效。
+- `ctl.sock` 的 `geo_status` 返回三类文件大小、修改时间、覆写 URL 和更新策略。`update_geo_item` 调用 `geo.update`。`set_geo_url_override` 写入 `geox-url`，保存或清除后重新构建并应用激活配置。无激活配置时，下次激活生效。
 - `import_provider_yaml` 在守护进程端合并新增集合，返回 `ConfigOverrideSaved` 和重载结果。`preview_rule_provider` 通过 `provider.list` 按名称查找规则集。二进制文件通过 `ruleSet.dump` 内联返回，文本文件限制在状态目录内。预览最多 64 KiB。
 - `traffic_report` 的可选 `bucket_index` 从 0 开始。总览与排名只统计选中桶，柱图保留整个周期。`traffic_item_detail` 接受相同的范围、偏移和桶序号，另需 `dimension`（apps、domains、nodes）和 `name`。每小时最多保留 1024 条交叉记录。旧账本或超出容量时，无法归类的字节单列为 `unclassified_bytes`。
 
 ### 配置扩展与分享链接
 
 控制面新增 `profile_extension`（参数 `id` 和可选 `content`，省略或 null 表示读取，空字符串表示清除）与 `profile_links`（参数 `id`），均返回 `profile_text`。两者使用慢请求超时。守护进程通过 Concord 原生 `convert.decodeLinks` 和 `convert.encodeLinks` 处理分享链接。扩展保存在私有配置索引中，常规配置列表不返回扩展正文。客户端与守护进程需配套升级。
+
+### v0.1.1 持久化和并发语义
+
+- 控制面 `profile_activate` 使用 `id`，成功返回 `active_config`，已经校验、落盘并重载。`profile_update` 若提交时条目处于激活状态，也完成同样的应用步骤。旧 `profile_build_active_config` 保留纯构建行为。客户端与服务端须配套升级。
+- `patch_general` 以原生 `config.patch` 热改并核对 `config.general` 和 `engine.state`。写回快照和覆写的只有明确传入的键。应用配置时 `whole.selection` 仅含当前订阅的手选与固定映射。`proxy.select` 后回读 Selector 的 `now` 或自动组的 `fixed`，空固定表示解除。只有快照摘要与前次成功应用相符且无需重放显式选择时才尝试 replay。
+- `changes` 流在订阅或重连后立即发送一次空数据事件。后续通知只表示缓存可能过期，客户端合并通知并重读状态。`system_proxy_changed` 请求通知其他客户端重读本机代理文件，不经守护进程传递本机环境或用户名。
+- `save_config_overrides` 的 `raw_yaml` 和 `save_raw_overrides_yaml` 可选的 `expected` 是编辑前文本。冲突返回 `stale_overrides`，旧客户端省略 `expected` 时沿用原始保存语义。`change_daemon_setting` 一次更新一个调度参数并返回合并结果，完整替换接口仍可用。
+- 在 `profile_update_meta.patch` 中，缺失的调度键和旧客户端发送的 null 保持原值，字符串 `inherit` 清除单条覆写，布尔和整数设置显式值。使用场景见[审计与重启实测](persistence.md)。

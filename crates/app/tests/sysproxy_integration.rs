@@ -342,3 +342,21 @@ fn user_scope_off_refuses_to_claim_success_when_system_proxy_remains_active() {
     let off = sysproxy::apply_enabled(&sys_ctx, false, 0).expect("system off succeeds");
     assert!(!off.enabled);
 }
+
+#[test]
+fn system_scope_rejects_partial_multi_file_updates_and_user_scope_masking() {
+    let root = TempRoot::new("split");
+    let ctx = system_ctx(root.path());
+    sysproxy::apply_enabled(&ctx, true, 8010).unwrap();
+    let user = user_ctx(root.path());
+    assert!(sysproxy::apply_enabled(&user, true, 8011).is_err());
+    assert!(!user.user_env_file().unwrap().exists());
+    let before = fs::read(ctx.profile_d_file()).unwrap();
+    fs::remove_file(ctx.apt_conf_file()).unwrap();
+    fs::create_dir(ctx.apt_conf_file()).unwrap();
+    for enabled in [true, false] {
+        assert!(sysproxy::apply_enabled(&ctx, enabled, 8020).is_err());
+        assert_eq!(fs::read(ctx.profile_d_file()).unwrap(), before);
+        assert_eq!(sysproxy::inspect_status(&ctx).unwrap().port, 8010);
+    }
+}

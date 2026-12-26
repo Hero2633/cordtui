@@ -2,6 +2,8 @@
 
 稳定基线为 `8d956c5`。集成分支为 `feat/modern-tui`。仓库自带 [cordtui-design](../../.agents/skills/cordtui-design/SKILL.md)，支持自动发现的客户端可用 `$cordtui-design`，其他客户端直接阅读该文件。无需安装外部 Skill、付费服务或桌面应用。
 
+[配置恢复与编辑冲突操作](../persistence.md)记录了 v0.1.1 的实机键鼠路径和基准对比。
+
 ## 从这里开始
 
 1. 运行 `git status -sb`、`git worktree list`、`git log -1 --oneline`。核对集成分支已包含交接文件，保留旧功能分支和其他工作树。后续开发从已发布基线创建独立分支，禁止重置覆盖。

@@ -366,5 +366,8 @@ pub(crate) fn atomic_write_private_file(
         let _ = std::fs::remove_file(&tmp_path);
         return Err(err);
     }
+    if !parent.as_os_str().is_empty() {
+        std::fs::File::open(parent)?.sync_all()?;
+    }
     Ok(())
 }

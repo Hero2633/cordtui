@@ -1051,6 +1051,28 @@ pub struct DaemonSettings {
     pub geo_update_interval_hours: u32,
 }
 
+/// 单项更新以守护进程内的最新设置为基础，避免两个客户端互相覆盖独立的定时任务。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DaemonSetting {
+    SubscriptionInterval(u64),
+    GeoAutoUpdate(bool),
+    GeoInterval(u32),
+}
+
+impl DaemonSettings {
+    pub fn with_change(mut self, change: DaemonSetting) -> Self {
+        match change {
+            DaemonSetting::SubscriptionInterval(secs) => {
+                self.subscription_update_interval_secs = secs
+            }
+            DaemonSetting::GeoAutoUpdate(enabled) => self.geo_auto_update = enabled,
+            DaemonSetting::GeoInterval(hours) => self.geo_update_interval_hours = hours,
+        }
+        self
+    }
+}
+
 impl Default for DaemonSettings {
     fn default() -> Self {
         Self {

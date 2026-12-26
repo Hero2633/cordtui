@@ -255,81 +255,124 @@ pub fn apply_enabled(
     enabled: bool,
     port: u16,
 ) -> Result<SystemProxyStatus, BackendError> {
-    let scope = ctx.effective_scope();
     if enabled {
         validate_port(port)?;
-        let env_content = render_proxy_env_exports(port, DEFAULT_NO_PROXY)?;
-        match scope {
-            SysProxyScope::System => {
-                let mut wrote_any = false;
-                let profile_d_file = ctx.profile_d_file();
-                if dir_exists_non_symlink(parent_dir(&profile_d_file)?)? {
-                    atomic_write_regular_file(&profile_d_file, env_content.as_bytes(), 0o644)?;
-                    wrote_any = true;
-                }
-                let apt_file = ctx.apt_conf_file();
-                if dir_exists_non_symlink(parent_dir(&apt_file)?)? {
-                    let apt_content = render_apt_proxy_conf(port)?;
-                    atomic_write_regular_file(&apt_file, apt_content.as_bytes(), 0o644)?;
-                    wrote_any = true;
-                }
-                let sys_env_file = ctx.system_env_file();
-                if dir_exists_non_symlink(parent_dir(&sys_env_file)?)? {
-                    atomic_write_regular_file(&sys_env_file, env_content.as_bytes(), 0o644)?;
-                    wrote_any = true;
-                }
-                if !wrote_any {
-                    return Err(internal_err(
-                        "no writable system proxy target directory found (/etc/profile.d, /etc/apt/apt.conf.d, /etc/cordtui)",
-                    ));
-                }
-            }
-            SysProxyScope::User => {
-                let user_env = ctx.user_env_file().ok_or_else(|| {
-                    internal_err(
-                        "cannot resolve user proxy.env path: HOME and XDG_CONFIG_HOME are unset",
-                    )
-                })?;
-                let parent = parent_dir(&user_env)?;
-                ensure_dir_non_symlink(parent)?;
-                atomic_write_regular_file(&user_env, env_content.as_bytes(), 0o644)?;
-            }
-        }
-        if ctx.sync_desktop_proxy {
-            sync_gnome_proxy(true, port);
-        }
+    }
+    let scope = ctx.effective_scope();
+    let mut files = Vec::new();
+    let mut add = |path, data: String| files.push((path, enabled.then_some(data)));
+    let env_content = if enabled {
+        render_proxy_env_exports(port, DEFAULT_NO_PROXY)?
     } else {
-        match scope {
-            SysProxyScope::System => {
-                remove_regular_file_if_exists(&ctx.profile_d_file())?;
-                remove_regular_file_if_exists(&ctx.apt_conf_file())?;
-                remove_regular_file_if_exists(&ctx.system_env_file())?;
-                // 避免 root 此前或普通用户模式下残留 user proxy.env 导致 status 仍显示开启
-                if let Some(user_env) = ctx.user_env_file() {
-                    if ctx.force_scope.is_none() {
-                        let _ = remove_regular_file_if_exists(&user_env);
-                    }
+        String::new()
+    };
+    match scope {
+        SysProxyScope::System => {
+            for path in [ctx.profile_d_file(), ctx.system_env_file()] {
+                if dir_exists_non_symlink(parent_dir(&path)?)? {
+                    add(path, env_content.clone());
                 }
             }
-            SysProxyScope::User => {
-                if let Some(user_env) = ctx.user_env_file() {
-                    remove_regular_file_if_exists(&user_env)?;
-                }
-                let remaining = inspect_status(ctx)?;
-                if remaining.enabled && remaining.scope == SysProxyScope::System.as_str() {
-                    return Err(rejected_err(
-                        "permission_required",
-                        "system-scoped proxy files are still active; re-run with `sudo cordtui sysproxy off`",
-                    ));
-                }
+            if enabled && files.is_empty() {
+                return Err(internal_err(
+                    "No system proxy environment directory is available",
+                ));
+            }
+            let apt = ctx.apt_conf_file();
+            if dir_exists_non_symlink(parent_dir(&apt)?)? {
+                files.push((
+                    apt,
+                    if enabled {
+                        Some(render_apt_proxy_conf(port)?)
+                    } else {
+                        None
+                    },
+                ));
+            }
+            if !enabled
+                && ctx.force_scope.is_none()
+                && let Some(user_env) = ctx.user_env_file()
+                && dir_exists_non_symlink(parent_dir(&user_env)?)?
+            {
+                files.push((user_env, None));
             }
         }
-        if ctx.sync_desktop_proxy {
-            sync_gnome_proxy(false, 0);
+        SysProxyScope::User => {
+            if inspect_status(ctx)?.scope == SysProxyScope::System.as_str() {
+                return Err(rejected_err(
+                    "permission_required",
+                    "System proxy files are active. Run sudo cordtui sysproxy off before changing user settings",
+                ));
+            }
+            if let Some(user_env) = ctx.user_env_file() {
+                if enabled {
+                    ensure_dir_non_symlink(parent_dir(&user_env)?)?;
+                }
+                if dir_exists_non_symlink(parent_dir(&user_env)?)? {
+                    add(user_env, env_content);
+                }
+            } else if enabled {
+                return Err(internal_err(
+                    "Cannot resolve the user proxy environment path",
+                ));
+            }
         }
     }
-
-    inspect_status(ctx)
+    let _lock = files
+        .first()
+        .map(|(p, _)| -> Result<_, BackendError> {
+            let dir = fs::File::open(parent_dir(p)?).map_err(|e| internal_err(e.to_string()))?;
+            rustix::fs::flock(&dir, rustix::fs::FlockOperation::LockExclusive)
+                .map_err(|e| internal_err(e.to_string()))?;
+            Ok(dir)
+        })
+        .transpose()?;
+    // 检查全部落点后才开始修改，后面的文件失败时恢复先前值及权限。
+    let previous = files
+        .iter()
+        .map(|(p, _)| read_existing_regular_file_with_mode(p))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut touched = 0;
+    let result = (|| {
+        for (path, value) in &files {
+            touched += 1;
+            if let Some(data) = value {
+                atomic_write_regular_file(path, data.as_bytes(), 0o644)?;
+            } else {
+                remove_regular_file_if_exists(path)?;
+            }
+        }
+        let actual = inspect_status(ctx)?;
+        if actual.enabled != enabled || (enabled && actual.port != port) {
+            return Err(rejected_err(
+                "proxy_scope_conflict",
+                "System proxy scope conflict. Check sysproxy status",
+            ));
+        }
+        Ok(actual)
+    })();
+    if result.is_err() {
+        let mut rollback_failed = false;
+        for ((path, _), (old, mode)) in files.iter().zip(previous).take(touched).rev() {
+            if read_existing_regular_file_with_mode(path)
+                .is_ok_and(|(value, m)| value == old && m == mode)
+            {
+                continue;
+            }
+            rollback_failed |= match mode {
+                Some(mode) => atomic_write_regular_file(path, old.as_bytes(), mode).is_err(),
+                None => remove_regular_file_if_exists(path).is_err(),
+            };
+        }
+        if rollback_failed {
+            return Err(internal_err(
+                "Could not restore every system proxy file. Check sysproxy status",
+            ));
+        }
+    } else if ctx.sync_desktop_proxy {
+        sync_gnome_proxy(enabled, if enabled { port } else { 0 });
+    }
+    result
 }
 
 /// 幂等安装轻量 `PROMPT_COMMAND` 同步钩子至 `~/.bashrc`。
@@ -529,8 +572,18 @@ fn strip_hook_block(content: &str) -> String {
 }
 
 fn read_proxy_env_file(path: &Path) -> Result<Option<(u16, String)>, BackendError> {
-    let Ok(meta) = fs::symlink_metadata(path) else {
-        return Ok(None);
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        // 受限系统目录对普通用户不可遍历，继续检查公开的 profile.d 与本人作用域。
+        Err(err)
+            if matches!(
+                err.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
+            ) =>
+        {
+            return Ok(None);
+        }
+        Err(err) => return Err(internal_err(err.to_string())),
     };
     if meta.file_type().is_symlink() || !meta.file_type().is_file() {
         return Err(rejected_err(
@@ -744,7 +797,7 @@ fn atomic_write_regular_file(path: &Path, content: &[u8], mode: u32) -> Result<(
                     )));
                 }
                 guard.disarm();
-                return Ok(());
+                return sync_proxy_directory(parent);
             }
             Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(err) => {
@@ -762,9 +815,17 @@ fn atomic_write_regular_file(path: &Path, content: &[u8], mode: u32) -> Result<(
     )))
 }
 
+fn sync_proxy_directory(parent: &Path) -> Result<(), BackendError> {
+    fs::File::open(parent)
+        .and_then(|dir| dir.sync_all())
+        .map_err(|e| internal_err(e.to_string()))
+}
+
 fn remove_regular_file_if_exists(path: &Path) -> Result<bool, BackendError> {
-    let Ok(meta) = fs::symlink_metadata(path) else {
-        return Ok(false);
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(err) => return Err(internal_err(err.to_string())),
     };
     if meta.file_type().is_symlink() || meta.file_type().is_dir() {
         return Err(rejected_err(
@@ -777,6 +838,7 @@ fn remove_regular_file_if_exists(path: &Path) -> Result<bool, BackendError> {
     }
     fs::remove_file(path)
         .map_err(|err| internal_err(format!("failed to remove '{}': {err}", path.display())))?;
+    sync_proxy_directory(parent_dir(path)?)?;
     Ok(true)
 }
 

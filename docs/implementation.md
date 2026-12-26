@@ -112,3 +112,9 @@ crates/tui/src/
 5. **`profile-store`**：基于 RAII 临时目录验证多订阅 CRUD、HTML 错误页拦截、覆写深度合并、外部控制器剥离及符号链接防御。
 6. **`tui`**：注入 `MockBackend`（默认 `daemon_native()`）+ `ratatui::backend::TestBackend`，验证 6 大主页面（含首次无订阅提示且不弹窗）、工具二级子页（含「备份与恢复」内的自动更新间隔设置）、纯单宽零错位图标宽度检查、键盘/鼠标点击与切页流取消。
 7. **`app`**：CLI 解析、`sysproxy` / `proxy-env`、以及 `upgrade` / `uninstall` 集成测试。
+
+## v0.1.1 配置一致性回归
+
+- `cordd/src/hub/config.rs` 串行化变更，执行验证和必要的内核补偿。`profile-store/src/transaction.rs` 的日志只接受预定义目标与已校验的订阅 ID。恢复支持重复执行，事务期间断开客户端不会取消正在写盘的 RPC。
+- `effects.rs` 串行提交配置操作，取消已被更新请求取代的同类快照。历史流量查询仍保留各时间范围的独立结果。原始 YAML 和表单保留编辑基准，发生冲突时保留用户草稿。
+- 使用 `cargo test -p cordtui-profile-store --test profile_store` 和 `cargo test -p cordtui-cordd --test daemon_integration` 验证索引、写前日志、过期写入、按项更新及原生 IPC。真实回滚步骤和数据边界见[持久化验证](persistence.md)。

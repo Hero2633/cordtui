@@ -299,6 +299,10 @@ impl PersistentTailnetStore {
         &self.path
     }
 
+    pub(crate) fn restore_snapshot(&self, cfg: PersistedTailnetConfig) {
+        *self.inner.write().unwrap_or_else(|e| e.into_inner()) = cfg;
+    }
+
     pub fn snapshot(&self) -> PersistedTailnetConfig {
         self.inner
             .read()
@@ -319,9 +323,7 @@ impl PersistentTailnetStore {
             .await
             .map_err(std::io::Error::other)??;
 
-        if let Ok(mut guard) = self.inner.write() {
-            *guard = cfg;
-        }
+        self.restore_snapshot(cfg);
         Ok(())
     }
 }

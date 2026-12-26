@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use anyhow::{Context, Result, bail};
 use cordtui_backend_daemon::{DEFAULT_DAEMON_SOCKET_SYSTEM, DaemonBackendConfig};
 use cordtui_domain::{BackendCapabilities, ServiceProbeTarget, UiLanguage, default_service_probes};
-use cordtui_tui::TuiConfig;
+use cordtui_tui::{TuiConfig, preferences::Preferences};
 
 use crate::cli::Cli;
 
@@ -378,7 +378,7 @@ fn legacy_theme(palette: cordtui_tui::preferences::Palette) -> cordtui_tui::pref
 }
 
 fn parse_preferences(table: &toml::Table) -> Result<cordtui_tui::preferences::Preferences> {
-    use cordtui_tui::preferences::{Palette, Preferences};
+    use cordtui_tui::preferences::Palette;
     let read_theme = |key: &str| -> Result<Option<Palette>> {
         optional_non_empty_string(table, "preferences", key)?
             .map(|name| {
@@ -396,6 +396,10 @@ fn parse_preferences(table: &toml::Table) -> Result<cordtui_tui::preferences::Pr
         .unwrap_or_default();
     let mut prefs = Preferences {
         palette,
+        language: optional_non_empty_string(table, "preferences", "language")?
+            .map(|s| s.parse())
+            .transpose()?,
+        show_region_code: optional_bool(table, "preferences", "show_region_code")?.unwrap_or(false),
         today: optional_bool(table, "preferences", "today")?.unwrap_or(false),
         ..Default::default()
     };
@@ -422,6 +426,10 @@ fn preference_value(p: &cordtui_tui::preferences::Preferences) -> Result<toml::V
         table.insert("modern_theme".into(), p.palette.label().into());
     }
     table.insert("today".into(), p.today.into());
+    if let Some(language) = p.language {
+        table.insert("language".into(), language.as_str().into());
+    }
+    table.insert("show_region_code".into(), p.show_region_code.into());
     table.insert(
         "shortcuts".into(),
         toml::Value::Table(
@@ -434,12 +442,69 @@ fn preference_value(p: &cordtui_tui::preferences::Preferences) -> Result<toml::V
     table.insert("proxies".into(), toml::Value::try_from(&p.proxies)?);
     Ok(toml::Value::Table(table))
 }
-fn save_preferences(p: &cordtui_tui::preferences::Preferences) -> Result<(), String> {
+fn save_preferences(before: &Preferences, next: &Preferences) -> Result<(), String> {
     let path =
         default_user_config_path(&EnvVars::from_process()).with_file_name("preferences.toml");
-    let value = preference_value(p).map_err(|e| e.to_string())?;
-    let content = toml::to_string(&value).map_err(|e| e.to_string())?;
-    save_private_toml(&path, &content).map_err(|e| e.to_string())
+    update_preferences(&path, before, next).map_err(|e| e.to_string())
+}
+
+fn update_preferences(path: &Path, before: &Preferences, next: &Preferences) -> Result<()> {
+    let dir = path.parent().context("Missing preferences directory")?;
+    ensure_private_dir(dir)?;
+    // 被替换文件的锁不会随 rename 转移，锁定稳定的父目录再合并本客户端的变更。
+    let lock = fs::File::open(dir)?;
+    rustix::fs::flock(&lock, rustix::fs::FlockOperation::LockExclusive)?;
+    let read = match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => Some(fs::read_to_string(path)?.parse::<toml::Table>()?),
+        Ok(_) => bail!("Expected a regular preferences file"),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.into()),
+    };
+    let next_value = preference_value(next)?;
+    let value = if let Some(existing) = read {
+        parse_preferences(&existing)?;
+        let mut merged = toml::Value::Table(existing);
+        merge_preference_changes(&mut merged, &preference_value(before)?, &next_value);
+        let table = merged.as_table_mut().context("invalid preferences")?;
+        if before.palette != next.palette {
+            // 旧主题别名与实际色板必须成对更新。
+            for key in ["theme", "modern_theme"] {
+                table.remove(key);
+                if let Some(v) = next_value.get(key) {
+                    table.insert(key.into(), v.clone());
+                }
+            }
+        }
+        parse_preferences(table)?;
+        merged
+    } else {
+        next_value
+    };
+    save_private_toml(path, &toml::to_string(&value)?)
+}
+
+fn merge_preference_changes(current: &mut toml::Value, previous: &toml::Value, next: &toml::Value) {
+    if previous == next {
+        return;
+    }
+    if let (Some(values), Some(before), Some(after)) =
+        (current.as_table_mut(), previous.as_table(), next.as_table())
+    {
+        for key in before.keys().filter(|k| !after.contains_key(*k)) {
+            values.remove(key);
+        }
+        for (key, value) in after {
+            match (values.get_mut(key), before.get(key)) {
+                (Some(now), Some(old)) => merge_preference_changes(now, old, value),
+                (_, old) if old != Some(value) => {
+                    values.insert(key.clone(), value.clone());
+                }
+                _ => {}
+            }
+        }
+    } else {
+        current.clone_from(next);
+    }
 }
 
 /// 将 `AppConfig` 原子写入磁盘并限制权限为 `0600`。
@@ -484,6 +549,7 @@ fn save_private_toml(path: &Path, content: &str) -> Result<()> {
                 path.display()
             )
         })?;
+        fs::File::open(tmp_dir)?.sync_all()?;
         Ok(())
     })();
 
@@ -595,7 +661,17 @@ fn merge_config(
         file.mouse_enabled.unwrap_or(DEFAULT_MOUSE_ENABLED)
     };
 
-    let language = match env.language.as_deref().or(file.language.as_deref()) {
+    let preferred = file
+        .preferences
+        .as_ref()
+        .and_then(|p| p.language)
+        .map(|lang| lang.as_str());
+    let language = match env
+        .language
+        .as_deref()
+        .or(preferred)
+        .or(file.language.as_deref())
+    {
         Some(raw) => raw.parse::<UiLanguage>().map_err(|_| {
             anyhow::anyhow!("invalid UI language '{raw}': expected 'zh-CN' or 'en-US'")
         })?,
@@ -845,6 +921,38 @@ fn enforce_mode_0600(path: &Path) -> Result<()> {
 mod tests {
     use super::*;
     use clap::Parser;
+
+    #[test]
+    fn preferences_merge_independent_clients_and_keep_unknown_keys() {
+        use cordtui_tui::preferences::Palette;
+        let dir = std::env::temp_dir().join(format!("cordtui-prefs-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("preferences.toml");
+        fs::write(&path, "future_key=5\n").unwrap();
+        let base = Preferences::default();
+        let mut a = base.clone();
+        a.palette = Palette::Jade;
+        a.language = Some(UiLanguage::EnUs);
+        a.bind("proxies", "F7").unwrap();
+        let mut b = base.clone();
+        b.proxies.hide_timeout_proxies = true;
+        b.show_region_code = true;
+        std::thread::scope(|scope| {
+            scope.spawn(|| update_preferences(&path, &base, &a).unwrap());
+            scope.spawn(|| update_preferences(&path, &base, &b).unwrap());
+        });
+        let table: toml::Table = fs::read_to_string(&path).unwrap().parse().unwrap();
+        assert_eq!(table["future_key"].as_integer(), Some(5));
+        let saved = parse_preferences(&table).unwrap();
+        assert_eq!(saved.palette, Palette::Jade);
+        assert_eq!(saved.language, Some(UiLanguage::EnUs));
+        assert_eq!(saved.shortcuts, a.shortcuts);
+        assert!(saved.show_region_code && saved.proxies.hide_timeout_proxies);
+        fs::write(&path, "malformed=[").unwrap();
+        assert!(update_preferences(&path, &base, &a).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "malformed=[");
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn proxy_preferences_round_trip_alongside_legacy_settings() {

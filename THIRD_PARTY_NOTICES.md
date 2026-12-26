@@ -21,6 +21,7 @@
 - `ratatui` (MIT)
 - `crossterm` (MIT)
 - `tokio` / `tokio-util` (MIT)
+- `rustix` (MIT / Apache-2.0)
 - `async-trait` (MIT / Apache-2.0)
 - `futures-util` (MIT / Apache-2.0)
 - `reqwest` (MIT / Apache-2.0)

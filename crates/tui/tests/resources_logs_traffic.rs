@@ -41,16 +41,22 @@ fn geo_and_subscription_schedules_coexist() {
             .is_some()
     );
     let effects = press(&mut state, KeyCode::Char('a'));
-    assert!(
-        matches!(&effects[..],[Effect::SetDaemonSettings(s)] if s.subscription_update_interval_secs==3600 && s.geo_auto_update)
-    );
+    assert!(matches!(
+        &effects[..],
+        [Effect::ChangeDaemonSetting(
+            cordtui_domain::DaemonSetting::GeoAutoUpdate(true)
+        )]
+    ));
     state.reduce(Action::OpenUpdateIntervalModal);
     state.reduce(Action::InputClear);
     state.reduce(Action::InputChar('2'));
     let effects = state.reduce(Action::ModalConfirm);
-    assert!(
-        matches!(&effects[..],[Effect::SetDaemonSettings(s)] if s.subscription_update_interval_secs==7200 && s.geo_auto_update)
-    );
+    assert!(matches!(
+        &effects[..],
+        [Effect::ChangeDaemonSetting(
+            cordtui_domain::DaemonSetting::SubscriptionInterval(7200)
+        )]
+    ));
 }
 
 #[test]
