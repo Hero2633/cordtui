@@ -2,6 +2,7 @@
 //! 本模块不做任何网络或终端 I/O，所有异步操作均以 `Vec<Effect>` 返回。
 
 mod editor;
+mod forms;
 mod node_sync;
 mod palette;
 mod rows;
@@ -664,6 +665,7 @@ pub struct AppState {
     pub sysproxy: SystemProxyStatus,
     pub capabilities: BackendCapabilities,
     pub modal: Option<ModalState>,
+    pending_form: Option<forms::Pending>,
     pub(crate) palette: palette::Palette,
     pub status: Option<StatusMessage>,
     pub terminal_size: (u16, u16),
@@ -718,6 +720,7 @@ impl AppState {
             sysproxy: SystemProxyStatus::default(),
             capabilities,
             modal: None,
+            pending_form: None,
             palette: Default::default(),
             status: Some(StatusMessage::info(t(
                 lang,
@@ -1112,6 +1115,9 @@ impl AppState {
 
     /// 纯状态归约：消费 `Action` 更新状态并产出异步 `Effect`。
     pub fn reduce(&mut self, action: Action) -> Vec<Effect> {
+        if self.guard_form(&action) {
+            return Vec::new();
+        }
         if self.handle_yaml(&action) {
             return Vec::new();
         }
@@ -1485,13 +1491,22 @@ impl AppState {
                         "Not connected to daemon; cannot control core engine",
                     )));
                 } else {
-                    let enable = !self.is_engine_running();
-                    self.status = Some(StatusMessage::info(if enable {
-                        t(lang, "正在启动核心引擎...", "Starting core engine...")
-                    } else {
-                        t(lang, "正在停止核心引擎...", "Stopping core engine...")
-                    }));
-                    effects.push(Effect::SetEngineRunning { enable });
+                    if self.is_engine_running() {
+                        self.ask(
+                            "停止引擎",
+                            "Stop engine",
+                            "将中断所有代理连接，需重新启动引擎才能恢复。",
+                            "All proxy connections will drop until you restart the engine.",
+                            ConfirmAction::StopEngine,
+                        );
+                        return effects;
+                    }
+                    self.status = Some(StatusMessage::info(t(
+                        lang,
+                        "正在启动核心引擎...",
+                        "Starting core engine...",
+                    )));
+                    effects.push(Effect::SetEngineRunning { enable: true });
                 }
             }
             Action::SetDashboardActivityTab(tab) => {
@@ -2796,7 +2811,15 @@ impl AppState {
                 self.toggle_tailnet_exit_node_by_id(&peer_id, &mut effects);
             }
             Action::ClearTailnetAuthKey => {
-                self.clear_tailnet_auth_key(&mut effects);
+                if self.capabilities.supports_tailnet {
+                    self.ask(
+                        "清除授权密钥",
+                        "Clear auth key",
+                        "删除已保存的 Tailnet 密钥，重新授权时需再次输入。",
+                        "Delete the saved Tailnet key. Future authorization may require a new key.",
+                        ConfirmAction::ClearTailnetKey,
+                    );
+                }
             }
             Action::ToggleMitmCapture => {
                 self.toggle_mitm_capture(&mut effects);
@@ -3191,6 +3214,7 @@ impl AppState {
                 self.apply_scroll(region, delta);
             }
         }
+        self.track_form(&effects);
         if !matches!(self.modal, Some(ModalState::CommandPalette { .. })) {
             self.palette.close();
         }
@@ -3951,6 +3975,9 @@ impl AppState {
 
     /// 消费后台任务与控制面流事件，更新状态并按需触发后续副作用。
     pub fn apply_backend_event(&mut self, event: BackendEvent) -> Vec<Effect> {
+        if let Some(effects) = self.finish_form(&event) {
+            return effects;
+        }
         let mut effects = Vec::new();
         let lang = self.language;
         match event {
@@ -5621,9 +5648,9 @@ impl AppState {
                 }
                 Err(err) => {
                     let msg = match lang {
-                        UiLanguage::ZhCn => format!("恢复备份失败（原配置未改动）：{err}"),
+                        UiLanguage::ZhCn => format!("恢复未确认，请核对当前配置：{err}"),
                         UiLanguage::EnUs => {
-                            format!("Backup restore failed (existing config untouched): {err}")
+                            format!("Restore unconfirmed, check current configuration: {err}")
                         }
                     };
                     self.tools.last_backup_notice = Some(msg.clone());
@@ -7487,6 +7514,10 @@ impl AppState {
     }
 
     fn confirm_modal(&mut self, effects: &mut Vec<Effect>) {
+        self.submit_form(effects, false);
+    }
+
+    fn submit_form(&mut self, effects: &mut Vec<Effect>, confirmed: bool) {
         let lang = self.language;
         let Some(modal) = self.modal.clone() else {
             return;
@@ -7581,7 +7612,7 @@ impl AppState {
                     return;
                 }
                 let entries: Vec<LogEntry> = self.logs.matching_entries().cloned().collect();
-                self.modal = None;
+
                 self.status = Some(StatusMessage::info(t(
                     lang,
                     "正在导出日志到本地文件...",
@@ -7611,6 +7642,21 @@ impl AppState {
                 }
                 self.modal = None;
                 match action {
+                    ConfirmAction::StopEngine => {
+                        if self.connected && self.is_engine_running() {
+                            self.status = Some(StatusMessage::info(t(
+                                lang,
+                                "正在停止核心引擎...",
+                                "Stopping core engine...",
+                            )));
+                            effects.push(Effect::SetEngineRunning { enable: false });
+                        }
+                    }
+                    ConfirmAction::ClearTailnetKey => self.clear_tailnet_auth_key(effects),
+                    ConfirmAction::SubmitForm(form) => {
+                        self.modal = Some(*form);
+                        self.submit_form(effects, true);
+                    }
                     ConfirmAction::DiscardYaml(_) => {
                         self.status = Some(StatusMessage::info(t(
                             lang,
@@ -7688,7 +7734,7 @@ impl AppState {
                     }
                     return;
                 }
-                self.modal = None;
+
                 let lower = trimmed_source.to_ascii_lowercase();
                 if lower.starts_with("http://") || lower.starts_with("https://") {
                     self.status = Some(StatusMessage::info(match lang {
@@ -7744,7 +7790,6 @@ impl AppState {
                 let parsed = value.trim().parse::<u16>();
                 match parsed {
                     Ok(port) => {
-                        self.modal = None;
                         self.status = Some(StatusMessage::info(match lang {
                             UiLanguage::ZhCn => format!("正在修改混合端口为 {port}..."),
                             UiLanguage::EnUs => format!("Updating mixed-port to {port}..."),
@@ -8022,6 +8067,38 @@ impl AppState {
                     }
                     return;
                 }
+                if !confirmed {
+                    let mut zh = Vec::new();
+                    let mut en = Vec::new();
+                    if scope.profiles {
+                        zh.push(if strategy == RestoreStrategy::Replace {
+                            "全部配置和来源（删除额外项）"
+                        } else {
+                            "同 ID 配置和来源"
+                        });
+                        en.push(if strategy == RestoreStrategy::Replace {
+                            "all profiles and sources (remove extras)"
+                        } else {
+                            "matching profiles and sources"
+                        });
+                    }
+                    if scope.overrides {
+                        zh.push("覆写");
+                        en.push("overrides");
+                    }
+                    if scope.daemon_settings {
+                        zh.push("守护进程设置");
+                        en.push("daemon settings");
+                    }
+                    self.ask_form(
+                        &format!("将覆盖{}，可能中断代理。", zh.join("、")),
+                        &format!(
+                            "Overwrite {}. Proxy traffic may be interrupted.",
+                            en.join(", ")
+                        ),
+                    );
+                    return;
+                }
                 if let Some(ModalState::BackupRestore { error, .. }) = &mut self.modal {
                     *error = None;
                 }
@@ -8163,6 +8240,13 @@ impl AppState {
                         }
                     }
                 };
+                if clear_age_key && !confirmed {
+                    self.ask_form(
+                        "保存并删除此配置的 Age 私钥，无法撤销。",
+                        "Save changes and permanently remove this profile’s Age key.",
+                    );
+                    return;
+                }
                 let age_key = if clear_age_key {
                     AgeKeyPatch::Clear
                 } else if !age_key_input.trim().is_empty() {

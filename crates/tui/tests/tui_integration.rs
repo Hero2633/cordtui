@@ -2863,6 +2863,15 @@ async fn dashboard_engine_toggle_supported_and_disabled_guard() {
         mouse_click(toggle_x, toggle_y),
         t0,
     ));
+    assert!(effects.is_empty());
+    assert!(matches!(
+        state.modal,
+        Some(ModalState::Confirm {
+            focus_confirm: false,
+            ..
+        })
+    ));
+    let effects = state.reduce(map_key_event(&state, key(KeyCode::Char('y'))));
     executor.dispatch_all(effects);
     drain_events(&mut state, &executor, &mut rx, 80).await;
 
@@ -3279,6 +3288,15 @@ async fn backup_and_restore_modals_export_inspect_and_restore_via_mouse_and_keyb
         mouse_click(rcx, rcy),
         t0 + Duration::from_millis(3000),
     ));
+    assert!(effects.is_empty());
+    assert!(matches!(
+        state.modal,
+        Some(ModalState::Confirm {
+            focus_confirm: false,
+            ..
+        })
+    ));
+    let effects = state.reduce(map_key_event(&state, key(KeyCode::Char('y'))));
     executor.dispatch_all(effects);
     drain_events(&mut state, &executor, &mut rx, 60).await;
 

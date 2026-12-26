@@ -351,6 +351,9 @@ pub enum TailnetSettingField {
 /// 需要二次确认的高风险操作。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConfirmAction {
+    StopEngine,
+    ClearTailnetKey,
+    SubmitForm(Box<ModalState>),
     DiscardOverrides,
     DiscardYaml(Box<crate::editor::Editor>),
     InspectDeleteProfile {

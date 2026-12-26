@@ -68,6 +68,7 @@ enum Read {
     ProviderPreview,
     ProviderTimer,
     QueueNotice,
+    FormNotice,
     OverrideNotice,
     Deletion,
     NodeSync,
@@ -210,6 +211,27 @@ impl EffectExecutor {
         if !Self::enqueue(&self.control_writer, op) {
             self.report_full(false);
         }
+    }
+
+    fn full_error() -> BackendError {
+        BackendError::Rejected {
+            status: None,
+            code: Some("queue_full".into()),
+            message: "Control queue full".into(),
+        }
+    }
+
+    fn form_write(&self, failure: BackendEvent, op: impl Future<Output = ()> + Send + 'static) {
+        if !Self::enqueue(&self.control_writer, op) {
+            self.form_failure(failure);
+        }
+    }
+
+    fn form_failure(&self, failure: BackendEvent) {
+        let tx = self.event_tx.clone();
+        self.latest(Read::FormNotice, async move {
+            let _ = tx.send(failure).await;
+        });
     }
 
     fn write_overrides(&self, op: impl Future<Output = ()> + Send + 'static) {
@@ -461,12 +483,27 @@ impl EffectExecutor {
             Effect::PatchGeneral(patch) => {
                 let backend = Arc::clone(&self.backend);
                 let tx = self.event_tx.clone();
-                self.write(async move {
+                let port = patch.mixed_port;
+                let op = async move {
                     let result = backend.patch_general(patch.clone()).await;
                     let _ = tx
                         .send(BackendEvent::GeneralPatched { patch, result })
                         .await;
-                });
+                };
+                if port.is_some() {
+                    self.form_write(
+                        BackendEvent::GeneralPatched {
+                            patch: cordtui_domain::GeneralPatch {
+                                mixed_port: port,
+                                ..Default::default()
+                            },
+                            result: Err(Self::full_error()),
+                        },
+                        op,
+                    );
+                } else {
+                    self.write(op);
+                }
             }
             Effect::SelectProxy { group, proxy } => {
                 let backend = Arc::clone(&self.backend);
@@ -508,20 +545,34 @@ impl EffectExecutor {
             Effect::ImportProfileUrl { name, url } => {
                 if let Some(store) = self.profiles.as_ref().map(Arc::clone) {
                     let tx = self.event_tx.clone();
-                    self.write(async move {
-                        let result = store.import_url(&name, &url).await;
-                        let _ = tx.send(BackendEvent::ProfileImported(result)).await;
-                    });
+                    self.form_write(
+                        BackendEvent::ProfileImported(Err(Self::full_error())),
+                        async move {
+                            let result = store.import_url(&name, &url).await;
+                            let _ = tx.send(BackendEvent::ProfileImported(result)).await;
+                        },
+                    );
+                } else {
+                    self.form_failure(BackendEvent::ProfileImported(Err(
+                        BackendError::Unsupported("ProfileStore"),
+                    )));
                 }
             }
             Effect::ImportProfileFile { name, path } => {
                 if let Some(store) = self.profiles.as_ref().map(Arc::clone) {
                     let tx = self.event_tx.clone();
-                    self.write(async move {
-                        let path_buf = PathBuf::from(path);
-                        let result = store.import_local_file(&name, &path_buf).await;
-                        let _ = tx.send(BackendEvent::ProfileImported(result)).await;
-                    });
+                    self.form_write(
+                        BackendEvent::ProfileImported(Err(Self::full_error())),
+                        async move {
+                            let path_buf = PathBuf::from(path);
+                            let result = store.import_local_file(&name, &path_buf).await;
+                            let _ = tx.send(BackendEvent::ProfileImported(result)).await;
+                        },
+                    );
+                } else {
+                    self.form_failure(BackendEvent::ProfileImported(Err(
+                        BackendError::Unsupported("ProfileStore"),
+                    )));
                 }
             }
             Effect::UpdateProfile { id } => self.update_profiles(vec![id]),
@@ -1056,18 +1107,28 @@ impl EffectExecutor {
             Effect::RestoreBackup(request) => {
                 let backend = Arc::clone(&self.backend);
                 let tx = self.event_tx.clone();
-                self.write(async move {
-                    let result = backend.restore_backup(request).await;
-                    let _ = tx.send(BackendEvent::BackupRestored(result)).await;
-                });
+                self.form_write(
+                    BackendEvent::BackupRestored(Err(Self::full_error())),
+                    async move {
+                        let result = backend.restore_backup(request).await;
+                        let _ = tx.send(BackendEvent::BackupRestored(result)).await;
+                    },
+                );
             }
             Effect::UpdateProfileMeta { id, patch } => {
                 if let Some(store) = self.profiles.as_ref().map(Arc::clone) {
                     let tx = self.event_tx.clone();
-                    self.write(async move {
-                        let result = store.update_profile_meta(&id, patch).await;
-                        let _ = tx.send(BackendEvent::ProfileMetaUpdated(result)).await;
-                    });
+                    self.form_write(
+                        BackendEvent::ProfileMetaUpdated(Err(Self::full_error())),
+                        async move {
+                            let result = store.update_profile_meta(&id, patch).await;
+                            let _ = tx.send(BackendEvent::ProfileMetaUpdated(result)).await;
+                        },
+                    );
+                } else {
+                    self.form_failure(BackendEvent::ProfileMetaUpdated(Err(
+                        BackendError::Unsupported("ProfileStore"),
+                    )));
                 }
             }
             Effect::ReorderProfiles { ordered_ids } => {
@@ -1129,6 +1190,10 @@ impl EffectExecutor {
                         let result = store.export_profile_yaml(&id, &path).await;
                         let _ = tx.send(BackendEvent::ProfileExported(result)).await;
                     });
+                } else {
+                    self.form_failure(BackendEvent::ProfileExported(Err(
+                        BackendError::Unsupported("ProfileStore"),
+                    )));
                 }
             }
             Effect::LoadConfigOverrides => {
