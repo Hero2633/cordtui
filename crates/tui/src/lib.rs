@@ -287,8 +287,16 @@ where
                         };
                         if action != Action::Noop {
                             hit_map.reset_pointer();
-                            let effects = state.reduce(action);
-                            executor.dispatch_all(effects);
+                            if hit_map.is_current(&state, &action) {
+                                executor.dispatch_all(state.reduce(action));
+                            } else {
+                                if state.active_tab == Tab::Proxies {
+                                    state.proxies.reveal_group = true;
+                                }
+                                state.status = Some(StatusMessage::warning(i18n::t(state.language,
+                                    "列表已变化，请核对选中项后重试",
+                                    "List changed. Check the selection and retry.")));
+                            }
                             // 下一次点击必须基于新页面的命中表，后台事件仍合并绘制。
                             frames.request(Duration::ZERO);
                         }

@@ -68,10 +68,10 @@ impl AppState {
                 recovering
                     || (!self.connections.paused
                         && matches!(self.active_tab, Tab::Dashboard | Tab::Requests)
-                        && (*snapshot != self.connections.snapshot
+                        && (*snapshot != *self.connections.snapshot
                             || self.connections.rates.values().any(|&rate| rate != 0)))
             }
-            ProxiesStream(Data(catalog)) => recovering || *catalog != self.proxies.catalog,
+            ProxiesStream(Data(catalog)) => recovering || *catalog != *self.proxies.catalog,
             RuntimeInfoLoaded(Ok(info)) => recovering || self.runtime_info.as_ref() != Some(info),
             TailnetStream(Data(status)) => {
                 recovering || self.tailnet_status.as_ref() != Some(status)

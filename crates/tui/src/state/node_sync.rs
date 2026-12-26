@@ -5,7 +5,7 @@ use cordtui_domain::{BackendError, NodeSource};
 
 impl AppState {
     pub(super) fn open_node_sync(&mut self, index: Option<usize>, effects: &mut Vec<Effect>) {
-        let selection = index.and_then(|i| self.profiles.filtered_entries().get(i).copied());
+        let selection = index.and_then(|i| self.profiles.filtered_entries().nth(i));
         let targets: Vec<_> = self
             .profiles
             .entries

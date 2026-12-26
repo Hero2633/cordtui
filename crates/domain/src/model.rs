@@ -535,8 +535,17 @@ pub struct ProxyMemberView {
 
 impl ProxyMemberView {
     pub fn timed_out(&self) -> bool {
-        !self.is_group && (self.upstream_missing || !self.alive || self.delay_ms == Some(0))
+        proxy_timed_out(
+            self.is_group,
+            self.upstream_missing,
+            self.alive,
+            self.delay_ms,
+        )
     }
+}
+
+fn proxy_timed_out(group: bool, missing: bool, alive: bool, delay: Option<u32>) -> bool {
+    !group && (missing || !alive || delay == Some(0))
 }
 
 impl ProxyCatalog {
@@ -561,48 +570,135 @@ impl ProxyCatalog {
         let Some(group) = self.group(group_name) else {
             return Vec::new();
         };
-        // 每次构建视图只扫描一次目录，避免大分组逐成员线性查找。
-        let nodes: HashMap<_, _> = self.nodes.iter().map(|n| (n.name.as_str(), n)).collect();
-        let groups: HashMap<_, _> = self.groups.iter().map(|g| (g.name.as_str(), g)).collect();
+        let index = ProxyIndex::new(self);
+        index
+            .order(self, group, query, sort, false)
+            .into_iter()
+            .filter_map(|member| index.row(self, group, member))
+            .collect()
+    }
+}
+
+/// 名称只在目录变化时建立一次索引。排序结果仅引用组内原始位置。
+#[derive(Debug)]
+pub struct ProxyIndex {
+    nodes: HashMap<String, usize>,
+    groups: HashMap<String, usize>,
+}
+
+impl ProxyIndex {
+    pub fn new(catalog: &ProxyCatalog) -> Self {
+        Self {
+            nodes: catalog
+                .nodes
+                .iter()
+                .enumerate()
+                .map(|(i, n)| (n.name.clone(), i))
+                .collect(),
+            groups: catalog
+                .groups
+                .iter()
+                .enumerate()
+                .map(|(i, g)| (g.name.clone(), i))
+                .collect(),
+        }
+    }
+
+    fn resolve<'a>(
+        &self,
+        catalog: &'a ProxyCatalog,
+        name: &str,
+    ) -> (Option<&'a ProxyGroup>, Option<&'a ProxyNode>) {
+        let child = self
+            .groups
+            .get(name)
+            .and_then(|i| catalog.groups.get(*i))
+            .filter(|g| g.name == name);
+        let node = self
+            .nodes
+            .get(name)
+            .and_then(|i| catalog.nodes.get(*i))
+            .filter(|n| n.name == name);
+        (child, node)
+    }
+
+    pub fn row(
+        &self,
+        catalog: &ProxyCatalog,
+        group: &ProxyGroup,
+        position: usize,
+    ) -> Option<ProxyMemberView> {
+        let name = group.members.get(position)?;
+        let (child, node) = self.resolve(catalog, name);
+        let node_type = match (child, node) {
+            (Some(g), _) => g.group_type.as_str(),
+            (_, Some(n)) => &n.node_type,
+            _ => "Unknown",
+        };
+        Some(ProxyMemberView {
+            name: name.clone(),
+            node_type: node_type.into(),
+            is_group: child.is_some(),
+            udp: node.is_some_and(|n| n.udp),
+            alive: node.map_or(child.is_some(), |n| n.alive),
+            delay_ms: node.and_then(|n| n.delay_ms),
+            selected: group.now.as_ref() == Some(name),
+            fixed: group.fixed.as_ref() == Some(name),
+            upstream_missing: child.is_none() && catalog.missing_nodes.contains(name),
+        })
+    }
+
+    pub fn order(
+        &self,
+        catalog: &ProxyCatalog,
+        group: &ProxyGroup,
+        query: &str,
+        sort: ProxySortOrder,
+        hide_timeout: bool,
+    ) -> Vec<usize> {
         let query = query.trim().to_lowercase();
-        let mut rows = Vec::new();
-        for name in &group.members {
-            if !query.is_empty() && !name.to_lowercase().contains(&query) {
-                continue;
-            }
-            let child = groups.get(name.as_str());
-            let node = nodes.get(name.as_str());
-            let node_type = match (child, node) {
-                (Some(g), _) => g.group_type.as_str(),
-                (_, Some(n)) => &n.node_type,
-                _ => "Unknown",
-            };
-            rows.push(ProxyMemberView {
-                name: name.clone(),
-                node_type: node_type.into(),
-                is_group: child.is_some(),
-                udp: node.is_some_and(|n| n.udp),
-                alive: node.map_or(child.is_some(), |n| n.alive),
-                delay_ms: node.and_then(|n| n.delay_ms),
-                selected: group.now.as_ref() == Some(name),
-                fixed: group.fixed.as_ref() == Some(name),
-                upstream_missing: child.is_none() && self.missing_nodes.contains(name),
-            });
-        }
-        if sort != ProxySortOrder::Default {
-            // 缓存折叠后的名称，避免每次比较都重复分配字符串。
-            rows.sort_by_cached_key(|row| {
-                let delay = match sort {
-                    ProxySortOrder::DelayAsc => {
-                        let valid = row.delay_ms.filter(|&ms| !row.timed_out() && ms > 0);
-                        valid.map_or(u64::MAX, u64::from)
+        let mut positions: Vec<_> = group
+            .members
+            .iter()
+            .enumerate()
+            .filter_map(|(i, name)| {
+                if !query.is_empty() && !name.to_lowercase().contains(&query) {
+                    return None;
+                }
+                if hide_timeout {
+                    let (child, node) = self.resolve(catalog, name);
+                    if proxy_timed_out(
+                        child.is_some(),
+                        catalog.missing_nodes.contains(name),
+                        node.is_some_and(|n| n.alive),
+                        node.and_then(|n| n.delay_ms),
+                    ) {
+                        return None;
                     }
-                    _ => 0,
+                }
+                Some(i)
+            })
+            .collect();
+        if sort != ProxySortOrder::Default {
+            positions.sort_by_cached_key(|&i| {
+                let name = &group.members[i];
+                let delay = if sort == ProxySortOrder::DelayAsc {
+                    let (child, node) = self.resolve(catalog, name);
+                    let ms = node.and_then(|n| n.delay_ms);
+                    let absent = proxy_timed_out(
+                        child.is_some(),
+                        catalog.missing_nodes.contains(name),
+                        node.is_some_and(|n| n.alive),
+                        ms,
+                    );
+                    ms.filter(|&v| !absent && v > 0).map_or(u64::MAX, u64::from)
+                } else {
+                    0
                 };
-                (delay, row.name.to_ascii_lowercase(), row.name.clone())
+                (delay, name.to_ascii_lowercase(), name)
             });
         }
-        rows
+        positions
     }
 }
 
@@ -776,10 +872,27 @@ impl ConnectionSnapshot {
         descending: bool,
         rates: &HashMap<String, u64>,
     ) -> Vec<&ConnectionItem> {
-        let matches = self.connections.iter().filter(|c| c.matches(query));
+        self.sorted_positions(query, sort, descending, rates)
+            .into_iter()
+            .map(|i| &self.connections[i])
+            .collect()
+    }
+
+    pub fn sorted_positions(
+        &self,
+        query: &str,
+        sort: ConnectionSortField,
+        descending: bool,
+        rates: &HashMap<String, u64>,
+    ) -> Vec<usize> {
+        let matches = self
+            .connections
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| query.is_empty() || c.matches(query));
         // 每行只解析一次。非法时间单独按原串排序，避免混用两种比较规则破坏传递性。
         let mut rows: Vec<_> = matches
-            .map(|item| {
+            .map(|(i, item)| {
                 let key = match sort {
                     ConnectionSortField::StartTime => {
                         let raw = item.start_rfc3339.as_str();
@@ -792,7 +905,7 @@ impl ConnectionSnapshot {
                         Ok(i128::from(rates.get(&item.id).copied().unwrap_or(0)))
                     }
                 };
-                (key, item)
+                (key, i)
             })
             .collect();
         rows.sort_by(|(left, a), (right, b)| {
@@ -801,7 +914,7 @@ impl ConnectionSnapshot {
             } else {
                 left.cmp(right)
             };
-            order.then_with(|| a.id.cmp(&b.id))
+            order.then_with(|| self.connections[*a].id.cmp(&self.connections[*b].id))
         });
         rows.into_iter().map(|(_, item)| item).collect()
     }

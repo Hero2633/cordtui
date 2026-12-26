@@ -197,12 +197,7 @@ fn render_left_http(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit
         MouseTarget::ScrollArea(ScrollRegion::RequestsHttp),
     );
 
-    let rows: Vec<cordtui_domain::MitmExchangeSummary> = state
-        .filtered_http_exchanges()
-        .into_iter()
-        .cloned()
-        .collect();
-    let total = rows.len();
+    let total = state.http_count();
     if total == 0 {
         let hint = if !state.capabilities.supports_mitm {
             t(
@@ -234,10 +229,12 @@ fn render_left_http(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit
     let visible = usize::from(list_area.height / item_h).max(1);
     let selected = state.requests.http_selected.min(total - 1);
     let scroll = compute_scroll_offset(selected, state.requests.http_scroll, visible, total);
-    state.requests.http_selected = selected;
-    state.requests.http_scroll = scroll;
-
-    for (idx, ex) in rows.iter().enumerate().skip(scroll).take(visible) {
+    for (idx, ex) in state
+        .filtered_http_exchanges()
+        .enumerate()
+        .skip(scroll)
+        .take(visible)
+    {
         let y = list_area.y.saturating_add(((idx - scroll) as u16) * item_h);
         if y >= list_area.y.saturating_add(list_area.height) {
             break;
@@ -312,6 +309,8 @@ fn render_left_http(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit
             );
         }
     }
+    state.requests.http_selected = selected;
+    state.requests.http_scroll = scroll;
 }
 
 fn render_left_connections(
@@ -423,7 +422,7 @@ fn render_left_connections(
         MouseTarget::ScrollArea(ScrollRegion::RequestsConnections),
     );
 
-    let rows = state.connections.visible_rows();
+    let rows = state.connections.rows();
     let total = rows.len();
     if total == 0 {
         frame.render_widget(
@@ -457,11 +456,11 @@ fn render_left_connections(
     let scroll = compute_scroll_offset(selected, state.connections.scroll, visible, total);
 
     let rendered: Vec<(usize, String, String, String, String)> = rows
-        .into_iter()
         .enumerate()
         .skip(scroll)
         .take(visible)
         .map(|(abs_idx, conn)| {
+            hit_map.bind_connection(abs_idx, conn, state.connections.showing_closed());
             let target = if conn.host.is_empty() {
                 format!("{}:{}", conn.destination_ip, conn.destination_port)
             } else if conn.destination_port.is_empty() {
@@ -647,8 +646,7 @@ fn render_left_dns(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_
         MouseTarget::ScrollArea(ScrollRegion::RequestsDns),
     );
 
-    let records = state.filtered_dns_records();
-    let total = records.len();
+    let total = state.dns_count();
     if total == 0 {
         let hint = vec![
             Line::from(Span::styled(
@@ -691,30 +689,15 @@ fn render_left_dns(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_
     let selected = state.requests.dns_selected.min(total - 1);
     let scroll = compute_scroll_offset(selected, state.requests.dns_scroll, visible, total);
 
-    let rendered: Vec<(usize, String, String, String, u32)> = records
-        .into_iter()
+    for (abs_idx, rec) in state
+        .filtered_dns_records()
         .enumerate()
         .skip(scroll)
         .take(visible)
-        .map(|(abs_idx, rec)| {
-            let ans = if rec.answers.is_empty() {
-                t(lang, "无解析结果", "no answers").to_owned()
-            } else {
-                rec.answers.join(", ")
-            };
-            (
-                abs_idx,
-                rec.record_type.clone(),
-                rec.domain.clone(),
-                ans,
-                rec.delay_ms,
-            )
-        })
-        .collect();
-    state.requests.dns_scroll = scroll;
-
-    for (idx, (abs_idx, rtype, domain, answers, delay_ms)) in rendered.into_iter().enumerate() {
-        let y = list_area.y.saturating_add((idx as u16) * stride);
+    {
+        let y = list_area
+            .y
+            .saturating_add(((abs_idx - scroll) as u16) * stride);
         if y >= list_area.y.saturating_add(list_area.height) {
             break;
         }
@@ -744,11 +727,11 @@ fn render_left_dns(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_
         }
         let w = usize::from(cw);
 
-        let badge = format!(" {rtype} ");
-        let ms_str = format!("{delay_ms}ms");
+        let badge = format!(" {} ", rec.record_type);
+        let ms_str = format!("{}ms", rec.delay_ms);
         let dom_budget =
             w.saturating_sub(theme::display_width(&badge) + theme::display_width(&ms_str) + 2);
-        let dom = theme::truncate_display(&domain, dom_budget);
+        let dom = theme::truncate_display(&rec.domain, dom_budget);
         let gap = w.saturating_sub(
             theme::display_width(&badge)
                 + 1
@@ -774,6 +757,11 @@ fn render_left_dns(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_
         );
 
         if actual_h >= 2 {
+            let answers = if rec.answers.is_empty() {
+                t(lang, "无解析结果", "no answers").to_owned()
+            } else {
+                rec.answers.join(", ")
+            };
             frame.render_widget(
                 Paragraph::new(Span::styled(
                     theme::truncate_display(&answers, w),
@@ -784,6 +772,8 @@ fn render_left_dns(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_
             );
         }
     }
+    state.requests.dns_selected = selected;
+    state.requests.dns_scroll = scroll;
 }
 
 fn render_right_pane(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_map: &mut HitMap) {

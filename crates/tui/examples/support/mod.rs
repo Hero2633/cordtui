@@ -28,8 +28,8 @@ pub fn sample(language: UiLanguage) -> AppState {
     if let Some(runtime) = &mut state.runtime_info {
         runtime.started_at_unix = None;
     }
-    state.proxies.catalog = data.proxies;
-    state.connections.snapshot = data.connections;
+    state.proxies.catalog = data.proxies.into();
+    state.connections.snapshot = data.connections.into();
     state.requests.left_tab = RequestsLeftTab::Connections;
     state.capture_overview = data.capture_overview;
     state.dns_records = data.recent_dns.into();

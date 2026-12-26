@@ -23,6 +23,8 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map: 
         return;
     }
 
+    // 隐藏超时打开时，后台测速也可能减少当前可选择的节点数量。
+    state.proxies.clamp_selection();
     match state.proxies.view_mode {
         ProxiesViewMode::Tab => {
             let density = state.preferences.density;
@@ -82,22 +84,18 @@ fn render_group_tabs(
     }
 
     let selected = state.proxies.selected_group.min(groups.len() - 1);
-    let labels: Vec<String> = groups
-        .iter()
-        .map(|g| format!(" {} ({}) ", g.name, g.members.len()))
-        .collect();
-    let widths: Vec<u16> = labels
-        .iter()
-        .map(|s| theme::display_width(s) as u16)
-        .collect();
-
-    let total_needed: u16 = widths
-        .iter()
-        .map(|w| w.saturating_add(1))
-        .fold(0u16, u16::saturating_add);
+    let width = |i: usize| {
+        let g = &groups[i];
+        (theme::display_width(&g.name) + 5 + g.members.len().max(1).ilog10() as usize + 1)
+            .min(usize::from(u16::MAX)) as u16
+    };
+    let total_needed = (0..groups.len()).map(width).try_fold(0_u16, |used, w| {
+        let next = used.saturating_add(w).saturating_add(1);
+        (next <= area.width.saturating_add(1)).then_some(next)
+    });
     let picker_label = format!(" v {} ", groups.len());
     let picker_w = theme::display_width(&picker_label) as u16;
-    let overflows = total_needed > area.width.saturating_add(1) || state.proxies.group_scroll > 0;
+    let overflows = total_needed.is_none() || state.proxies.group_scroll > 0;
     let show_picker = overflows && area.width > picker_w.saturating_add(4);
     let tabs_width = if show_picker {
         area.width.saturating_sub(picker_w.saturating_add(1))
@@ -105,20 +103,16 @@ fn render_group_tabs(
         area.width
     };
 
-    let mut scroll = state.proxies.group_scroll.min(groups.len() - 1);
-    if selected < scroll {
-        scroll = selected;
-    } else {
-        loop {
-            let mut sum = 0u16;
-            for w in &widths[scroll..=selected] {
-                sum = sum.saturating_add(*w).saturating_add(1);
-            }
-            if sum <= tabs_width.saturating_add(1) || scroll == selected {
-                break;
-            }
-            scroll += 1;
+    let mut scroll = selected;
+    let mut remaining = tabs_width.saturating_sub(width(selected));
+    while scroll > state.proxies.group_scroll {
+        let next = width(scroll - 1).saturating_add(1);
+        let margin = if scroll > 1 { 2 } else { 0 };
+        if next.saturating_add(margin) > remaining {
+            break;
         }
+        remaining -= next;
+        scroll -= 1;
     }
     state.proxies.group_scroll = scroll;
 
@@ -139,12 +133,12 @@ fn render_group_tabs(
         x += 2;
     }
 
-    for (idx, (label, &w)) in labels.iter().zip(widths.iter()).enumerate().skip(scroll) {
+    for (idx, g) in groups.iter().enumerate().skip(scroll) {
         if x >= tabs_right_edge {
             break;
         }
         let avail = tabs_right_edge - x;
-        let clipped_w = w.min(avail);
+        let clipped_w = width(idx).min(avail);
         if clipped_w == 0 {
             break;
         }
@@ -155,7 +149,8 @@ fn render_group_tabs(
         } else {
             theme::pill_subtle_style()
         };
-        let display = theme::truncate_display(label, usize::from(clipped_w));
+        let label = format!(" {} ({}) ", g.name, g.members.len());
+        let display = theme::truncate_display(&label, usize::from(clipped_w));
         frame.render_widget(Paragraph::new(Span::styled(display, style)), rect);
         hit_map.register(rect, MouseTarget::ProxyGroupRow(idx));
         x = x.saturating_add(clipped_w).saturating_add(1);
@@ -368,8 +363,10 @@ fn render_node_grid(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit
     let lang = state.language;
     hit_map.register(area, MouseTarget::ScrollArea(ScrollRegion::ProxyNodes));
 
-    let members = state.proxies.current_members();
-    if members.is_empty() {
+    let group_index = state.proxies.selected_group;
+    let index = state.proxies.rows();
+    let count = index.len(&state.proxies.catalog, group_index);
+    if count == 0 {
         let block = theme::card_block();
         let inner = block.inner(area);
         frame.render_widget(block, area);
@@ -393,9 +390,9 @@ fn render_node_grid(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit
         grid_metrics(area.width, state.proxies.layout, state.proxies.card_size);
     state.proxies.grid_columns = cols;
 
-    let selected = state.proxies.selected_node.min(members.len() - 1);
+    let selected = state.proxies.selected_node.min(count - 1);
     let selected_row = selected / cols;
-    let total_rows = members.len().div_ceil(cols);
+    let total_rows = count.div_ceil(cols);
 
     let card_h = raw_card_h.min(area.height).max(1);
     let row_stride = card_h.saturating_add(if area.height > card_h { gap_y } else { 0 });
@@ -416,7 +413,6 @@ fn render_node_grid(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit
         return;
     }
 
-    let group_index = state.proxies.selected_group;
     for vis_row in 0..visible_rows {
         let abs_row = row_scroll + vis_row;
         if abs_row >= total_rows {
@@ -432,7 +428,7 @@ fn render_node_grid(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit
 
         for c in 0..cols {
             let abs_idx = abs_row * cols + c;
-            let Some(member) = members.get(abs_idx) else {
+            let Some(member) = index.at(&state.proxies.catalog, group_index, abs_idx) else {
                 break;
             };
             let x = area
@@ -442,7 +438,7 @@ fn render_node_grid(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit
             render_node_card(
                 frame,
                 card_rect,
-                member,
+                &member,
                 abs_idx == selected,
                 group_index,
                 abs_idx,
@@ -478,66 +474,54 @@ fn render_list_view(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit
         return;
     }
 
-    // 预计算每个策略组的虚拟行段以便正确钳制 `list_scroll`。
-    struct GroupLayout {
-        index: usize,
-        name: String,
-        group_type: String,
-        now: String,
-        total_count: usize,
-        collapsed: bool,
-        members: Vec<ProxyMemberView>,
-    }
-
-    let mut layouts = Vec::with_capacity(state.proxies.catalog.groups.len());
-    let mut total_lines: usize = 0;
-    for (idx, g) in state.proxies.catalog.groups.iter().enumerate() {
-        if state.proxies.reveal_group && idx == state.proxies.selected_group {
-            // 全局搜索命中组内深处的节点时，组头可能在数百行之前。
-            let row = state.proxies.selected_node / cols;
-            let stride = usize::from(card_h + gap_y);
-            let bottom = 1 + row * stride + usize::from(card_h);
-            state.proxies.list_scroll =
-                total_lines + bottom.saturating_sub(usize::from(area.height));
+    // 只记录各组的起始行和条数，折叠组不创建节点视图。
+    let viewport_h = usize::from(area.height);
+    let stride = usize::from(card_h + gap_y);
+    let index = state.proxies.rows();
+    let catalog = &state.proxies.catalog;
+    let mut groups = Vec::with_capacity(catalog.groups.len());
+    let mut total_lines = 0;
+    for (i, group) in catalog.groups.iter().enumerate() {
+        let collapsed = state.proxies.collapsed_groups.contains(&group.name);
+        let count = if collapsed { 0 } else { state.proxies.count(i) };
+        if state.proxies.reveal_group && i == state.proxies.selected_group {
+            let cursor = state.proxies.selected_node.min(count.saturating_sub(1));
+            let top = total_lines + usize::from(count > 0) + cursor / cols * stride;
+            let bottom = top + if count == 0 { 1 } else { usize::from(card_h) };
+            state.proxies.list_scroll = state
+                .proxies
+                .list_scroll
+                .min(top)
+                .max(bottom.saturating_sub(viewport_h));
             state.proxies.reveal_group = false;
         }
-        let collapsed = state.proxies.collapsed_groups.contains(&g.name);
-        let members = state.proxies.members_for_group(&g.name);
-        total_lines += 1; // 组头行
+        groups.push((total_lines, collapsed, count));
+        total_lines += 2;
         if !collapsed {
-            if members.is_empty() {
-                total_lines += 1;
-            } else {
-                let rows = members.len().div_ceil(cols);
-                total_lines += rows * usize::from(card_h.saturating_add(gap_y));
-            }
+            total_lines += (count.div_ceil(cols) * stride).max(1);
         }
-        total_lines += 1; // 组间留白
-        layouts.push(GroupLayout {
-            index: idx,
-            name: g.name.clone(),
-            group_type: g.group_type.as_str().to_owned(),
-            now: g.now.clone().unwrap_or_else(|| "-".into()),
-            total_count: g.members.len(),
-            collapsed,
-            members,
-        });
     }
-
-    let viewport_h = usize::from(area.height);
-    let max_scroll = total_lines.saturating_sub(viewport_h);
-    let scroll = state.proxies.list_scroll.min(max_scroll);
+    let scroll = state
+        .proxies
+        .list_scroll
+        .min(total_lines.saturating_sub(viewport_h));
     state.proxies.list_scroll = scroll;
+    let end = scroll + viewport_h;
+    let first = groups
+        .partition_point(|(top, ..)| *top <= scroll)
+        .saturating_sub(1);
 
-    let mut virt_y: usize = 0;
-    let view_end = area.y.saturating_add(area.height);
-
-    for gl in &layouts {
+    for (i, &(top, collapsed, count)) in groups.iter().enumerate().skip(first) {
+        if top >= end {
+            break;
+        }
+        let group = &catalog.groups[i];
+        let virt_y = top;
         // 1) 渲染折叠组头（仅当落在视口内时绘制并注册 HitMap）
         if virt_y >= scroll && virt_y < scroll + viewport_h {
             let y = area.y + (virt_y - scroll) as u16;
             let header_rect = Rect::new(area.x, y, area.width, 1);
-            let is_selected_group = gl.index == state.proxies.selected_group;
+            let is_selected_group = i == state.proxies.selected_group;
             let bg = if is_selected_group {
                 theme::colors().bg_active_tint
             } else {
@@ -545,7 +529,7 @@ fn render_list_view(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit
             };
             let style = Style::default().fg(theme::colors().text_primary).bg(bg);
             frame.render_widget(Block::default().style(style), header_rect);
-            hit_map.register(header_rect, MouseTarget::ProxyGroupHeaderToggle(gl.index));
+            hit_map.register(header_rect, MouseTarget::ProxyGroupHeaderToggle(i));
 
             let locate_lbl = format!("[ {} ]", t(lang, "定位", "Locate"));
             let test_lbl = format!("[ {} ]", t(lang, "测速", "Test"));
@@ -557,23 +541,19 @@ fn render_list_view(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit
                 0
             };
 
-            let fold_icon = if gl.collapsed {
-                icons::ARROW_RIGHT
-            } else {
-                "v"
-            };
+            let fold_icon = if collapsed { icons::ARROW_RIGHT } else { "v" };
             let count_text =
                 if state.proxies.hide_timeout_proxies || !state.proxies.search_query.is_empty() {
-                    format!("{}/{}", gl.members.len(), gl.total_count)
+                    format!("{}/{}", state.proxies.count(i), group.members.len())
                 } else {
-                    gl.total_count.to_string()
+                    group.members.len().to_string()
                 };
             let title_text = format!(
                 " {fold_icon} {} ({count_text})  {}  {} {}",
-                gl.name,
-                gl.group_type,
+                group.name,
+                group.group_type,
                 icons::PIPE,
-                gl.now
+                group.now.as_deref().unwrap_or("-")
             );
             let left_w = area.width.saturating_sub(right_reserve);
             frame.render_widget(
@@ -598,68 +578,60 @@ fn render_list_view(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit
                     test_rect,
                 );
                 // 后注册按钮以优先于组头折叠命中。
-                hit_map.register(locate_rect, MouseTarget::ProxyGroupLocate(gl.index));
-                hit_map.register(test_rect, MouseTarget::ProxyGroupTest(gl.index));
+                hit_map.register(locate_rect, MouseTarget::ProxyGroupLocate(i));
+                hit_map.register(test_rect, MouseTarget::ProxyGroupTest(i));
             }
         }
-        virt_y += 1;
-
-        // 2) 展开态下渲染该组成员卡片网格
-        if !gl.collapsed {
-            if gl.members.is_empty() {
-                if virt_y >= scroll && virt_y < scroll + viewport_h {
-                    let y = area.y + (virt_y - scroll) as u16;
-                    frame.render_widget(
-                        Paragraph::new(Span::styled(
-                            format!("   {}", t(lang, "无匹配节点", "No matching nodes")),
-                            theme::muted_style(),
-                        )),
-                        Rect::new(area.x, y, area.width, 1),
-                    );
-                }
-                virt_y += 1;
-            } else {
-                let rows = gl.members.len().div_ceil(cols);
-                let stride = usize::from(card_h.saturating_add(gap_y));
-                for r in 0..rows {
-                    let row_top = virt_y;
-                    if row_top >= scroll && row_top < scroll + viewport_h {
-                        let y = area.y + (row_top - scroll) as u16;
-                        let actual_h = card_h.min(view_end.saturating_sub(y));
-                        if actual_h > 0 {
-                            for c in 0..cols {
-                                let node_idx = r * cols + c;
-                                let Some(member) = gl.members.get(node_idx) else {
-                                    break;
-                                };
-                                let x = area.x.saturating_add(
-                                    (c as u16).saturating_mul(col_w.saturating_add(card_gap_x)),
-                                );
-                                let is_cursor = gl.index == state.proxies.selected_group
-                                    && node_idx == state.proxies.selected_node;
-                                render_node_card(
-                                    frame,
-                                    Rect::new(x, y, col_w, actual_h),
-                                    member,
-                                    is_cursor,
-                                    gl.index,
-                                    node_idx,
-                                    true,
-                                    state,
-                                    hit_map,
-                                );
-                            }
-                        }
-                    }
-                    virt_y += stride;
-                }
-            }
+        if collapsed {
+            continue;
         }
-
-        // 组间留白
-        virt_y += 1;
-        if virt_y >= scroll + viewport_h {
-            break;
+        let start = top + 1;
+        if count == 0 {
+            if (scroll..end).contains(&start) {
+                let y = area.y + (start - scroll) as u16;
+                frame.render_widget(
+                    Paragraph::new(Span::styled(
+                        format!("   {}", t(lang, "无匹配节点", "No matching nodes")),
+                        theme::muted_style(),
+                    )),
+                    Rect::new(area.x, y, area.width, 1),
+                );
+            }
+            continue;
+        }
+        let first_row = scroll.saturating_sub(start) / stride;
+        let last_row = end
+            .saturating_sub(start)
+            .div_ceil(stride)
+            .min(count.div_ceil(cols));
+        for r in first_row..last_row {
+            let row_top = start + r * stride;
+            let visible_top = row_top.max(scroll);
+            let visible_bottom = (row_top + usize::from(card_h)).min(end);
+            if visible_top >= visible_bottom {
+                continue;
+            }
+            let y = area.y + (visible_top - scroll) as u16;
+            for c in 0..cols {
+                let node_idx = r * cols + c;
+                let Some(member) = index.at(catalog, i, node_idx) else {
+                    break;
+                };
+                let x = area.x + c as u16 * (col_w + card_gap_x);
+                let is_cursor =
+                    i == state.proxies.selected_group && node_idx == state.proxies.selected_node;
+                render_node_card(
+                    frame,
+                    Rect::new(x, y, col_w, (visible_bottom - visible_top) as u16),
+                    &member,
+                    is_cursor,
+                    i,
+                    node_idx,
+                    true,
+                    state,
+                    hit_map,
+                );
+            }
         }
     }
 }
@@ -677,6 +649,12 @@ fn render_node_card(
     hit_map: &mut HitMap,
 ) {
     let lang = state.language;
+    hit_map.bind_proxy(
+        group_index,
+        node_index,
+        &state.proxies.catalog.groups[group_index].name,
+        &member.name,
+    );
     let is_active = member.selected;
     let testing = !member.upstream_missing && state.proxies.testing_proxies.contains(&member.name);
     let queued =

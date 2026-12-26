@@ -738,8 +738,7 @@ fn render_rules_list(
         );
     }
 
-    let rules = state.tools.filtered_rules();
-    let total = rules.len();
+    let total = state.tools.rule_count();
     let block = theme::card_block();
     let inner = block.inner(list_area);
     frame.render_widget(block, list_area);
@@ -760,8 +759,9 @@ fn render_rules_list(
 
     let selected = state.tools.rule_selected.min(total - 1);
     let scroll = compute_scroll_offset(selected, state.tools.rule_scroll, height, total);
-    let rows: Vec<(usize, bool, String)> = rules
-        .into_iter()
+    let rows: Vec<(usize, bool, String)> = state
+        .tools
+        .filtered_rules()
         .enumerate()
         .skip(scroll)
         .take(height)
@@ -844,8 +844,7 @@ fn render_providers_list(
         area.width,
         area.height.saturating_sub(1),
     );
-    let rows = state.tools.provider_rows();
-    let total = rows.len();
+    let total = state.tools.provider_count();
     let block = theme::card_block();
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -870,8 +869,9 @@ fn render_providers_list(
 
     let selected = state.tools.provider_selected.min(total - 1);
     let scroll = compute_scroll_offset(selected, state.tools.provider_scroll, height, total);
-    let rendered: Vec<(usize, ProviderKind, String)> = rows
-        .into_iter()
+    let rendered: Vec<(usize, ProviderKind, String)> = state
+        .tools
+        .provider_rows()
         .enumerate()
         .skip(scroll)
         .take(height)
@@ -1500,8 +1500,8 @@ fn render_logs(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map:
         MouseTarget::LogsExportButton,
         false,
     );
-    let filtered = state.logs.filtered_entries();
-    let total = filtered.len();
+    let filtered = state.logs.matching_entries();
+    let total = filtered.clone().count();
 
     let block = theme::card_block();
     let inner = block.inner(chunks[2]);
@@ -1532,7 +1532,6 @@ fn render_logs(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map:
     };
     let start = compute_scroll_offset(selected, state.logs.scroll, height, total).min(max_scroll);
     let lines: Vec<Line<'static>> = filtered
-        .into_iter()
         .skip(start)
         .take(height)
         .enumerate()

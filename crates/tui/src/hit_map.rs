@@ -298,6 +298,8 @@ impl From<ImportField> for MouseTarget {
 pub struct HitMap {
     entries: Vec<(Rect, MouseTarget)>,
     hover: Option<Rect>,
+    proxies: Vec<((usize, usize), String, String)>,
+    connections: Vec<(usize, String, String, bool)>,
 }
 
 impl HitMap {
@@ -307,6 +309,82 @@ impl HitMap {
 
     pub fn clear(&mut self) {
         self.entries.clear();
+        self.proxies.clear();
+        self.connections.clear();
+    }
+
+    pub(crate) fn bind_proxy(&mut self, group: usize, member: usize, name: &str, proxy: &str) {
+        self.proxies
+            .push(((group, member), name.to_owned(), proxy.to_owned()));
+    }
+
+    pub(crate) fn bind_connection(
+        &mut self,
+        row: usize,
+        conn: &cordtui_domain::ConnectionItem,
+        closed: bool,
+    ) {
+        self.connections
+            .push((row, conn.id.clone(), conn.start_rfc3339.clone(), closed));
+    }
+
+    /// 事件到达与节流绘制之间，测速或连接快照可能改变旧行号的含义。
+    pub(crate) fn is_current(&self, state: &crate::AppState, action: &crate::Action) -> bool {
+        use crate::Action;
+        let view = &state.proxies;
+        let (group, member) = match *action {
+            Action::SelectProxyNode { index, .. } => (view.selected_group, index),
+            Action::SelectProxyInGroup {
+                group_index,
+                node_index,
+                ..
+            }
+            | Action::TestProxyNodeDelay {
+                group_index,
+                node_index,
+            } => (group_index, node_index),
+            Action::TestSelectedProxyDelay => (view.selected_group, view.selected_node),
+            Action::Confirm
+                if state.active_tab == Tab::Proxies
+                    && state.modal.is_none()
+                    && !view.searching
+                    && !view.current_group_name().is_some_and(|g| {
+                        view.view_mode == crate::ProxiesViewMode::List
+                            && view.collapsed_groups.contains(g)
+                    }) =>
+            {
+                (view.selected_group, view.selected_node)
+            }
+            Action::SelectConnection { .. } | Action::CloseSelectedConnection => {
+                let row = match *action {
+                    Action::SelectConnection { index } => index,
+                    _ => state.connections.selected,
+                };
+                return self
+                    .connections
+                    .iter()
+                    .find(|(i, ..)| *i == row)
+                    .is_some_and(|(_, id, started, closed)| {
+                        *closed == state.connections.showing_closed()
+                            && state
+                                .connections
+                                .rows()
+                                .nth(row)
+                                .is_some_and(|c| c.id == *id && c.start_rfc3339 == *started)
+                    });
+            }
+            _ => return true,
+        };
+        self.proxies
+            .iter()
+            .find(|(key, ..)| *key == (group, member))
+            .is_some_and(|(_, name, proxy)| {
+                view.catalog
+                    .groups
+                    .get(group)
+                    .is_some_and(|g| g.name == *name)
+                    && view.member_name(group, member) == Some(proxy.as_str())
+            })
     }
 
     pub fn register(&mut self, rect: Rect, target: MouseTarget) {
@@ -488,6 +566,47 @@ impl DoubleClickTracker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn guard_rejects_a_reordered_node_and_reused_connection_id() {
+        use crate::{Action, AppState, TuiConfig};
+        use cordtui_domain::{MockBackend, ProxySortOrder};
+        let mut state = AppState::new(&TuiConfig::default(), false, Default::default());
+        let sample = MockBackend::with_sample_data().snapshot();
+        state.proxies.catalog = sample.proxies.into();
+        state.proxies.sort = ProxySortOrder::NameAsc;
+        let mut map = HitMap::new();
+        let group = &state.proxies.catalog.groups[0].name;
+        let first = state.proxies.member_name(0, 0).unwrap().to_string();
+        map.bind_proxy(0, 0, group, &first);
+        let select = Action::SelectProxyNode {
+            index: 0,
+            activate: true,
+        };
+        assert!(map.is_current(&state, &select));
+        state.proxies.catalog.groups[0]
+            .members
+            .retain(|n| *n != first);
+        assert!(!map.is_current(&state, &select));
+        assert!(!map.is_current(
+            &state,
+            &Action::TestProxyNodeDelay {
+                group_index: 0,
+                node_index: 0
+            }
+        ));
+
+        state.connections.snapshot = sample.connections.into();
+        state.connections.snapshot.connections.truncate(1);
+        map.bind_connection(0, state.connections.selected_connection().unwrap(), false);
+        assert!(map.is_current(&state, &Action::CloseSelectedConnection));
+        state.connections.snapshot.connections[0]
+            .start_rfc3339
+            .push('Z');
+        assert!(!map.is_current(&state, &Action::CloseSelectedConnection));
+        map.clear();
+        assert!(map.proxies.is_empty() && map.connections.is_empty());
+    }
 
     #[test]
     fn hit_test_prefers_topmost_modal_backdrop() {

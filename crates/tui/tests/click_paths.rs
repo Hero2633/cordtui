@@ -615,3 +615,108 @@ fn appearance_controls_survive_resizes_and_preserve_the_proxy_grid() {
     }
     eprintln!("{} responsive clicks", audit.clicks);
 }
+
+#[test]
+fn folded_lists_follow_the_keyboard_and_keep_only_visible_click_targets() {
+    for (w, h) in [
+        (60, 20),
+        (80, 24),
+        (100, 30),
+        (120, 36),
+        (140, 42),
+        (160, 45),
+        (200, 55),
+    ] {
+        for language in [UiLanguage::ZhCn, UiLanguage::EnUs] {
+            let mut s = support::sample(language);
+            let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+            let mut hits = HitMap::new();
+            let node = s.proxies.catalog.nodes[0].clone();
+            s.proxies.catalog.nodes = (0..1000)
+                .map(|i| cordtui_domain::ProxyNode {
+                    name: format!("sample-{i:04}"),
+                    delay_ms: Some(1000 - i),
+                    alive: true,
+                    ..node.clone()
+                })
+                .collect();
+            s.proxies.catalog.groups[0].members = s
+                .proxies
+                .catalog
+                .nodes
+                .iter()
+                .map(|n| n.name.clone())
+                .collect();
+            s.proxies.selected_group = 0;
+            s.proxies.view_mode = ProxiesViewMode::List;
+            s.reduce(Action::SwitchTab(Tab::Proxies));
+            s.reduce(Action::JumpBottom);
+            term.draw(|f| render(f, &mut s, &mut hits)).unwrap();
+            assert!(hits.entries().len() < 250);
+            assert!(
+                hits.center_of(&MouseTarget::ProxyGroupNodeRow {
+                    group_index: 0,
+                    node_index: 999
+                })
+                .is_some()
+            );
+            assert!(
+                hits.center_of(&MouseTarget::ProxyGroupNodeRow {
+                    group_index: 0,
+                    node_index: 0
+                })
+                .is_none()
+            );
+            s.reduce(Action::CycleProxySort);
+            s.reduce(Action::JumpTop);
+            term.draw(|f| render(f, &mut s, &mut hits)).unwrap();
+            let (column, row) = hits
+                .center_of(&MouseTarget::ProxyGroupNodeRow {
+                    group_index: 0,
+                    node_index: 0,
+                })
+                .unwrap();
+            let click = map_mouse_event(
+                &hits,
+                &mut DoubleClickTracker::new(),
+                MouseEvent {
+                    kind: MouseEventKind::Down(MouseButton::Left),
+                    column,
+                    row,
+                    modifiers: KeyModifiers::NONE,
+                },
+                Instant::now(),
+            );
+            let effects = s.reduce(click);
+            assert!(
+                effects
+                    .iter()
+                    .any(|e| matches!(e,Effect::SelectProxy {proxy,..} if proxy=="sample-0999"))
+            );
+            s.proxies.search_query = "099".into();
+            s.proxies.hide_timeout_proxies = true;
+            s.proxies.catalog.missing_nodes.insert("sample-0999".into());
+            s.reduce(Action::JumpTop);
+            term.draw(|f| render(f, &mut s, &mut hits)).unwrap();
+            let effects = s.reduce(Action::Confirm);
+            assert!(
+                effects
+                    .iter()
+                    .any(|e| matches!(e,Effect::SelectProxy {proxy,..} if proxy=="sample-0998"))
+            );
+            s.reduce(Action::ToggleProxyGroupCollapsed { index: 0 });
+            term.draw(|f| render(f, &mut s, &mut hits)).unwrap();
+            assert!(
+                !hits.entries().iter().any(|(_, t)| matches!(
+                    t,
+                    MouseTarget::ProxyGroupNodeRow { group_index: 0, .. }
+                ))
+            );
+            assert!(
+                !s.reduce(Action::Confirm)
+                    .iter()
+                    .any(|e| matches!(e, Effect::SelectProxy { .. }))
+            );
+        }
+    }
+}

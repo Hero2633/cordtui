@@ -139,8 +139,8 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map: 
     hit_map.register(grid_area, MouseTarget::ScrollArea(ScrollRegion::Profiles));
 
     state.profiles.grid_columns = 1;
-    let entries = state.profiles.filtered_entries();
-    if entries.is_empty() {
+    let total = state.profiles.matching_count();
+    if total == 0 {
         let block = theme::card_block();
         let inner = block.inner(grid_area);
         frame.render_widget(block, grid_area);
@@ -167,7 +167,7 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map: 
         return;
     }
 
-    let selected = state.profiles.selected.min(entries.len() - 1);
+    let selected = state.profiles.selected.min(total - 1);
     let density = state.preferences.density;
     let stride = if density.compact() {
         3
@@ -178,10 +178,15 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map: 
     };
     let inset = u16::from(stride > 3);
     let visible = (grid_area.height / stride).max(1) as usize;
-    let scroll =
-        super::compute_scroll_offset(selected, state.profiles.scroll, visible, entries.len());
+    let scroll = super::compute_scroll_offset(selected, state.profiles.scroll, visible, total);
 
-    for (abs_idx, entry) in entries.into_iter().enumerate().skip(scroll).take(visible) {
+    for (abs_idx, entry) in state
+        .profiles
+        .filtered_entries()
+        .enumerate()
+        .skip(scroll)
+        .take(visible)
+    {
         let y = grid_area.y + (abs_idx - scroll) as u16 * stride;
         let card_rect =
             Rect::new(grid_area.x, y + inset, grid_area.width, 3).intersection(grid_area);

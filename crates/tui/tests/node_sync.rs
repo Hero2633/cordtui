@@ -220,7 +220,7 @@ fn timeout_overlay_survives_successful_test_but_not_profile_switch() {
         result: Ok(42),
     });
     assert!(fx.is_empty());
-    let original = s.proxies.catalog.clone();
+    let original = (*s.proxies.catalog).clone();
     assert_eq!(original.nodes[0].delay_ms, Some(42));
     for mode in [ProxiesViewMode::Tab, ProxiesViewMode::List] {
         s.proxies.view_mode = mode;
@@ -249,7 +249,7 @@ fn timeout_overlay_survives_successful_test_but_not_profile_switch() {
             assert_eq!(text.replace(' ', ""), timeout, "{mode:?}");
             s.reduce(Action::ToggleHideTimeoutProxies);
             assert!(s.proxies.current_members().is_empty());
-            assert_eq!(s.proxies.catalog, original);
+            assert_eq!(*s.proxies.catalog, original);
             s.reduce(Action::ToggleHideTimeoutProxies);
         }
     }

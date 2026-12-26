@@ -3,6 +3,8 @@
 
 mod node_sync;
 mod palette;
+mod rows;
+use rows::{ConnectionRows, Indexed, ProxyRows};
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
@@ -188,7 +190,7 @@ pub enum ProxyPaneFocus {
 
 #[derive(Debug, Clone)]
 pub struct ProxiesState {
-    pub catalog: ProxyCatalog,
+    pub catalog: Indexed<ProxyCatalog, ProxyRows>,
     pub focus: ProxyPaneFocus,
     pub selected_group: usize,
     pub group_scroll: usize,
@@ -219,7 +221,7 @@ impl Default for ProxiesState {
 impl From<&ProxyPreferences> for ProxiesState {
     fn from(p: &ProxyPreferences) -> Self {
         Self {
-            catalog: ProxyCatalog::default(),
+            catalog: Default::default(),
             focus: ProxyPaneFocus::Nodes,
             selected_group: 0,
             group_scroll: 0,
@@ -263,7 +265,7 @@ impl ProxiesState {
                 }
             }
         }
-        self.catalog = catalog;
+        self.catalog = catalog.into();
         self.clamp_selection();
     }
 
@@ -276,14 +278,18 @@ impl ProxiesState {
 
     /// 返回指定策略组经过搜索、排序及「隐藏超时节点」过滤后的成员视图。
     pub fn members_for_group(&self, group_name: &str) -> Vec<ProxyMemberView> {
-        let mut members = self
+        let Some(group) = self
             .catalog
-            .members_for_group(group_name, &self.search_query, self.sort);
-        if self.hide_timeout_proxies {
-            // 保留尚未测速的节点与嵌套策略组，缺失覆盖只参与显示和筛选。
-            members.retain(|m| !m.timed_out());
-        }
-        members
+            .groups
+            .iter()
+            .position(|g| g.name == group_name)
+        else {
+            return Vec::new();
+        };
+        let rows = self.rows();
+        (0..rows.len(&self.catalog, group))
+            .filter_map(|i| rows.at(&self.catalog, group, i))
+            .collect()
     }
 
     pub fn current_members(&self) -> Vec<ProxyMemberView> {
@@ -295,7 +301,7 @@ impl ProxiesState {
 
     pub fn clamp_selection(&mut self) {
         clamp_index(&mut self.selected_group, self.catalog.groups.len());
-        let members_len = self.current_members().len();
+        let members_len = self.count(self.selected_group);
         clamp_index(&mut self.selected_node, members_len);
     }
 }
@@ -313,37 +319,42 @@ pub struct ProfilesState {
 }
 
 impl ProfilesState {
-    pub fn filtered_entries(&self) -> Vec<&ProfileEntry> {
+    pub fn filtered_entries(&self) -> impl Iterator<Item = &ProfileEntry> {
         let query = self.search_query.trim().to_lowercase();
-        self.entries
-            .iter()
-            .filter(|entry| {
-                query.is_empty()
-                    || entry.name.to_lowercase().contains(&query)
-                    || entry
-                        .source_url
-                        .as_deref()
-                        .unwrap_or_default()
-                        .to_lowercase()
-                        .contains(&query)
-            })
-            .collect()
+        self.entries.iter().filter(move |entry| {
+            query.is_empty()
+                || entry.name.to_lowercase().contains(&query)
+                || entry
+                    .source_url
+                    .as_deref()
+                    .unwrap_or_default()
+                    .to_lowercase()
+                    .contains(&query)
+        })
+    }
+
+    pub(crate) fn matching_count(&self) -> usize {
+        if self.search_query.trim().is_empty() {
+            self.entries.len()
+        } else {
+            self.filtered_entries().count()
+        }
     }
 
     pub fn selected_entry(&self) -> Option<&ProfileEntry> {
-        self.filtered_entries().get(self.selected).copied()
+        self.filtered_entries().nth(self.selected)
     }
 
     pub fn clamp_selection(&mut self) {
-        let len = self.filtered_entries().len();
+        let len = self.matching_count();
         clamp_index(&mut self.selected, len);
     }
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct ConnectionsState {
-    pub snapshot: ConnectionSnapshot,
-    pub closed: ConnectionSnapshot,
+    pub snapshot: Indexed<ConnectionSnapshot, ConnectionRows>,
+    pub closed: Indexed<ConnectionSnapshot, ConnectionRows>,
     pub history_pinned: bool,
     pub last_sample_at: Option<Instant>,
     pub rates: HashMap<String, u64>,
@@ -368,9 +379,12 @@ impl ConnectionsState {
         if self.paused {
             return;
         }
-        if next == self.snapshot && next.recent_closed.is_empty() {
+        if next == *self.snapshot && next.recent_closed.is_empty() {
             // 下一次有流量时，应以本次采样时间为基准。缺省速率已按 0 排序。
             self.last_sample_at = Some(now);
+            if !self.rates.is_empty() && self.sort == ConnectionSortField::Rate {
+                self.snapshot.invalidate();
+            }
             self.rates.clear();
             return;
         }
@@ -398,7 +412,7 @@ impl ConnectionsState {
             }
             history.truncate(MAX_RECENT_REQUESTS);
         }
-        self.snapshot = next;
+        self.snapshot = next.into();
         if self.snapshot.connections.is_empty() {
             self.rates.clear();
         }
@@ -428,25 +442,15 @@ impl ConnectionsState {
     }
 
     pub fn visible_rows(&self) -> Vec<&ConnectionItem> {
-        if self.showing_closed() {
-            return self
-                .closed
-                .filtered_sorted(&self.search_query, self.sort, self.descending);
-        }
-        self.snapshot.filtered_sorted_with_rates(
-            &self.search_query,
-            self.sort,
-            self.descending,
-            &self.rates,
-        )
+        self.rows().collect()
     }
 
     pub fn selected_connection(&self) -> Option<&ConnectionItem> {
-        self.visible_rows().get(self.selected).copied()
+        self.rows().nth(self.selected)
     }
 
     pub fn clamp_selection(&mut self) {
-        let len = self.visible_rows().len();
+        let len = self.matching_count();
         clamp_index(&mut self.selected, len);
     }
 }
@@ -514,14 +518,15 @@ impl LogsState {
         self.buffer.push_back(entry);
     }
 
+    pub(crate) fn matching_entries(&self) -> impl DoubleEndedIterator<Item = &LogEntry> + Clone {
+        self.buffer.iter().filter(|entry| {
+            entry.level.matches_min_level(self.min_level)
+                && entry.matches_exact(self.exact_level, &self.search_query)
+        })
+    }
+
     pub fn filtered_entries(&self) -> Vec<&LogEntry> {
-        self.buffer
-            .iter()
-            .filter(|entry| {
-                entry.level.matches_min_level(self.min_level)
-                    && entry.matches_exact(self.exact_level, &self.search_query)
-            })
-            .collect()
+        self.matching_entries().collect()
     }
 }
 
@@ -595,37 +600,44 @@ impl ToolsState {
         shift_index(&mut pos, TOOLS_MENU_COUNT, delta);
         self.menu_selected = TOOL_ORDER[pos];
     }
-    pub fn filtered_rules(&self) -> Vec<&RuleItem> {
+    pub fn filtered_rules(&self) -> impl Iterator<Item = &RuleItem> {
         self.rules
             .iter()
-            .filter(|rule| rule.matches(&self.rule_search))
-            .collect()
+            .filter(move |rule| rule.matches(&self.rule_search))
     }
 
-    pub fn provider_rows(&self) -> Vec<ProviderRow<'_>> {
-        let mut rows =
-            Vec::with_capacity(self.providers.proxies.len() + self.providers.rules.len());
-        for item in &self.providers.proxies {
-            rows.push(ProviderRow {
+    pub(crate) fn rule_count(&self) -> usize {
+        if self.rule_search.trim().is_empty() {
+            self.rules.len()
+        } else {
+            self.filtered_rules().count()
+        }
+    }
+
+    pub fn provider_rows(&self) -> impl Iterator<Item = ProviderRow<'_>> {
+        self.providers
+            .proxies
+            .iter()
+            .map(|item| ProviderRow {
                 kind: ProviderKind::Proxy,
                 item,
-            });
-        }
-        for item in &self.providers.rules {
-            rows.push(ProviderRow {
+            })
+            .chain(self.providers.rules.iter().map(|item| ProviderRow {
                 kind: ProviderKind::Rule,
                 item,
-            });
-        }
-        rows
+            }))
+    }
+
+    pub(crate) fn provider_count(&self) -> usize {
+        self.providers.proxies.len() + self.providers.rules.len()
     }
 
     pub fn clamp_selection(&mut self) {
         clamp_index(&mut self.menu_selected, TOOLS_MENU_COUNT);
         clamp_index(&mut self.network_selected, NETWORK_SETTING_COUNT);
-        let rules_len = self.filtered_rules().len();
+        let rules_len = self.rule_count();
         clamp_index(&mut self.rule_selected, rules_len);
-        let providers_len = self.providers.proxies.len() + self.providers.rules.len();
+        let providers_len = self.provider_count();
         clamp_index(&mut self.provider_selected, providers_len);
     }
 }
@@ -825,7 +837,7 @@ impl AppState {
             .as_ref()
             .map_or(0, |status| status.recent_exchanges.len());
         clamp_index(&mut self.tools.mitm_selected, exchange_len);
-        let http_len = self.filtered_http_exchanges().len();
+        let http_len = self.http_count();
         clamp_index(&mut self.requests.http_selected, http_len);
         clamp_index(
             &mut self.tools.mitm_module_selected,
@@ -838,31 +850,33 @@ impl AppState {
         clamp_index(&mut self.tools.mitm_option_selected, 4);
     }
 
-    pub fn filtered_dns_records(&self) -> Vec<&DnsQueryRecord> {
+    pub fn filtered_dns_records(&self) -> impl Iterator<Item = &DnsQueryRecord> {
         let query = self.connections.search_query.trim().to_lowercase();
-        self.dns_records
-            .iter()
-            .filter(|rec| {
-                query.is_empty()
-                    || rec.domain.to_lowercase().contains(&query)
-                    || rec.record_type.to_lowercase().contains(&query)
-                    || rec
-                        .answers
-                        .iter()
-                        .any(|ans| ans.to_lowercase().contains(&query))
-            })
-            .collect()
+        self.dns_records.iter().filter(move |rec| {
+            query.is_empty()
+                || rec.domain.to_lowercase().contains(&query)
+                || rec.record_type.to_lowercase().contains(&query)
+                || rec
+                    .answers
+                    .iter()
+                    .any(|ans| ans.to_lowercase().contains(&query))
+        })
     }
 
-    pub fn filtered_http_exchanges(&self) -> Vec<&MitmExchangeSummary> {
-        let Some(status) = &self.mitm_status else {
-            return Vec::new();
-        };
+    pub(crate) fn dns_count(&self) -> usize {
+        if self.connections.search_query.trim().is_empty() {
+            self.dns_records.len()
+        } else {
+            self.filtered_dns_records().count()
+        }
+    }
+
+    pub fn filtered_http_exchanges(&self) -> impl Iterator<Item = &MitmExchangeSummary> {
         let query = self.connections.search_query.trim().to_lowercase();
-        status
-            .recent_exchanges
+        self.mitm_status
             .iter()
-            .filter(|ex| {
+            .flat_map(|status| &status.recent_exchanges)
+            .filter(move |ex| {
                 query.is_empty()
                     || ex.host.to_lowercase().contains(&query)
                     || ex.path.to_lowercase().contains(&query)
@@ -872,17 +886,25 @@ impl AppState {
                         .as_deref()
                         .is_some_and(|e| e.to_lowercase().contains(&query))
             })
-            .collect()
+    }
+
+    pub(crate) fn http_count(&self) -> usize {
+        if self.connections.search_query.trim().is_empty() {
+            self.mitm_status
+                .as_ref()
+                .map_or(0, |status| status.recent_exchanges.len())
+        } else {
+            self.filtered_http_exchanges().count()
+        }
     }
 
     pub fn selected_http_exchange(&self) -> Option<&MitmExchangeSummary> {
-        let rows = self.filtered_http_exchanges();
-        rows.get(self.requests.http_selected).copied()
+        self.filtered_http_exchanges()
+            .nth(self.requests.http_selected)
     }
 
     pub fn selected_dns_record(&self) -> Option<&DnsQueryRecord> {
-        let rows = self.filtered_dns_records();
-        rows.get(self.requests.dns_selected).copied()
+        self.filtered_dns_records().nth(self.requests.dns_selected)
     }
 
     pub fn average_dns_delay_ms(&self) -> Option<u32> {
@@ -1087,6 +1109,28 @@ impl AppState {
     /// 纯状态归约：消费 `Action` 更新状态并产出异步 `Effect`。
     pub fn reduce(&mut self, action: Action) -> Vec<Effect> {
         let group_before = self.proxies.selected_group;
+        let follow_keyboard = self.modal.is_none()
+            && matches!(
+                action,
+                Action::MoveUp
+                    | Action::MoveDown
+                    | Action::FocusLeft
+                    | Action::FocusRight
+                    | Action::JumpTop
+                    | Action::JumpBottom
+                    | Action::PageUp
+                    | Action::PageDown
+                    | Action::NextProxyGroup
+                    | Action::PrevProxyGroup
+                    | Action::PickProxyGroup(_)
+                    | Action::LocateActiveProxy
+                    | Action::ToggleProxiesViewMode
+                    | Action::CycleProxiesLayout
+                    | Action::CycleProxiesCardSize
+                    | Action::ToggleHideTimeoutProxies
+                    | Action::JumpToProxyGroup(_)
+                    | Action::Resize(..)
+            );
         let folds_before = self.proxies.collapsed_groups.len();
         let mut effects = Vec::new();
         let lang = self.language;
@@ -1635,7 +1679,7 @@ impl AppState {
                 }
             }
             Action::SelectProxyNode { index, activate } => {
-                let len = self.proxies.current_members().len();
+                let len = self.proxies.count(self.proxies.selected_group);
                 if index < len {
                     self.proxies.focus = ProxyPaneFocus::Nodes;
                     self.proxies.selected_node = index;
@@ -1645,15 +1689,22 @@ impl AppState {
                 }
             }
             Action::LocateActiveProxy => {
-                let members = self.proxies.current_members();
-                if let Some((idx, member)) = members.iter().enumerate().find(|(_, m)| m.selected) {
+                let group = self.proxies.selected_group;
+                if let Some(name) = self
+                    .proxies
+                    .catalog
+                    .groups
+                    .get(group)
+                    .and_then(|g| g.now.as_ref())
+                    && let Some(idx) = self.proxies.position(group, name)
+                {
                     self.proxies.focus = ProxyPaneFocus::Nodes;
                     self.proxies.selected_node = idx;
                     let cols = self.proxies.grid_columns.max(1);
                     self.proxies.node_scroll = idx / cols;
                     self.status = Some(StatusMessage::info(match lang {
-                        UiLanguage::ZhCn => format!("已定位到当前生效节点：{}", member.name),
-                        UiLanguage::EnUs => format!("Located active proxy: {}", member.name),
+                        UiLanguage::ZhCn => format!("已定位到当前生效节点：{name}"),
+                        UiLanguage::EnUs => format!("Located active proxy: {name}"),
                     }));
                 } else {
                     self.status = Some(StatusMessage::warning(t(
@@ -1664,12 +1715,11 @@ impl AppState {
                 }
             }
             Action::TestSelectedProxyDelay => {
-                if let Some(member) = self
+                if let Some(name) = self
                     .proxies
-                    .current_members()
-                    .get(self.proxies.selected_node)
+                    .member_name(self.proxies.selected_group, self.proxies.selected_node)
                 {
-                    let proxy = member.name.clone();
+                    let proxy = name.to_owned();
                     self.proxies.testing_proxies.insert(proxy.clone());
                     self.status = Some(StatusMessage::info(match lang {
                         UiLanguage::ZhCn => format!("正在测试节点延迟：{proxy}..."),
@@ -1778,7 +1828,10 @@ impl AppState {
                     if !self.proxies.collapsed_groups.remove(&name) {
                         self.proxies.collapsed_groups.insert(name);
                     }
-                    self.proxies.selected_group = index;
+                    if self.proxies.selected_group != index {
+                        self.proxies.selected_group = index;
+                        self.proxies.selected_node = 0;
+                    }
                 }
             }
             Action::SelectProxyInGroup {
@@ -1786,8 +1839,8 @@ impl AppState {
                 node_index,
                 activate,
             } => {
-                if let Some(group) = self.proxies.catalog.groups.get(group_index) {
-                    let len = self.proxies.members_for_group(&group.name).len();
+                if group_index < self.proxies.catalog.groups.len() {
+                    let len = self.proxies.count(group_index);
                     if node_index < len {
                         self.proxies.selected_group = group_index;
                         self.proxies.selected_node = node_index;
@@ -1802,22 +1855,17 @@ impl AppState {
                 group_index,
                 node_index,
             } => {
-                if let Some(group) = self.proxies.catalog.groups.get(group_index) {
-                    let group_name = group.name.clone();
-                    if let Some(member) =
-                        self.proxies.members_for_group(&group_name).get(node_index)
-                    {
-                        let proxy = member.name.clone();
-                        self.proxies.selected_group = group_index;
-                        self.proxies.selected_node = node_index;
-                        self.proxies.queued_proxies.remove(&proxy);
-                        self.proxies.testing_proxies.insert(proxy.clone());
-                        self.status = Some(StatusMessage::info(match lang {
-                            UiLanguage::ZhCn => format!("正在测试节点延迟：{proxy}..."),
-                            UiLanguage::EnUs => format!("Testing delay for {proxy}..."),
-                        }));
-                        effects.push(Effect::TestProxyDelay { proxy });
-                    }
+                if let Some(name) = self.proxies.member_name(group_index, node_index) {
+                    let proxy = name.to_owned();
+                    self.proxies.selected_group = group_index;
+                    self.proxies.selected_node = node_index;
+                    self.proxies.queued_proxies.remove(&proxy);
+                    self.proxies.testing_proxies.insert(proxy.clone());
+                    self.status = Some(StatusMessage::info(match lang {
+                        UiLanguage::ZhCn => format!("正在测试节点延迟：{proxy}..."),
+                        UiLanguage::EnUs => format!("Testing delay for {proxy}..."),
+                    }));
+                    effects.push(Effect::TestProxyDelay { proxy });
                 }
             }
             Action::TestProxyGroupByIndex { index } => {
@@ -1831,17 +1879,17 @@ impl AppState {
                     let name = group.name.clone();
                     self.proxies.selected_group = group_index;
                     self.proxies.collapsed_groups.remove(&name);
-                    let members = self.proxies.members_for_group(&name);
-                    if let Some((idx, member)) =
-                        members.iter().enumerate().find(|(_, m)| m.selected)
+                    if let Some(name) = group.now.as_ref()
+                        && let Some(idx) = self.proxies.position(group_index, name)
                     {
+                        self.proxies.reveal_group = true;
                         self.proxies.focus = ProxyPaneFocus::Nodes;
                         self.proxies.selected_node = idx;
                         let cols = self.proxies.grid_columns.max(1);
                         self.proxies.node_scroll = idx / cols;
                         self.status = Some(StatusMessage::info(match lang {
-                            UiLanguage::ZhCn => format!("已定位到当前生效节点：{}", member.name),
-                            UiLanguage::EnUs => format!("Located active proxy: {}", member.name),
+                            UiLanguage::ZhCn => format!("已定位到当前生效节点：{name}"),
+                            UiLanguage::EnUs => format!("Located active proxy: {name}"),
                         }));
                     } else {
                         self.status = Some(StatusMessage::warning(t(
@@ -1872,7 +1920,7 @@ impl AppState {
             Action::OpenNodeSync(index) => self.open_node_sync(index, &mut effects),
             Action::NodeSync(action) => self.node_action(action, &mut effects),
             Action::SelectProfile { index, activate } => {
-                let len = self.profiles.filtered_entries().len();
+                let len = self.profiles.matching_count();
                 if index < len {
                     self.profiles.selected = index;
                     if activate {
@@ -1884,7 +1932,7 @@ impl AppState {
                 self.trigger_update_selected_profile(&mut effects);
             }
             Action::UpdateProfileByIndex(index) => {
-                let len = self.profiles.filtered_entries().len();
+                let len = self.profiles.matching_count();
                 if index < len {
                     self.profiles.selected = index;
                     self.trigger_update_selected_profile(&mut effects);
@@ -1897,7 +1945,7 @@ impl AppState {
                 self.trigger_validate_selected_profile(&mut effects);
             }
             Action::ValidateProfileByIndex(index) => {
-                let len = self.profiles.filtered_entries().len();
+                let len = self.profiles.matching_count();
                 if index < len {
                     self.profiles.selected = index;
                     self.trigger_validate_selected_profile(&mut effects);
@@ -1907,7 +1955,7 @@ impl AppState {
                 self.trigger_request_delete_selected_profile(&mut effects);
             }
             Action::RequestDeleteProfileByIndex(index) => {
-                let len = self.profiles.filtered_entries().len();
+                let len = self.profiles.matching_count();
                 if index < len {
                     self.profiles.selected = index;
                     self.trigger_request_delete_selected_profile(&mut effects);
@@ -2031,7 +2079,7 @@ impl AppState {
                 }
             }
             Action::SelectConnection { index } => {
-                let len = self.connections.visible_rows().len();
+                let len = self.connections.matching_count();
                 if index < len {
                     self.requests.left_tab = RequestsLeftTab::Connections;
                     self.connections.history_pinned = self.connections.showing_closed();
@@ -2040,7 +2088,7 @@ impl AppState {
                 }
             }
             Action::SelectHttpExchange { index } => {
-                let len = self.filtered_http_exchanges().len();
+                let len = self.http_count();
                 if index < len {
                     self.requests.left_tab = RequestsLeftTab::Http;
                     self.requests.http_selected = index;
@@ -2052,7 +2100,7 @@ impl AppState {
                 }
             }
             Action::SelectDnsRecord { index } => {
-                let len = self.filtered_dns_records().len();
+                let len = self.dns_count();
                 if index < len {
                     self.requests.left_tab = RequestsLeftTab::Dns;
                     self.requests.dns_selected = index;
@@ -2126,11 +2174,7 @@ impl AppState {
                             .connections
                             .iter()
                             .any(|c| c.id == cid_str);
-                    matched_idx = self
-                        .connections
-                        .visible_rows()
-                        .iter()
-                        .position(|c| c.id == cid_str);
+                    matched_idx = self.connections.rows().position(|c| c.id == cid_str);
                 }
                 if let Some(idx) = matched_idx {
                     self.connections.selected = idx;
@@ -2366,7 +2410,7 @@ impl AppState {
                 }
             }
             Action::SelectRuleRow { index, activate } => {
-                let len = self.tools.filtered_rules().len();
+                let len = self.tools.rule_count();
                 if index < len {
                     self.tools.resources_tab = ResourcesTab::Rules;
                     self.tools.rule_selected = index;
@@ -2376,14 +2420,14 @@ impl AppState {
                 }
             }
             Action::SelectProviderRow { index } => {
-                let len = self.tools.provider_rows().len();
+                let len = self.tools.provider_count();
                 if index < len {
                     self.tools.resources_tab = ResourcesTab::Providers;
                     self.tools.provider_selected = index;
                 }
             }
             Action::UpdateProviderByIndex(index) => {
-                let len = self.tools.provider_rows().len();
+                let len = self.tools.provider_count();
                 if index < len {
                     self.tools.resources_tab = ResourcesTab::Providers;
                     self.tools.provider_selected = index;
@@ -2391,7 +2435,7 @@ impl AppState {
                 }
             }
             Action::HealthcheckProviderByIndex(index) => {
-                let len = self.tools.provider_rows().len();
+                let len = self.tools.provider_count();
                 if index < len {
                     self.tools.resources_tab = ResourcesTab::Providers;
                     self.tools.provider_selected = index;
@@ -2399,7 +2443,7 @@ impl AppState {
                 }
             }
             Action::PreviewProviderByIndex(index) => {
-                let len = self.tools.provider_rows().len();
+                let len = self.tools.provider_count();
                 if index < len {
                     self.tools.resources_tab = ResourcesTab::Providers;
                     self.tools.provider_selected = index;
@@ -2645,8 +2689,8 @@ impl AppState {
                 }));
             }
             Action::SelectLogRow { index, open_detail } => {
-                let filtered = self.logs.filtered_entries();
-                if let Some(entry) = filtered.get(index).copied().cloned() {
+                let entry = self.logs.matching_entries().nth(index).cloned();
+                if let Some(entry) = entry {
                     self.logs.selected = index;
                     self.logs.follow_tail = false;
                     if open_detail {
@@ -2655,10 +2699,9 @@ impl AppState {
                 }
             }
             Action::OpenSelectedLogDetail => {
-                let filtered = self.logs.filtered_entries();
-                if let Some(entry) = filtered.get(self.logs.selected) {
+                if let Some(entry) = self.logs.matching_entries().nth(self.logs.selected) {
                     self.modal = Some(ModalState::LogDetail {
-                        entry: (*entry).clone(),
+                        entry: entry.clone(),
                         scroll: 0,
                     });
                 }
@@ -3174,6 +3217,12 @@ impl AppState {
             self.preferences.show_region_code = self.overview.show_region_code;
             effects.push(Effect::Persist(self.preferences.clone()));
         }
+        if follow_keyboard
+            && self.active_tab == Tab::Proxies
+            && self.proxies.view_mode == ProxiesViewMode::List
+        {
+            self.proxies.reveal_group = true;
+        }
         let p = &mut self.preferences.proxies;
         let view = &self.proxies;
         if group_before != view.selected_group
@@ -3256,8 +3305,7 @@ impl AppState {
 
     fn preview_selected_provider(&mut self, effects: &mut Vec<Effect>) {
         let lang = self.language;
-        let rows = self.tools.provider_rows();
-        let Some(row) = rows.get(self.tools.provider_selected) else {
+        let Some(row) = self.tools.provider_rows().nth(self.tools.provider_selected) else {
             return;
         };
         if row.kind != ProviderKind::Rule {
@@ -4138,12 +4186,9 @@ impl AppState {
                 self.profiles.loaded = true;
                 let previous = self.profiles.selected_entry().map(|p| p.id.clone());
                 self.profiles.entries = entries;
-                if let Some(selected) = previous.and_then(|id| {
-                    self.profiles
-                        .filtered_entries()
-                        .iter()
-                        .position(|p| p.id == id)
-                }) {
+                if let Some(selected) = previous
+                    .and_then(|id| self.profiles.filtered_entries().position(|p| p.id == id))
+                {
                     self.profiles.selected = selected;
                 }
                 self.profiles.clamp_selection();
@@ -4848,7 +4893,7 @@ impl AppState {
             BackendEvent::ProxiesStream(stream_event) => match stream_event {
                 StreamEvent::Data(catalog) => {
                     self.mark_connected();
-                    if self.proxies.catalog != catalog {
+                    if *self.proxies.catalog != catalog {
                         self.proxies.replace_catalog(
                             catalog,
                             self.preferences.proxies.selected_group.as_deref(),
@@ -6391,9 +6436,9 @@ impl AppState {
             Tab::Profiles => self.profiles.clamp_selection(),
             Tab::Requests => {
                 self.connections.clamp_selection();
-                let http_len = self.filtered_http_exchanges().len();
+                let http_len = self.http_count();
                 clamp_index(&mut self.requests.http_selected, http_len);
-                let dns_len = self.filtered_dns_records().len();
+                let dns_len = self.dns_count();
                 clamp_index(&mut self.requests.dns_selected, dns_len);
             }
             Tab::Tools => self.tools.clamp_selection(),
@@ -6543,14 +6588,14 @@ impl AppState {
                     }
                 }
                 ProxyPaneFocus::Nodes => {
-                    let len = self.proxies.current_members().len();
+                    let len = self.proxies.count(self.proxies.selected_group);
                     let cols = self.proxies.grid_columns.max(1) as isize;
                     let step = delta * cols;
                     shift_index(&mut self.proxies.selected_node, len, step);
                 }
             },
             Tab::Profiles => {
-                let len = self.profiles.filtered_entries().len();
+                let len = self.profiles.matching_count();
                 let cols = self.profiles.grid_columns.max(1) as isize;
                 let step = if delta.abs() == 1 {
                     delta * cols
@@ -6561,16 +6606,16 @@ impl AppState {
             }
             Tab::Requests => match self.requests.left_tab {
                 RequestsLeftTab::Connections => {
-                    let len = self.connections.visible_rows().len();
+                    let len = self.connections.matching_count();
                     shift_index(&mut self.connections.selected, len, delta);
                 }
                 RequestsLeftTab::Http => {
-                    let len = self.filtered_http_exchanges().len();
+                    let len = self.http_count();
                     shift_index(&mut self.requests.http_selected, len, delta);
                     self.requests.exchange_body = None;
                 }
                 RequestsLeftTab::Dns => {
-                    let len = self.filtered_dns_records().len();
+                    let len = self.dns_count();
                     shift_index(&mut self.requests.dns_selected, len, delta);
                 }
             },
@@ -6587,11 +6632,11 @@ impl AppState {
                 }
                 ToolsSubpage::Resources => match self.tools.resources_tab {
                     ResourcesTab::Rules => {
-                        let len = self.tools.filtered_rules().len();
+                        let len = self.tools.rule_count();
                         shift_index(&mut self.tools.rule_selected, len, delta);
                     }
                     ResourcesTab::Providers => {
-                        let len = self.tools.provider_rows().len();
+                        let len = self.tools.provider_count();
                         shift_index(&mut self.tools.provider_selected, len, delta);
                     }
                     ResourcesTab::Geo => {
@@ -6599,7 +6644,7 @@ impl AppState {
                     }
                 },
                 ToolsSubpage::Logs => {
-                    let len = self.logs.filtered_entries().len();
+                    let len = self.logs.matching_entries().count();
                     if delta < 0 {
                         self.logs.follow_tail = false;
                     }
@@ -6759,26 +6804,26 @@ impl AppState {
                     self.proxies.node_scroll = 0;
                 }
                 ProxyPaneFocus::Nodes => {
-                    let len = self.proxies.current_members().len();
+                    let len = self.proxies.count(self.proxies.selected_group);
                     self.proxies.selected_node = if top || len == 0 { 0 } else { len - 1 };
                 }
             },
             Tab::Profiles => {
-                let len = self.profiles.filtered_entries().len();
+                let len = self.profiles.matching_count();
                 self.profiles.selected = if top || len == 0 { 0 } else { len - 1 };
             }
             Tab::Requests => match self.requests.left_tab {
                 RequestsLeftTab::Connections => {
-                    let len = self.connections.visible_rows().len();
+                    let len = self.connections.matching_count();
                     self.connections.selected = if top || len == 0 { 0 } else { len - 1 };
                 }
                 RequestsLeftTab::Http => {
-                    let len = self.filtered_http_exchanges().len();
+                    let len = self.http_count();
                     self.requests.http_selected = if top || len == 0 { 0 } else { len - 1 };
                     self.requests.exchange_body = None;
                 }
                 RequestsLeftTab::Dns => {
-                    let len = self.filtered_dns_records().len();
+                    let len = self.dns_count();
                     self.requests.dns_selected = if top || len == 0 { 0 } else { len - 1 };
                 }
             },
@@ -6792,11 +6837,11 @@ impl AppState {
                 }
                 ToolsSubpage::Resources => match self.tools.resources_tab {
                     ResourcesTab::Rules => {
-                        let len = self.tools.filtered_rules().len();
+                        let len = self.tools.rule_count();
                         self.tools.rule_selected = if top || len == 0 { 0 } else { len - 1 };
                     }
                     ResourcesTab::Providers => {
-                        let len = self.tools.provider_rows().len();
+                        let len = self.tools.provider_count();
                         self.tools.provider_selected = if top || len == 0 { 0 } else { len - 1 };
                     }
                     ResourcesTab::Geo => {
@@ -6804,7 +6849,7 @@ impl AppState {
                     }
                 },
                 ToolsSubpage::Logs => {
-                    let len = self.logs.filtered_entries().len();
+                    let len = self.logs.matching_entries().count();
                     if top {
                         self.logs.follow_tail = false;
                         self.logs.selected = 0;
@@ -6850,7 +6895,7 @@ impl AppState {
         }
         match self.active_tab {
             Tab::Proxies => {
-                let len = self.proxies.current_members().len();
+                let len = self.proxies.count(self.proxies.selected_group);
                 self.proxies.focus = ProxyPaneFocus::Nodes;
                 shift_index(
                     &mut self.proxies.selected_node,
@@ -6859,7 +6904,7 @@ impl AppState {
                 );
             }
             Tab::Profiles => {
-                let len = self.profiles.filtered_entries().len();
+                let len = self.profiles.matching_count();
                 shift_index(&mut self.profiles.selected, len, if left { -1 } else { 1 });
             }
             Tab::Requests => {
@@ -6934,44 +6979,33 @@ impl AppState {
             }
             ScrollRegion::ProxyNodes => {
                 if self.proxies.view_mode == ProxiesViewMode::List {
-                    // 卡片最大高度 4 + 行距 1 = 5，每组另含 1 行组头与 1 行留白；渲染阶段再按真实视口精确钳制。
-                    let estimated_lines = self
-                        .proxies
-                        .catalog
-                        .groups
-                        .iter()
-                        .map(|g| {
-                            let rows = g.members.len().div_ceil(self.proxies.grid_columns.max(1));
-                            rows.saturating_mul(5).saturating_add(2)
-                        })
-                        .fold(0usize, usize::saturating_add)
-                        .max(1);
+                    // 精确上界由绘制时的折叠、过滤和视口共同决定。
                     self.proxies.list_scroll =
-                        shift_scroll(self.proxies.list_scroll, estimated_lines, delta);
+                        self.proxies.list_scroll.saturating_add_signed(delta);
                 } else {
-                    let len = self.proxies.current_members().len();
+                    let len = self.proxies.count(self.proxies.selected_group);
                     let cols = self.proxies.grid_columns.max(1) as isize;
                     let step = if delta > 0 { cols } else { -cols };
                     shift_index(&mut self.proxies.selected_node, len, step);
                 }
             }
             ScrollRegion::Profiles => {
-                let len = self.profiles.filtered_entries().len();
+                let len = self.profiles.matching_count();
                 let cols = self.profiles.grid_columns.max(1) as isize;
                 let step = if delta > 0 { cols } else { -cols };
                 shift_index(&mut self.profiles.selected, len, step);
             }
             ScrollRegion::RequestsConnections => {
-                let len = self.connections.visible_rows().len();
+                let len = self.connections.matching_count();
                 shift_index(&mut self.connections.selected, len, delta);
             }
             ScrollRegion::RequestsHttp => {
-                let len = self.filtered_http_exchanges().len();
+                let len = self.http_count();
                 shift_index(&mut self.requests.http_selected, len, delta);
                 self.requests.exchange_body = None;
             }
             ScrollRegion::RequestsDns => {
-                let len = self.filtered_dns_records().len();
+                let len = self.dns_count();
                 shift_index(&mut self.requests.dns_selected, len, delta);
             }
             ScrollRegion::DashboardGroups => {
@@ -6995,18 +7029,18 @@ impl AppState {
                 );
             }
             ScrollRegion::ToolsRules => {
-                let len = self.tools.filtered_rules().len();
+                let len = self.tools.rule_count();
                 shift_index(&mut self.tools.rule_selected, len, delta);
             }
             ScrollRegion::ToolsProviders => {
-                let len = self.tools.provider_rows().len();
+                let len = self.tools.provider_count();
                 shift_index(&mut self.tools.provider_selected, len, delta);
             }
             ScrollRegion::ToolsGeo => {
                 shift_index(&mut self.tools.geo_selected, GeoAssetKind::ALL.len(), delta);
             }
             ScrollRegion::ToolsLogs => {
-                let len = self.logs.filtered_entries().len();
+                let len = self.logs.matching_entries().count();
                 if delta < 0 {
                     self.logs.follow_tail = false;
                 }
@@ -7069,6 +7103,14 @@ impl AppState {
             Tab::Dashboard | Tab::Traffic => {}
             Tab::Proxies => {
                 self.proxies.focus = ProxyPaneFocus::Nodes;
+                if self.proxies.view_mode == ProxiesViewMode::List
+                    && let Some(group) =
+                        self.proxies.catalog.groups.get(self.proxies.selected_group)
+                    && self.proxies.collapsed_groups.remove(&group.name)
+                {
+                    self.proxies.reveal_group = true;
+                    return;
+                }
                 self.activate_selected_proxy(effects);
             }
             Tab::Profiles => {
@@ -7099,10 +7141,9 @@ impl AppState {
                     }
                 },
                 ToolsSubpage::Logs => {
-                    let filtered = self.logs.filtered_entries();
-                    if let Some(entry) = filtered.get(self.logs.selected) {
+                    if let Some(entry) = self.logs.matching_entries().nth(self.logs.selected) {
                         self.modal = Some(ModalState::LogDetail {
-                            entry: (*entry).clone(),
+                            entry: entry.clone(),
                             scroll: 0,
                         });
                     }
@@ -7166,11 +7207,13 @@ impl AppState {
             return;
         }
         let group_name = group.name.clone();
-        let members = self.proxies.current_members();
-        let Some(member) = members.get(self.proxies.selected_node) else {
+        let Some(name) = self
+            .proxies
+            .member_name(self.proxies.selected_group, self.proxies.selected_node)
+        else {
             return;
         };
-        let proxy = member.name.clone();
+        let proxy = name.to_owned();
         self.status = Some(StatusMessage::info(match lang {
             UiLanguage::ZhCn => format!("正在切换 {group_name} -> {proxy}..."),
             UiLanguage::EnUs => format!("Selecting {proxy} in {group_name}..."),
@@ -7443,12 +7486,7 @@ impl AppState {
 
     fn toggle_selected_rule(&mut self, effects: &mut Vec<Effect>) {
         let lang = self.language;
-        let Some(rule) = self
-            .tools
-            .filtered_rules()
-            .get(self.tools.rule_selected)
-            .copied()
-        else {
+        let Some(rule) = self.tools.filtered_rules().nth(self.tools.rule_selected) else {
             return;
         };
         let mut toggles = HashMap::new();
@@ -7474,8 +7512,7 @@ impl AppState {
 
     fn update_selected_provider(&mut self, effects: &mut Vec<Effect>) {
         let lang = self.language;
-        let rows = self.tools.provider_rows();
-        let Some(row) = rows.get(self.tools.provider_selected) else {
+        let Some(row) = self.tools.provider_rows().nth(self.tools.provider_selected) else {
             return;
         };
         let name = row.item.name.clone();
@@ -7499,8 +7536,7 @@ impl AppState {
 
     fn healthcheck_selected_provider(&mut self, effects: &mut Vec<Effect>) {
         let lang = self.language;
-        let rows = self.tools.provider_rows();
-        let Some(row) = rows.get(self.tools.provider_selected) else {
+        let Some(row) = self.tools.provider_rows().nth(self.tools.provider_selected) else {
             return;
         };
         if row.kind != ProviderKind::Proxy {
@@ -7613,8 +7649,7 @@ impl AppState {
                     }
                     return;
                 }
-                let entries: Vec<LogEntry> =
-                    self.logs.filtered_entries().into_iter().cloned().collect();
+                let entries: Vec<LogEntry> = self.logs.matching_entries().cloned().collect();
                 self.modal = None;
                 self.status = Some(StatusMessage::info(t(
                     lang,

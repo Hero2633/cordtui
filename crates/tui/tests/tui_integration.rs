@@ -4014,7 +4014,7 @@ fn dashboard_route_follows_mode_and_enabled_rules_instead_of_browsing_focus() {
         true,
         BackendCapabilities::daemon_native(),
     );
-    state.proxies.catalog = data.proxies;
+    state.proxies.catalog = data.proxies.into();
     state.proxies.selected_group = 1;
     state.language = UiLanguage::EnUs;
     state.general.mode = TunnelMode::Rule;

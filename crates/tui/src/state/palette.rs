@@ -319,8 +319,7 @@ impl AppState {
                 let old = std::mem::take(&mut view.search_query);
                 let mut node = 0;
                 if let Target::Member(_, name) = &target {
-                    let members = view.members_for_group(group);
-                    let Some(pos) = members.iter().position(|m| m.name == *name) else {
+                    let Some(pos) = view.position(index, name) else {
                         view.search_query = old;
                         self.status = Some(if view.catalog.groups[index].members.contains(name) {
                             StatusMessage::warning(t(
@@ -374,7 +373,7 @@ mod tests {
     fn sample() -> AppState {
         let backend = MockBackend::with_sample_data();
         let mut app = AppState::new(&TuiConfig::default(), true, backend.capabilities());
-        app.proxies.catalog = backend.snapshot().proxies;
+        app.proxies.catalog = backend.snapshot().proxies.into();
         app
     }
 
@@ -473,7 +472,10 @@ mod tests {
     #[test]
     fn close_all_explains_read_only_history_and_never_issues_a_close() {
         let mut app = sample();
-        app.connections.closed = MockBackend::with_sample_data().snapshot().connections;
+        app.connections.closed = MockBackend::with_sample_data()
+            .snapshot()
+            .connections
+            .into();
         assert!(app.connections.showing_closed());
         find(&mut app, "connections close-all");
         assert!(app.reduce(Action::ModalConfirm).is_empty());
