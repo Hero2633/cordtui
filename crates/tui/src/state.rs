@@ -19,7 +19,8 @@ use crate::TuiConfig;
 use crate::action::{
     Action, BackendEvent, BackupExportField, BackupRestoreField, BackupScopeTarget, COMMAND_SPECS,
     CommandId, CommandSpec, ConfirmAction, DashboardActivityTab, DnsQueryField, Effect,
-    ImportField, ModalState, RequestsLeftTab, ResourcesTab, Tab, ToolsSubpage,
+    ImportField, ModalState, ProxiesLayout, ProxiesViewMode, ProxyCardSize, RequestsLeftTab,
+    ResourcesTab, Tab, ToolsSubpage,
 };
 use crate::hit_map::ScrollRegion;
 use crate::i18n::{self, t};
@@ -174,7 +175,14 @@ pub struct ProxiesState {
     pub sort: ProxySortOrder,
     pub search_query: String,
     pub searching: bool,
+    pub view_mode: ProxiesViewMode,
+    pub layout: ProxiesLayout,
+    pub card_size: ProxyCardSize,
+    pub hide_timeout_proxies: bool,
+    pub collapsed_groups: HashSet<String>,
+    pub list_scroll: usize,
     pub testing_proxies: HashSet<String>,
+    pub queued_proxies: HashSet<String>,
     pub testing_group: Option<String>,
 }
 
@@ -191,7 +199,14 @@ impl Default for ProxiesState {
             sort: ProxySortOrder::Default,
             search_query: String::new(),
             searching: false,
+            view_mode: ProxiesViewMode::Tab,
+            layout: ProxiesLayout::Standard,
+            card_size: ProxyCardSize::Standard,
+            hide_timeout_proxies: false,
+            collapsed_groups: HashSet::new(),
+            list_scroll: 0,
             testing_proxies: HashSet::new(),
+            queued_proxies: HashSet::new(),
             testing_group: None,
         }
     }
@@ -205,12 +220,23 @@ impl ProxiesState {
             .map(|g| g.name.as_str())
     }
 
+    /// 返回指定策略组经过搜索、排序及「隐藏超时节点」过滤后的成员视图。
+    pub fn members_for_group(&self, group_name: &str) -> Vec<ProxyMemberView> {
+        let mut members = self
+            .catalog
+            .members_for_group(group_name, &self.search_query, self.sort);
+        if self.hide_timeout_proxies {
+            // 仅隐藏明确测速失败/超时的节点，保留尚未测速（alive=true, delay=None）与嵌套策略组。
+            members.retain(|m| m.is_group || (m.alive && m.delay_ms != Some(0)));
+        }
+        members
+    }
+
     pub fn current_members(&self) -> Vec<ProxyMemberView> {
         let Some(name) = self.current_group_name() else {
             return Vec::new();
         };
-        self.catalog
-            .members_for_group(name, &self.search_query, self.sort)
+        self.members_for_group(name)
     }
 
     pub fn clamp_selection(&mut self) {
@@ -1175,6 +1201,143 @@ impl AppState {
                     UiLanguage::EnUs => format!("Proxy sort: {label}"),
                 }));
             }
+            Action::ToggleProxiesViewMode => {
+                self.proxies.view_mode = self.proxies.view_mode.toggle();
+                let label = i18n::proxies_view_mode_label(self.proxies.view_mode, lang);
+                self.status = Some(StatusMessage::info(match lang {
+                    UiLanguage::ZhCn => format!("代理视图：{label}"),
+                    UiLanguage::EnUs => format!("Proxies view: {label}"),
+                }));
+            }
+            Action::CycleProxiesLayout => {
+                self.proxies.layout = self.proxies.layout.next();
+                let label = i18n::proxies_layout_label(self.proxies.layout, lang);
+                self.status = Some(StatusMessage::info(match lang {
+                    UiLanguage::ZhCn => format!("代理布局密度：{label}"),
+                    UiLanguage::EnUs => format!("Proxies layout: {label}"),
+                }));
+            }
+            Action::CycleProxiesCardSize => {
+                self.proxies.card_size = self.proxies.card_size.next();
+                let label = i18n::proxies_card_size_label(self.proxies.card_size, lang);
+                self.status = Some(StatusMessage::info(match lang {
+                    UiLanguage::ZhCn => format!("代理卡片尺寸：{label}"),
+                    UiLanguage::EnUs => format!("Proxy card size: {label}"),
+                }));
+            }
+            Action::ToggleHideTimeoutProxies => {
+                self.proxies.hide_timeout_proxies = !self.proxies.hide_timeout_proxies;
+                self.proxies.clamp_selection();
+                self.status = Some(StatusMessage::info(if self.proxies.hide_timeout_proxies {
+                    t(lang, "已隐藏超时节点", "Hiding timed-out proxies")
+                } else {
+                    t(lang, "已显示全部节点", "Showing all proxies")
+                }));
+            }
+            Action::OpenProxyGroupPicker => {
+                if !self.proxies.catalog.groups.is_empty() {
+                    let selected = self
+                        .proxies
+                        .selected_group
+                        .min(self.proxies.catalog.groups.len() - 1);
+                    self.modal = Some(ModalState::ProxyGroupPicker {
+                        selected,
+                        scroll: selected.saturating_sub(4),
+                    });
+                }
+            }
+            Action::PickProxyGroup(index) => {
+                if index < self.proxies.catalog.groups.len() {
+                    self.proxies.selected_group = index;
+                    self.proxies.selected_node = 0;
+                    self.proxies.node_scroll = 0;
+                    self.proxies.focus = ProxyPaneFocus::Nodes;
+                    if let Some(group) = self.proxies.catalog.groups.get(index) {
+                        self.proxies.collapsed_groups.remove(&group.name);
+                    }
+                }
+                self.modal = None;
+            }
+            Action::ToggleProxyGroupCollapsed { index } => {
+                if let Some(group) = self.proxies.catalog.groups.get(index) {
+                    let name = group.name.clone();
+                    if !self.proxies.collapsed_groups.remove(&name) {
+                        self.proxies.collapsed_groups.insert(name);
+                    }
+                    self.proxies.selected_group = index;
+                }
+            }
+            Action::SelectProxyInGroup {
+                group_index,
+                node_index,
+                activate,
+            } => {
+                if let Some(group) = self.proxies.catalog.groups.get(group_index) {
+                    let len = self.proxies.members_for_group(&group.name).len();
+                    if node_index < len {
+                        self.proxies.selected_group = group_index;
+                        self.proxies.selected_node = node_index;
+                        self.proxies.focus = ProxyPaneFocus::Nodes;
+                        if activate {
+                            self.activate_selected_proxy(&mut effects);
+                        }
+                    }
+                }
+            }
+            Action::TestProxyNodeDelay {
+                group_index,
+                node_index,
+            } => {
+                if let Some(group) = self.proxies.catalog.groups.get(group_index) {
+                    let group_name = group.name.clone();
+                    if let Some(member) =
+                        self.proxies.members_for_group(&group_name).get(node_index)
+                    {
+                        let proxy = member.name.clone();
+                        self.proxies.selected_group = group_index;
+                        self.proxies.selected_node = node_index;
+                        self.proxies.queued_proxies.remove(&proxy);
+                        self.proxies.testing_proxies.insert(proxy.clone());
+                        self.status = Some(StatusMessage::info(match lang {
+                            UiLanguage::ZhCn => format!("正在测试节点延迟：{proxy}..."),
+                            UiLanguage::EnUs => format!("Testing delay for {proxy}..."),
+                        }));
+                        effects.push(Effect::TestProxyDelay { proxy });
+                    }
+                }
+            }
+            Action::TestProxyGroupByIndex { index } => {
+                if index < self.proxies.catalog.groups.len() {
+                    self.proxies.selected_group = index;
+                    self.trigger_group_delay_test(&mut effects);
+                }
+            }
+            Action::LocateProxyInGroup { group_index } => {
+                if let Some(group) = self.proxies.catalog.groups.get(group_index) {
+                    let name = group.name.clone();
+                    self.proxies.selected_group = group_index;
+                    self.proxies.collapsed_groups.remove(&name);
+                    let members = self.proxies.members_for_group(&name);
+                    if let Some((idx, member)) =
+                        members.iter().enumerate().find(|(_, m)| m.selected)
+                    {
+                        self.proxies.focus = ProxyPaneFocus::Nodes;
+                        self.proxies.selected_node = idx;
+                        let cols = self.proxies.grid_columns.max(1);
+                        self.proxies.node_scroll = idx / cols;
+                        self.status = Some(StatusMessage::info(match lang {
+                            UiLanguage::ZhCn => format!("已定位到当前生效节点：{}", member.name),
+                            UiLanguage::EnUs => format!("Located active proxy: {}", member.name),
+                        }));
+                    } else {
+                        self.status = Some(StatusMessage::warning(t(
+                            lang,
+                            "当前过滤条件下未找到生效节点",
+                            "Active proxy not found in current view",
+                        )));
+                    }
+                }
+            }
             Action::OpenImportProfileModal { prefer_local_file } => {
                 if !self.profiles.store_available {
                     self.status = Some(StatusMessage::warning(t(
@@ -1965,7 +2128,12 @@ impl AppState {
                     }));
                 }
             },
+            BackendEvent::ProxyDelayStarted { proxy } => {
+                self.proxies.queued_proxies.remove(&proxy);
+                self.proxies.testing_proxies.insert(proxy);
+            }
             BackendEvent::ProxyDelayUpdated { proxy, result } => {
+                self.proxies.queued_proxies.remove(&proxy);
                 self.proxies.testing_proxies.remove(&proxy);
                 if let Some(node) = self
                     .proxies
@@ -2003,6 +2171,11 @@ impl AppState {
             } => {
                 if self.proxies.testing_group.as_deref() == Some(group.as_str()) {
                     self.proxies.testing_group = None;
+                }
+                if let Some(g) = self.proxies.catalog.group(&group) {
+                    for member in &g.members {
+                        self.proxies.queued_proxies.remove(member);
+                    }
                 }
                 self.status = Some(StatusMessage::success(match lang {
                     UiLanguage::ZhCn => {
@@ -3332,6 +3505,15 @@ impl AppState {
                 } => {
                     *scroll = shift_scroll(*scroll, warnings.len(), delta);
                 }
+                ModalState::ProxyGroupPicker { selected, scroll } => {
+                    let count = self.proxies.catalog.groups.len();
+                    shift_index(selected, count, delta);
+                    if *selected < *scroll {
+                        *scroll = *selected;
+                    } else if *selected >= scroll.saturating_add(12) {
+                        *scroll = selected.saturating_sub(11);
+                    }
+                }
                 ModalState::ImportProfile { focus, .. } => {
                     *focus = match *focus {
                         ImportField::Name => ImportField::Source,
@@ -3491,6 +3673,11 @@ impl AppState {
                         warnings.len().saturating_sub(1)
                     };
                 }
+                ModalState::ProxyGroupPicker { selected, scroll } => {
+                    let count = self.proxies.catalog.groups.len();
+                    *selected = if top || count == 0 { 0 } else { count - 1 };
+                    *scroll = if top { 0 } else { selected.saturating_sub(11) };
+                }
                 _ => {}
             }
             return;
@@ -3633,10 +3820,27 @@ impl AppState {
                 }
             }
             ScrollRegion::ProxyNodes => {
-                let len = self.proxies.current_members().len();
-                let cols = self.proxies.grid_columns.max(1) as isize;
-                let step = if delta > 0 { cols } else { -cols };
-                shift_index(&mut self.proxies.selected_node, len, step);
+                if self.proxies.view_mode == ProxiesViewMode::List {
+                    // 卡片最大高度 4 + 行距 1 = 5，每组另含 1 行组头与 1 行留白；渲染阶段再按真实视口精确钳制。
+                    let estimated_lines = self
+                        .proxies
+                        .catalog
+                        .groups
+                        .iter()
+                        .map(|g| {
+                            let rows = g.members.len().div_ceil(self.proxies.grid_columns.max(1));
+                            rows.saturating_mul(5).saturating_add(2)
+                        })
+                        .fold(0usize, usize::saturating_add)
+                        .max(1);
+                    self.proxies.list_scroll =
+                        shift_scroll(self.proxies.list_scroll, estimated_lines, delta);
+                } else {
+                    let len = self.proxies.current_members().len();
+                    let cols = self.proxies.grid_columns.max(1) as isize;
+                    let step = if delta > 0 { cols } else { -cols };
+                    shift_index(&mut self.proxies.selected_node, len, step);
+                }
             }
             ScrollRegion::Profiles => {
                 let len = self.profiles.filtered_entries().len();
@@ -3793,8 +3997,11 @@ impl AppState {
             )));
             return;
         }
+        // 先标记全部成员为 queued，待后台并发信号量放行后再经 `ProxyDelayStarted` 切为 testing。
+        self.proxies.queued_proxies.clear();
         for member in &members {
-            self.proxies.testing_proxies.insert(member.clone());
+            self.proxies.testing_proxies.remove(member);
+            self.proxies.queued_proxies.insert(member.clone());
         }
         self.proxies.testing_group = Some(group_name.clone());
         self.status = Some(StatusMessage::info(match lang {
@@ -4013,6 +4220,18 @@ impl AppState {
             ModalState::Help { .. }
             | ModalState::TrafficRankDetail { .. }
             | ModalState::ValidationWarnings { .. } => {
+                self.modal = None;
+            }
+            ModalState::ProxyGroupPicker { selected, .. } => {
+                if selected < self.proxies.catalog.groups.len() {
+                    self.proxies.selected_group = selected;
+                    self.proxies.selected_node = 0;
+                    self.proxies.node_scroll = 0;
+                    self.proxies.focus = ProxyPaneFocus::Nodes;
+                    if let Some(group) = self.proxies.catalog.groups.get(selected) {
+                        self.proxies.collapsed_groups.remove(&group.name);
+                    }
+                }
                 self.modal = None;
             }
             ModalState::CommandPalette { query, selected } => {

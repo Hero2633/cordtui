@@ -234,6 +234,61 @@ pub enum TrafficRankDimension {
 }
 
 /// 弹窗覆盖层状态（任一时刻最多激活一个弹窗）。
+/// Proxies 页面视图模式（对齐 FlClash `ProxiesType`）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ProxiesViewMode {
+    #[default]
+    Tab,
+    List,
+}
+
+impl ProxiesViewMode {
+    pub fn toggle(self) -> Self {
+        match self {
+            Self::Tab => Self::List,
+            Self::List => Self::Tab,
+        }
+    }
+}
+
+/// Proxies 网格布局密度（对齐 FlClash `ProxiesLayout`）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ProxiesLayout {
+    Tight,
+    #[default]
+    Standard,
+    Loose,
+}
+
+impl ProxiesLayout {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Tight => Self::Standard,
+            Self::Standard => Self::Loose,
+            Self::Loose => Self::Tight,
+        }
+    }
+}
+
+/// Proxies 节点卡片高度尺寸（对齐 FlClash `ProxyCardType`）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ProxyCardSize {
+    Compact,
+    #[default]
+    Standard,
+    Loose,
+}
+
+impl ProxyCardSize {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Compact => Self::Standard,
+            Self::Standard => Self::Loose,
+            Self::Loose => Self::Compact,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ModalState {
     CommandPalette {
@@ -295,6 +350,11 @@ pub enum ModalState {
         scroll: usize,
         reloaded: bool,
         ephemeral_payload: bool,
+    },
+    /// Proxies 策略组溢出下拉选择器。
+    ProxyGroupPicker {
+        selected: usize,
+        scroll: usize,
     },
 }
 
@@ -572,6 +632,30 @@ pub enum Action {
     TestCurrentGroupDelays,
     UnfixCurrentGroup,
     CycleProxySort,
+    ToggleProxiesViewMode,
+    CycleProxiesLayout,
+    CycleProxiesCardSize,
+    ToggleHideTimeoutProxies,
+    OpenProxyGroupPicker,
+    PickProxyGroup(usize),
+    ToggleProxyGroupCollapsed {
+        index: usize,
+    },
+    SelectProxyInGroup {
+        group_index: usize,
+        node_index: usize,
+        activate: bool,
+    },
+    TestProxyNodeDelay {
+        group_index: usize,
+        node_index: usize,
+    },
+    TestProxyGroupByIndex {
+        index: usize,
+    },
+    LocateProxyInGroup {
+        group_index: usize,
+    },
 
     // Profiles 专属
     OpenImportProfileModal {
@@ -698,6 +782,9 @@ pub enum BackendEvent {
     ProxyUnfixed {
         group: String,
         result: Result<(), BackendError>,
+    },
+    ProxyDelayStarted {
+        proxy: String,
     },
     ProxyDelayUpdated {
         proxy: String,

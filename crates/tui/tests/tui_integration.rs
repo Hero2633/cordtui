@@ -323,6 +323,10 @@ async fn zero_forbidden_chars_across_all_six_pages_tools_subpages_and_modals() {
                 reloaded: true,
                 ephemeral_payload: false,
             },
+            ModalState::ProxyGroupPicker {
+                selected: 0,
+                scroll: 0,
+            },
         ];
         state.active_tab = Tab::Dashboard;
         for modal in modals {
@@ -569,6 +573,243 @@ async fn proxies_adaptive_columns_nested_group_single_click_locate_and_modal_int
     );
     assert_eq!(click_behind, Action::DismissOverlay);
     assert_eq!(hit_map.scroll_target(tab4_x, tab4_y), None);
+
+    executor.shutdown();
+}
+
+#[tokio::test]
+async fn proxies_fc8_list_collapse_density_hide_timeout_picker_delay_click_and_queued() {
+    use cordtui_domain::{ProxyGroup, ProxyGroupType, ProxyNode};
+    use cordtui_tui::{ProxiesLayout, ProxiesViewMode, ProxyCardSize};
+
+    let backend = Arc::new(MockBackend::with_sample_data());
+    let config = TuiConfig::default();
+    let mut state = AppState::new(&config, false, backend.capabilities());
+    let (tx, mut rx) = mpsc::channel(128);
+    let executor = EffectExecutor::new(backend.clone(), None, config, tx);
+    executor.dispatch(Effect::LoadInitialData);
+    drain_events(&mut state, &executor, &mut rx, 80).await;
+
+    // 额外追加多个策略组和一个超时节点，覆盖溢出下拉选择器与隐藏超时过滤。
+    state.proxies.catalog.nodes.push(ProxyNode {
+        name: "DEAD-01".into(),
+        node_type: "Shadowsocks".into(),
+        alive: false,
+        delay_ms: None,
+        udp: false,
+    });
+    if let Some(g0) = state.proxies.catalog.groups.first_mut() {
+        g0.members.push("DEAD-01".into());
+    }
+    for i in 1..=8 {
+        state.proxies.catalog.groups.push(ProxyGroup {
+            name: format!("EXTRA-GROUP-{i}"),
+            group_type: ProxyGroupType::Selector,
+            now: Some("DIRECT".into()),
+            fixed: None,
+            members: vec!["DIRECT".into()],
+        });
+    }
+
+    state.reduce(Action::SwitchTab(Tab::Proxies));
+    let mut hit_map = HitMap::new();
+    let mut dbl = DoubleClickTracker::new();
+    let t0 = Instant::now();
+    let mut term = Terminal::new(TestBackend::new(124, 36)).expect("term");
+
+    // 1) 布局密度与卡片尺寸切换（Tight 比 Standard 列数更密）
+    render_test_frame(&mut term, &mut state, &mut hit_map);
+    assert_eq!(state.proxies.layout, ProxiesLayout::Standard);
+    assert_eq!(state.proxies.card_size, ProxyCardSize::Standard);
+    let std_cols = state.proxies.grid_columns;
+
+    let (layout_x, layout_y) = hit_map
+        .center_of(&MouseTarget::ProxiesLayoutButton)
+        .expect("ProxiesLayoutButton registered");
+    let act = map_mouse_event(&hit_map, &mut dbl, mouse_click(layout_x, layout_y), t0);
+    assert_eq!(act, Action::CycleProxiesLayout);
+    state.reduce(act);
+    assert_eq!(state.proxies.layout, ProxiesLayout::Loose);
+    render_test_frame(&mut term, &mut state, &mut hit_map);
+    assert!(state.proxies.grid_columns < std_cols);
+
+    state.reduce(Action::CycleProxiesLayout);
+    assert_eq!(state.proxies.layout, ProxiesLayout::Tight);
+    render_test_frame(&mut term, &mut state, &mut hit_map);
+    assert!(state.proxies.grid_columns >= std_cols);
+
+    let (card_x, card_y) = hit_map
+        .center_of(&MouseTarget::ProxiesCardSizeButton)
+        .expect("ProxiesCardSizeButton registered");
+    let card_act = map_mouse_event(
+        &hit_map,
+        &mut dbl,
+        mouse_click(card_x, card_y),
+        t0 + Duration::from_millis(400),
+    );
+    assert_eq!(card_act, Action::CycleProxiesCardSize);
+    state.reduce(card_act);
+    assert_eq!(state.proxies.card_size, ProxyCardSize::Loose);
+    state.reduce(Action::CycleProxiesCardSize);
+    assert_eq!(state.proxies.card_size, ProxyCardSize::Compact);
+    // 切回 Standard 便于后续断言
+    state.reduce(Action::CycleProxiesCardSize);
+    state.reduce(Action::CycleProxiesLayout);
+
+    // 2) 隐藏超时节点过滤 DEAD-01
+    let screen_before = render_test_frame(&mut term, &mut state, &mut hit_map);
+    assert!(screen_before.contains("DEAD-01"));
+    let (hide_x, hide_y) = hit_map
+        .center_of(&MouseTarget::ProxiesHideTimeoutButton)
+        .expect("ProxiesHideTimeoutButton registered");
+    let hide_act = map_mouse_event(
+        &hit_map,
+        &mut dbl,
+        mouse_click(hide_x, hide_y),
+        t0 + Duration::from_millis(800),
+    );
+    assert_eq!(hide_act, Action::ToggleHideTimeoutProxies);
+    state.reduce(hide_act);
+    let screen_hidden = render_test_frame(&mut term, &mut state, &mut hit_map);
+    assert!(!screen_hidden.contains("DEAD-01"));
+    state.reduce(Action::ToggleHideTimeoutProxies);
+
+    // 3) 策略组溢出下拉选择器弹窗跳转
+    render_test_frame(&mut term, &mut state, &mut hit_map);
+    let (picker_x, picker_y) = hit_map
+        .center_of(&MouseTarget::ProxiesGroupPickerButton)
+        .expect("ProxiesGroupPickerButton must appear on overflow");
+    let picker_act = map_mouse_event(
+        &hit_map,
+        &mut dbl,
+        mouse_click(picker_x, picker_y),
+        t0 + Duration::from_millis(1200),
+    );
+    assert_eq!(picker_act, Action::OpenProxyGroupPicker);
+    state.reduce(picker_act);
+    assert!(matches!(
+        state.modal,
+        Some(ModalState::ProxyGroupPicker { .. })
+    ));
+    let picker_screen = render_test_frame(&mut term, &mut state, &mut hit_map);
+    assert!(picker_screen.contains("EXTRA-GROUP-1"));
+    assert_buffer_has_zero_forbidden_chars(&term, "ProxyGroupPicker");
+    let (row_x, row_y) = hit_map
+        .center_of(&MouseTarget::ProxyGroupPickerRow(2))
+        .expect("ProxyGroupPickerRow(2) registered");
+    let pick_act = map_mouse_event(
+        &hit_map,
+        &mut dbl,
+        mouse_click(row_x, row_y),
+        t0 + Duration::from_millis(1600),
+    );
+    assert_eq!(pick_act, Action::PickProxyGroup(2));
+    state.reduce(pick_act);
+    assert_eq!(state.modal, None);
+    assert_eq!(state.proxies.selected_group, 2);
+    state.reduce(Action::SelectProxyGroup { index: 0 });
+
+    // 4) 单击延迟数字区域只单测该节点，不切换当前节点
+    let active_before = state.proxies.catalog.groups[0].now.clone();
+    render_test_frame(&mut term, &mut state, &mut hit_map);
+    let (delay_x, delay_y) = hit_map
+        .center_of(&MouseTarget::ProxyNodeDelayButton {
+            group_index: 0,
+            node_index: 2,
+        })
+        .expect("ProxyNodeDelayButton(0,2) registered");
+    let delay_act = map_mouse_event(
+        &hit_map,
+        &mut dbl,
+        mouse_click(delay_x, delay_y),
+        t0 + Duration::from_millis(2000),
+    );
+    assert_eq!(
+        delay_act,
+        Action::TestProxyNodeDelay {
+            group_index: 0,
+            node_index: 2,
+        }
+    );
+    let delay_effects = state.reduce(delay_act);
+    assert!(
+        delay_effects
+            .iter()
+            .any(|e| matches!(e, Effect::TestProxyDelay { .. }))
+    );
+    assert_eq!(state.proxies.catalog.groups[0].now, active_before);
+
+    // 5) queued 与 testing 测速状态区分展示
+    state.proxies.testing_proxies.clear();
+    state.proxies.queued_proxies.clear();
+    let first_name = state.proxies.catalog.groups[0].members[0].clone();
+    let second_name = state.proxies.catalog.groups[0].members[1].clone();
+    state.proxies.testing_proxies.insert(first_name.clone());
+    state.proxies.queued_proxies.insert(second_name.clone());
+    let qt_screen = render_test_frame(&mut term, &mut state, &mut hit_map);
+    assert!(
+        qt_screen.contains("..."),
+        "testing node should render '...':\n{qt_screen}"
+    );
+    assert!(
+        qt_screen.contains("排队") || qt_screen.contains("queued"),
+        "queued node should render queued label:\n{qt_screen}"
+    );
+    state.apply_backend_event(BackendEvent::ProxyDelayStarted {
+        proxy: second_name.clone(),
+    });
+    assert!(!state.proxies.queued_proxies.contains(&second_name));
+    assert!(state.proxies.testing_proxies.contains(&second_name));
+    state.proxies.testing_proxies.clear();
+
+    // 6) List 多组折叠/展开视图交互
+    let (mode_x, mode_y) = hit_map
+        .center_of(&MouseTarget::ProxiesViewModeButton)
+        .expect("ProxiesViewModeButton registered");
+    let mode_act = map_mouse_event(
+        &hit_map,
+        &mut dbl,
+        mouse_click(mode_x, mode_y),
+        t0 + Duration::from_millis(2400),
+    );
+    assert_eq!(mode_act, Action::ToggleProxiesViewMode);
+    state.reduce(mode_act);
+    assert_eq!(state.proxies.view_mode, ProxiesViewMode::List);
+    let list_screen = render_test_frame(&mut term, &mut state, &mut hit_map);
+    assert!(list_screen.contains("AUTO"));
+    assert!(list_screen.contains("HK-01"));
+    assert_buffer_has_zero_forbidden_chars(&term, "ProxiesListView");
+
+    // 点击第一个策略组头将其折叠，组内节点应不再渲染
+    let (hdr_x, hdr_y) = hit_map
+        .find_rect(|t| matches!(t, MouseTarget::ProxyGroupHeaderToggle(0)))
+        .map(|r| (r.x + 4, r.y))
+        .expect("ProxyGroupHeaderToggle(0) registered");
+    let fold_act = map_mouse_event(
+        &hit_map,
+        &mut dbl,
+        mouse_click(hdr_x, hdr_y),
+        t0 + Duration::from_millis(2800),
+    );
+    assert_eq!(fold_act, Action::ToggleProxyGroupCollapsed { index: 0 });
+    state.reduce(fold_act);
+    assert!(
+        state
+            .proxies
+            .collapsed_groups
+            .contains(&state.proxies.catalog.groups[0].name)
+    );
+    let collapsed_screen = render_test_frame(&mut term, &mut state, &mut hit_map);
+    assert!(!collapsed_screen.contains("DEAD-01"));
+
+    // 再次点击展开
+    state.reduce(Action::ToggleProxyGroupCollapsed { index: 0 });
+    assert!(
+        !state
+            .proxies
+            .collapsed_groups
+            .contains(&state.proxies.catalog.groups[0].name)
+    );
 
     executor.shutdown();
 }

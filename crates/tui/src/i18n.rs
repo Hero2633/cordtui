@@ -5,7 +5,7 @@ use cordtui_domain::{
     ConnectionSortField, LogLevel, ProxySortOrder, TrafficRange, TunnelMode, UiLanguage,
 };
 
-use crate::action::{CommandId, Tab, ToolsSubpage};
+use crate::action::{CommandId, ProxiesLayout, ProxiesViewMode, ProxyCardSize, Tab, ToolsSubpage};
 
 /// 侧边栏 6 项主导航标签（数字序号 + 固定 2 空格呼吸感，零模糊宽图标）。
 pub fn nav_label(tab: Tab, lang: UiLanguage, compact: bool) -> &'static str {
@@ -105,6 +105,37 @@ pub fn proxy_sort_label(sort: ProxySortOrder, lang: UiLanguage) -> &'static str 
         (ProxySortOrder::Default, UiLanguage::EnUs) => "Default",
         (ProxySortOrder::DelayAsc, UiLanguage::EnUs) => "Delay",
         (ProxySortOrder::NameAsc, UiLanguage::EnUs) => "Name",
+    }
+}
+
+pub fn proxies_view_mode_label(mode: ProxiesViewMode, lang: UiLanguage) -> &'static str {
+    match (mode, lang) {
+        (ProxiesViewMode::Tab, UiLanguage::ZhCn) => "分组",
+        (ProxiesViewMode::List, UiLanguage::ZhCn) => "列表",
+        (ProxiesViewMode::Tab, UiLanguage::EnUs) => "Tabs",
+        (ProxiesViewMode::List, UiLanguage::EnUs) => "List",
+    }
+}
+
+pub fn proxies_layout_label(layout: ProxiesLayout, lang: UiLanguage) -> &'static str {
+    match (layout, lang) {
+        (ProxiesLayout::Tight, UiLanguage::ZhCn) => "紧凑",
+        (ProxiesLayout::Standard, UiLanguage::ZhCn) => "标准",
+        (ProxiesLayout::Loose, UiLanguage::ZhCn) => "宽松",
+        (ProxiesLayout::Tight, UiLanguage::EnUs) => "Tight",
+        (ProxiesLayout::Standard, UiLanguage::EnUs) => "Std",
+        (ProxiesLayout::Loose, UiLanguage::EnUs) => "Loose",
+    }
+}
+
+pub fn proxies_card_size_label(size: ProxyCardSize, lang: UiLanguage) -> &'static str {
+    match (size, lang) {
+        (ProxyCardSize::Compact, UiLanguage::ZhCn) => "短",
+        (ProxyCardSize::Standard, UiLanguage::ZhCn) => "中",
+        (ProxyCardSize::Loose, UiLanguage::ZhCn) => "高",
+        (ProxyCardSize::Compact, UiLanguage::EnUs) => "S",
+        (ProxyCardSize::Standard, UiLanguage::EnUs) => "M",
+        (ProxyCardSize::Loose, UiLanguage::EnUs) => "L",
     }
 }
 
@@ -212,7 +243,7 @@ pub fn bottom_hint(tab: Tab, tools_subpage: ToolsSubpage, lang: UiLanguage) -> &
             "1-6 切页  m 出站模式  T/Space TUN  L 局域网  r 刷新"
         }
         (Tab::Proxies, _, UiLanguage::ZhCn) => {
-            "单击切换  [/] 切组  L 定位  t 单测  T 组测  s 排序  / 搜索  u 取消固定"
+            "单击切换  点延迟单测  [/] 切组  p 组菜单  v 视图  d 密度  c 卡片  H 隐超时  T 组测"
         }
         (Tab::Profiles, _, UiLanguage::ZhCn) => {
             "Enter/双击 激活  a 导入  u 更新  U 全部更新  v 校验  d 删除"
@@ -244,7 +275,7 @@ pub fn bottom_hint(tab: Tab, tools_subpage: ToolsSubpage, lang: UiLanguage) -> &
 
         (Tab::Dashboard, _, UiLanguage::EnUs) => "1-6 Tab  m Mode  T/Space TUN  L LAN  r Refresh",
         (Tab::Proxies, _, UiLanguage::EnUs) => {
-            "Click Switch  [/] Group  L Locate  t Test  T All  s Sort  / Filter  u Unfix"
+            "Click Switch  Click Delay Test  [/] Group  p Picker  v View  d Density  c Card  H HideTO"
         }
         (Tab::Profiles, _, UiLanguage::EnUs) => {
             "Enter Activate  a Import  u Update  U All  v Validate  d Delete"

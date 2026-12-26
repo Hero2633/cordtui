@@ -828,6 +828,12 @@ impl EffectExecutor {
                             Err(_) => return false,
                         },
                     };
+                    // 获得并发信号量许可后才从 queued 切换到 testing，避免用户误判排队节点已发出请求。
+                    let _ = tx
+                        .send(BackendEvent::ProxyDelayStarted {
+                            proxy: member.clone(),
+                        })
+                        .await;
                     let result = tokio::select! {
                         biased;
                         _ = cancel.cancelled() => return false,

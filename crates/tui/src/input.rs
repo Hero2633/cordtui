@@ -228,6 +228,17 @@ fn map_modal_key(modal: &ModalState, key: KeyEvent) -> Action {
             KeyCode::End | KeyCode::Char('G') => Action::JumpBottom,
             _ => Action::Noop,
         },
+        ModalState::ProxyGroupPicker { .. } => match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => Action::ModalCancel,
+            KeyCode::Up | KeyCode::Char('k') => Action::MoveUp,
+            KeyCode::Down | KeyCode::Char('j') => Action::MoveDown,
+            KeyCode::Home | KeyCode::Char('g') => Action::JumpTop,
+            KeyCode::End | KeyCode::Char('G') => Action::JumpBottom,
+            KeyCode::PageUp => Action::PageUp,
+            KeyCode::PageDown => Action::PageDown,
+            KeyCode::Enter => Action::ModalConfirm,
+            _ => Action::Noop,
+        },
         ModalState::ValidationWarnings { .. } => match key.code {
             KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') => Action::ModalCancel,
             KeyCode::Up | KeyCode::Char('k') => Action::MoveUp,
@@ -275,6 +286,11 @@ fn map_page_specific_key(state: &AppState, key: KeyEvent) -> Action {
             KeyCode::Char('T') => Action::TestCurrentGroupDelays,
             KeyCode::Char('u') => Action::UnfixCurrentGroup,
             KeyCode::Char('s') => Action::CycleProxySort,
+            KeyCode::Char('v') => Action::ToggleProxiesViewMode,
+            KeyCode::Char('d') => Action::CycleProxiesLayout,
+            KeyCode::Char('c') => Action::CycleProxiesCardSize,
+            KeyCode::Char('H') => Action::ToggleHideTimeoutProxies,
+            KeyCode::Char('p') => Action::OpenProxyGroupPicker,
             _ => Action::Noop,
         },
         Tab::Profiles => match key.code {
@@ -419,16 +435,46 @@ pub fn map_mouse_event(
                     Action::JumpToProxyGroup(group.clone())
                 }
 
-                // Proxies：单击节点卡片即选中并立即切换
+                // Proxies：单击节点卡片即选中并立即切换，单击延迟数字仅单测该节点
                 MouseTarget::ProxiesTestAllButton => Action::TestCurrentGroupDelays,
                 MouseTarget::ProxiesLocateButton => Action::LocateActiveProxy,
                 MouseTarget::ProxiesSortButton => Action::CycleProxySort,
                 MouseTarget::ProxiesSearchButton => Action::EnterSearch,
                 MouseTarget::ProxiesUnfixButton => Action::UnfixCurrentGroup,
+                MouseTarget::ProxiesViewModeButton => Action::ToggleProxiesViewMode,
+                MouseTarget::ProxiesLayoutButton => Action::CycleProxiesLayout,
+                MouseTarget::ProxiesCardSizeButton => Action::CycleProxiesCardSize,
+                MouseTarget::ProxiesHideTimeoutButton => Action::ToggleHideTimeoutProxies,
+                MouseTarget::ProxiesGroupPickerButton => Action::OpenProxyGroupPicker,
+                MouseTarget::ProxyGroupPickerRow(index) => Action::PickProxyGroup(*index),
                 MouseTarget::ProxyGroupRow(index) => Action::SelectProxyGroup { index: *index },
+                MouseTarget::ProxyGroupHeaderToggle(index) => {
+                    Action::ToggleProxyGroupCollapsed { index: *index }
+                }
+                MouseTarget::ProxyGroupLocate(group_index) => Action::LocateProxyInGroup {
+                    group_index: *group_index,
+                },
+                MouseTarget::ProxyGroupTest(index) => {
+                    Action::TestProxyGroupByIndex { index: *index }
+                }
                 MouseTarget::ProxyNodeRow(index) => Action::SelectProxyNode {
                     index: *index,
                     activate: true,
+                },
+                MouseTarget::ProxyGroupNodeRow {
+                    group_index,
+                    node_index,
+                } => Action::SelectProxyInGroup {
+                    group_index: *group_index,
+                    node_index: *node_index,
+                    activate: true,
+                },
+                MouseTarget::ProxyNodeDelayButton {
+                    group_index,
+                    node_index,
+                } => Action::TestProxyNodeDelay {
+                    group_index: *group_index,
+                    node_index: *node_index,
                 },
 
                 // Profiles

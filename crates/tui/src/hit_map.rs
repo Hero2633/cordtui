@@ -79,14 +79,31 @@ pub enum MouseTarget {
     /// 滚动容器（在列表行/卡片之前注册，用于空白处滚轮定位）。
     ScrollArea(ScrollRegion),
 
-    /// Proxies 页面操作按钮、横向策略组胶囊与节点卡片。
+    /// Proxies 页面操作按钮、横向策略组胶囊、折叠列表与节点卡片。
     ProxiesTestAllButton,
     ProxiesLocateButton,
     ProxiesSortButton,
     ProxiesSearchButton,
     ProxiesUnfixButton,
+    ProxiesViewModeButton,
+    ProxiesLayoutButton,
+    ProxiesCardSizeButton,
+    ProxiesHideTimeoutButton,
+    ProxiesGroupPickerButton,
+    ProxyGroupPickerRow(usize),
     ProxyGroupRow(usize),
+    ProxyGroupHeaderToggle(usize),
+    ProxyGroupLocate(usize),
+    ProxyGroupTest(usize),
     ProxyNodeRow(usize),
+    ProxyGroupNodeRow {
+        group_index: usize,
+        node_index: usize,
+    },
+    ProxyNodeDelayButton {
+        group_index: usize,
+        node_index: usize,
+    },
 
     /// Profiles 页面操作按钮与订阅卡片。
     ProfilesImportButton,
@@ -214,7 +231,9 @@ impl HitMap {
                 continue;
             }
             match target {
-                MouseTarget::ModalScrollable | MouseTarget::CommandPaletteRow(_) => {
+                MouseTarget::ModalScrollable
+                | MouseTarget::CommandPaletteRow(_)
+                | MouseTarget::ProxyGroupPickerRow(_) => {
                     return Some(ScrollRegion::ModalList);
                 }
                 MouseTarget::ModalBackdrop | MouseTarget::ModalBody => {
@@ -222,7 +241,14 @@ impl HitMap {
                 }
                 MouseTarget::ScrollArea(region) => return Some(*region),
                 MouseTarget::ProxyGroupRow(_) => return Some(ScrollRegion::ProxyGroups),
-                MouseTarget::ProxyNodeRow(_) => return Some(ScrollRegion::ProxyNodes),
+                MouseTarget::ProxyNodeRow(_)
+                | MouseTarget::ProxyGroupHeaderToggle(_)
+                | MouseTarget::ProxyGroupLocate(_)
+                | MouseTarget::ProxyGroupTest(_)
+                | MouseTarget::ProxyGroupNodeRow { .. }
+                | MouseTarget::ProxyNodeDelayButton { .. } => {
+                    return Some(ScrollRegion::ProxyNodes);
+                }
                 MouseTarget::ProfileRow(_)
                 | MouseTarget::ProfileCardUpdate(_)
                 | MouseTarget::ProfileCardValidate(_)

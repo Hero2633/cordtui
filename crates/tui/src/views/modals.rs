@@ -157,6 +157,11 @@ pub fn render(frame: &mut Frame<'_>, full_area: Rect, state: &AppState, hit_map:
                 hit_map,
             );
         }
+        ModalState::ProxyGroupPicker { selected, scroll } => {
+            render_proxy_group_picker_modal(
+                frame, full_area, state, *selected, *scroll, lang, hit_map,
+            );
+        }
     }
 }
 
@@ -1103,6 +1108,129 @@ fn render_traffic_rank_detail_modal(
     let btn_rect = Rect::new(
         chunks[2].x + chunks[2].width.saturating_sub(btn_w),
         chunks[2].y,
+        btn_w,
+        1,
+    );
+    frame.render_widget(
+        Paragraph::new(Span::styled(close_label, theme::pill_accent_style())),
+        btn_rect,
+    );
+    hit_map.register(btn_rect, MouseTarget::ModalCancel);
+}
+
+fn render_proxy_group_picker_modal(
+    frame: &mut Frame<'_>,
+    full_area: Rect,
+    state: &AppState,
+    selected: usize,
+    scroll: usize,
+    lang: UiLanguage,
+    hit_map: &mut HitMap,
+) {
+    let popup = centered_rect(full_area, 64, 18);
+    let inner = render_modal_shell(
+        frame,
+        popup,
+        t(
+            lang,
+            "选择策略组 (Enter/单击跳转, Esc 关闭)",
+            "Select Proxy Group (Enter/Click to jump, Esc to close)",
+        ),
+        theme::ACCENT,
+        hit_map,
+    );
+    if inner.height < 3 || inner.width < 12 {
+        return;
+    }
+
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .spacing(1)
+        .constraints([Constraint::Min(1), Constraint::Length(1)])
+        .split(inner);
+
+    let list_area = chunks[0];
+    hit_map.register(list_area, MouseTarget::ModalScrollable);
+    let groups = &state.proxies.catalog.groups;
+    let visible = usize::from(list_area.height);
+    let start = scroll.min(groups.len().saturating_sub(visible));
+
+    if groups.is_empty() {
+        frame.render_widget(
+            Paragraph::new(Span::styled(
+                t(lang, "暂无策略组", "No proxy groups"),
+                theme::muted_style(),
+            )),
+            list_area,
+        );
+    } else {
+        for (row_idx, (idx, group)) in groups
+            .iter()
+            .enumerate()
+            .skip(start)
+            .take(visible)
+            .enumerate()
+        {
+            let row_rect = Rect::new(
+                list_area.x,
+                list_area.y + row_idx as u16,
+                list_area.width,
+                1,
+            );
+            let is_cursor = idx == selected;
+            let is_current = idx == state.proxies.selected_group;
+            let bg = if is_cursor {
+                theme::BG_ACTIVE_TINT
+            } else {
+                theme::BG_MODAL
+            };
+            let style = Style::default()
+                .fg(if is_cursor || is_current {
+                    theme::ACCENT
+                } else {
+                    theme::TEXT_PRIMARY
+                })
+                .bg(bg)
+                .add_modifier(if is_cursor || is_current {
+                    Modifier::BOLD
+                } else {
+                    Modifier::empty()
+                });
+            let prefix = if is_current {
+                format!("{} ", icons::CHECK)
+            } else if is_cursor {
+                format!("{} ", icons::ARROW_RIGHT)
+            } else {
+                "  ".to_owned()
+            };
+            let right = format!(
+                "{} | {} ({})",
+                group.group_type,
+                group.now.as_deref().unwrap_or("-"),
+                group.members.len()
+            );
+            let right_w = theme::display_width(&right);
+            let prefix_w = theme::display_width(&prefix);
+            let w = usize::from(row_rect.width);
+            let name_budget = w.saturating_sub(prefix_w + right_w + 2);
+            let name = theme::truncate_display(&group.name, name_budget);
+            let gap = w.saturating_sub(prefix_w + theme::display_width(&name) + right_w);
+            let line = Line::from(vec![
+                Span::styled(prefix, style),
+                Span::styled(name, style),
+                Span::styled(" ".repeat(gap), Style::default().bg(bg)),
+                Span::styled(right, Style::default().fg(theme::TEXT_MUTED).bg(bg)),
+            ]);
+            frame.render_widget(Paragraph::new(line), row_rect);
+            hit_map.register(row_rect, MouseTarget::ProxyGroupPickerRow(idx));
+        }
+    }
+
+    let close_label = format!("[ {} (Esc) ]", t(lang, "关闭", "Close"));
+    let btn_w = (theme::display_width(&close_label) as u16).min(chunks[1].width);
+    let btn_rect = Rect::new(
+        chunks[1].x + chunks[1].width.saturating_sub(btn_w),
+        chunks[1].y,
         btn_w,
         1,
     );
