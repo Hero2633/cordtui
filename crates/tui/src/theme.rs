@@ -400,17 +400,16 @@ pub fn triple_progress_bar_line(
     ])
 }
 
-/// 延迟分级配色：<150ms 绿，150..=400ms 黄，>400ms 或超时红。
 pub fn delay_style(delay_ms: Option<u32>, alive: bool) -> Style {
-    if !alive {
-        return Style::default().fg(colors().danger);
-    }
-    match delay_ms {
-        None | Some(0) => Style::default().fg(colors().text_muted),
-        Some(ms) if ms < 150 => Style::default().fg(colors().success),
-        Some(ms) if ms <= 400 => Style::default().fg(colors().warning),
-        Some(_) => Style::default().fg(colors().danger),
-    }
+    let color = match (alive, delay_ms) {
+        (false, _) => colors().danger,
+        (true, None | Some(0)) => return muted_style(),
+        (true, Some(1..=99)) => colors().success,
+        (true, Some(100..=149)) => colors().info,
+        (true, Some(150..=400)) => colors().warning,
+        (true, Some(_)) => colors().danger,
+    };
+    Style::default().fg(color).add_modifier(Modifier::BOLD)
 }
 
 pub fn log_level_style(level: LogLevel) -> Style {

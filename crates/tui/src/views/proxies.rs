@@ -816,10 +816,12 @@ fn render_node_card(
     } else {
         type_label
     };
-    let label = theme::truncate_display(&protocol, w.saturating_sub(delay_w + 1));
+    // Paragraph 会给整个矩形应用样式，协议文字不能覆盖右侧测速按钮。
+    let protocol_width = w.saturating_sub(delay_w + 1);
+    let label = theme::truncate_display(&protocol, protocol_width);
     frame.render_widget(
         Paragraph::new(label).style(theme::muted_style()),
-        super::row(inner, 1),
+        super::section(super::row(inner, 1), 0, protocol_width as u16),
     );
     if inner.height >= 3 {
         let last = super::row(inner, inner.height - 1);

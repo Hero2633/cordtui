@@ -406,3 +406,65 @@ fn repeated_rendering() {
         samples[samples.len() * 95 / 100]
     );
 }
+
+#[test]
+fn proxy_latency_keeps_its_color_next_to_protocol_text() {
+    use ratatui::style::Modifier;
+
+    let mut app = support::sample(UiLanguage::ZhCn);
+    app.proxies.catalog.groups[0].members.truncate(2);
+    app.reduce(Action::SwitchTab(Tab::Proxies));
+    let colors = theme::colors();
+    for (mode, size) in [
+        (ProxiesViewMode::List, ProxyCardSize::Compact),
+        (ProxiesViewMode::Tab, ProxyCardSize::Standard),
+        (ProxiesViewMode::List, ProxyCardSize::Loose),
+    ] {
+        app.proxies.view_mode = mode;
+        app.proxies.card_size = size;
+        let mut term = Terminal::new(TestBackend::new(120, 36)).unwrap();
+        let mut hits = HitMap::new();
+        for (ms, alive, color) in [
+            (Some(63), true, colors.success),
+            (Some(99), true, colors.success),
+            (Some(100), true, colors.info),
+            (Some(149), true, colors.info),
+            (Some(150), true, colors.warning),
+            (Some(400), true, colors.warning),
+            (Some(401), true, colors.danger),
+            (None, false, colors.danger),
+            (None, true, colors.text_muted),
+        ] {
+            for node in &mut app.proxies.catalog.nodes {
+                node.delay_ms = ms;
+                node.alive = alive;
+            }
+            term.draw(|frame| render(frame, &mut app, &mut hits))
+                .unwrap();
+            let buf = term.backend().buffer();
+            let mut count = 0;
+            for (area, target) in hits.entries() {
+                if !matches!(
+                    target,
+                    MouseTarget::ProxyNodeDelayButton { group_index: 0, .. }
+                ) {
+                    continue;
+                }
+                count += 1;
+                for x in area.x..area.right() {
+                    let cell = &buf[(x, area.y)];
+                    assert_eq!(
+                        cell.fg, color,
+                        "{mode:?} {size:?} {ms:?} {target:?} {cell:?}"
+                    );
+                    assert_eq!(
+                        cell.modifier.contains(Modifier::BOLD),
+                        ms.is_some() || !alive
+                    );
+                    assert_eq!(hits.hit_test(x, area.y), Some(target));
+                }
+            }
+            assert_eq!(count, 2);
+        }
+    }
+}

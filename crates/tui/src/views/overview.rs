@@ -981,22 +981,10 @@ fn render_groups_shortcut_card(
         );
 
         if card_rect.height >= 2 {
-            let (delay_str, delay_color) = if is_timeout {
-                (
-                    format!(" {}", t(lang, "超时", "TO")),
-                    theme::colors().danger,
-                )
-            } else if let Some(ms) = delay_opt {
-                let col = if ms < 150 {
-                    theme::colors().success
-                } else if ms <= 400 {
-                    theme::colors().warning
-                } else {
-                    theme::colors().danger
-                };
-                (format!(" {ms}ms"), col)
+            let delay_str = if is_timeout {
+                format!(" {}", t(lang, "超时", "TO"))
             } else {
-                (String::new(), theme::colors().success)
+                delay_opt.map_or_else(String::new, |ms| format!(" {ms}ms"))
             };
             let now_budget =
                 usize::from(col_w).saturating_sub(theme::display_width(&delay_str) + 2);
@@ -1009,9 +997,7 @@ fn render_groups_shortcut_card(
                 ),
                 Span::styled(
                     delay_str,
-                    Style::default()
-                        .fg(delay_color)
-                        .bg(theme::colors().bg_card_inner),
+                    theme::delay_style(delay_opt, !is_timeout).bg(theme::colors().bg_card_inner),
                 ),
             ]);
             frame.render_widget(
