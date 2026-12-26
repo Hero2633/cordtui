@@ -19,6 +19,7 @@
 | 对接 Concord 原生 IPC 与 `cordd` `ctl.sock` | [docs/concord-protocol.md](docs/concord-protocol.md) |
 | 实现 TUI 页面 / 快捷键 / 鼠标交互 | [docs/keybindings.md](docs/keybindings.md) |
 | 安装部署 / CLI 子命令 / FAQ | [docs/user-guide.md](docs/user-guide.md) |
+| 补齐 FlClash 对标功能 / 确认 UI 缺失项 | [docs/flclash-parity-gaps.md](docs/flclash-parity-gaps.md) |
 
 ## 3. Workspace 目录与依赖禁区矩阵
 

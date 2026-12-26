@@ -71,6 +71,7 @@ sudo cordtui uninstall --purge
 - [实现方案（Implementation）](docs/implementation.md)
 - [Concord 原生 IPC 与 `ctl.sock` 协议速查手册](docs/concord-protocol.md)
 - [快捷键与鼠标交互规范](docs/keybindings.md)
+- [FlClash 功能与 UI 选项差距对照（Phase 4 队列）](docs/flclash-parity-gaps.md)
 - [开发与 Agent 协作规范（AGENTS.md）](AGENTS.md)
 - [贡献指南（CONTRIBUTING.md）](CONTRIBUTING.md)
 

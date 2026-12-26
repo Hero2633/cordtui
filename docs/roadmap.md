@@ -76,3 +76,6 @@
   - 精简 `scripts/install.sh`：自动安装 `concord`、`cordd`、`cordtui` 与 `cordd.service` 并 `systemctl enable --now cordd.service`，自动将 `$SUDO_USER` 加入 `cordtui` 组，零配置开箱即用。
   - 订阅定时更新改为 `cordd` 内置并在 TUI「工具」页设置持久化；首次未导入订阅时仪表盘仅显示轻量提示，不弹窗。
   - 清理全部 TUI、CLI、文档与 CI 中的旧式直连模式与多模式切换残留。
+
+### Phase 4：FlClash 功能与 UI 选项全面对标（待启动）
+- 完整差距矩阵（逐页对照 `../FlClash` `3bd22c49`）与可认领任务队列（`FC-1` ~ `FC-12`）见 [docs/flclash-parity-gaps.md](flclash-parity-gaps.md)。
