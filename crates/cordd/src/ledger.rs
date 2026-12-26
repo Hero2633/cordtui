@@ -101,8 +101,19 @@ impl PersistentLedger {
 
     /// 记入一次连接快照差分，标记账本为脏。
     pub fn record_snapshot(&self, snapshot: &ConnectionSnapshot, now_unix_secs: u64) {
+        self.record_filtered_snapshot(snapshot, now_unix_secs, true, false);
+    }
+    pub fn record_filtered_snapshot(
+        &self,
+        snapshot: &ConnectionSnapshot,
+        now_unix_secs: u64,
+        enabled: bool,
+        proxy_only: bool,
+    ) {
         if let Ok(mut guard) = self.inner.write() {
-            guard.ledger.record_snapshot(snapshot, now_unix_secs);
+            guard
+                .ledger
+                .record_filtered_snapshot(snapshot, now_unix_secs, enabled, proxy_only);
             guard.dirty = true;
             guard.generation = guard.generation.wrapping_add(1);
         }

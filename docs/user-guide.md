@@ -326,3 +326,33 @@ rule-providers:
 按 `Ctrl+S` 保存。导入限 64 KiB，仅接受 `proxy-providers` 和 `rule-providers`，拒绝与已有覆写重名的集合。文件型集合使用相对于内核状态目录的路径。导入完成后请查看重载结果，尚未激活订阅时会在下次激活时应用。定义集合后还需在规则或代理组中引用它。
 
 Geo 自动更新默认关闭，启用后每 10 分钟检查各文件是否到期，默认间隔 24 小时。日志页按 `e` 将匹配的缓冲记录导出至客户端新文件，权限为 `0600`。日志可能包含访问地址和连接信息，分享前请脱敏。
+
+## 常规、主题与快捷键
+
+按 `6` 打开工具，选中「设置」分组里的「常规」，或在命令面板输入 `general`。用方向键选择字段，Enter 编辑，`r` 清除单项覆写，`s` 保存并尝试重载。修改混合端口后，请同步调整使用该端口的应用。关掉证书校验会影响订阅下载的安全性，建议保留默认校验。暂停流量统计会停止记账，恢复后仅记录新增字节。
+
+「主题」提供 Amber、Ocean、Jade、OLED、Light 五套色板。按 `d` 可在仪表盘的内网地址与今日流量（UTC）之间切换。「快捷键管理」支持给页面和常用命令绑定 F1 至 F12 或 Alt 加小写字母。选择操作后按 Enter，再按新键或 Delete 清除，Esc 取消。用户偏好保存在 `$XDG_CONFIG_HOME/cordtui/preferences.toml`（默认 `$HOME/.config/cordtui/preferences.toml`），优先于 `app.toml` 的 `[ui.preferences]`。
+
+「关于」显示客户端及内核版本。按 `u` 使用 curl 查询 GitHub 最新正式版，仓库或发布页不可见时会提示查询失败。按 `e` 或执行命令面板的 `copyEnv` 显示当前混合端口对应的 shell 命令，供终端选取复制。不会修改父进程环境或覆盖剪贴板。
+
+## 单条配置扩展
+
+在「配置」选择一项，按大写 `E` 编辑 YAML，Ctrl+U 清空，Ctrl+S 校验保存，返回列表后按 Enter 激活。清空并保存可移除扩展。示例保留所有节点并在兜底规则前追加一条规则。
+
+```yaml
+include: '.*'
+append-rules:
+  - DOMAIN,example.com,DIRECT
+scripts:
+  tune: |
+    function main(config) {
+      config["unified-delay"] = true;
+      return config;
+    }
+bindings: [tune]
+```
+
+- `include` 和 `exclude` 是用于筛选原始节点名的正则。被筛掉的节点会从显式组成员中移除。
+- `proxies` 和 `proxy-groups` 使用内核 YAML 列表格式，同名对象会被替换。通过 `dialer-proxy` 引用上游节点或组，保存时检查循环引用。
+- `links` 是分享链接列表，保存后解码为自定义节点。按大写 `S` 查看已保存自定义节点的分享链接。链接、扩展和备份可能包含凭据，请勿公开。
+- `prepend-rules` 插入规则头部，`append-rules` 插入首个 MATCH 或 FINAL 前。之后按 `bindings` 顺序执行脚本，最后合并全局覆写并剥离外部控制器。只应使用可信脚本。单份扩展最多 64 KiB，最多绑定 8 个脚本，每个脚本使用独立的 QuickJS 运行时，内存上限 32 MiB，执行预算 250 ms。

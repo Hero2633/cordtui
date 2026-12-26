@@ -4,6 +4,7 @@
 mod backup;
 mod config_override;
 mod error;
+pub mod extension;
 mod fs_ops;
 mod geo_override;
 mod merge;

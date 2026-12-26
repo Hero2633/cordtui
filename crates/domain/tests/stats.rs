@@ -699,3 +699,41 @@ fn ledger_prunes_hours_beyond_31_days_and_handles_counter_reset() {
         100
     );
 }
+
+#[test]
+fn traffic_preferences_skip_paused_bytes_and_direct_connections() {
+    let mut ledger = TrafficLedger::new();
+    let now = unix_utc(2025, 1, 1, 1, 0, 0);
+    let snapshot = |bytes| ConnectionSnapshot {
+        connections: vec![
+            make_conn(
+                "a",
+                "example.com",
+                "",
+                "MATCH",
+                &["DIRECT"],
+                bytes,
+                0,
+                "",
+                None,
+            ),
+            make_conn(
+                "b",
+                "example.com",
+                "",
+                "MATCH",
+                &["node"],
+                bytes,
+                0,
+                "",
+                None,
+            ),
+        ],
+        ..Default::default()
+    };
+    ledger.record_filtered_snapshot(&snapshot(10), now, false, false);
+    ledger.record_filtered_snapshot(&snapshot(20), now + 1, true, true);
+    assert_eq!(ledger.report(TrafficRange::Day, 0, now + 1).total_bytes, 10);
+    ledger.record_snapshot(&snapshot(25), now + 2);
+    assert_eq!(ledger.report(TrafficRange::Day, 0, now + 2).total_bytes, 20);
+}

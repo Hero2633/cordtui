@@ -6,6 +6,7 @@ pub mod effects;
 pub mod hit_map;
 pub mod i18n;
 pub mod input;
+pub mod preferences;
 pub mod state;
 pub mod theme;
 pub mod views;
@@ -66,6 +67,9 @@ pub enum TuiError {
 /// TUI 启动配置。
 #[derive(Debug, Clone)]
 pub struct TuiConfig {
+    pub preferences: preferences::Preferences,
+    pub persist: Option<preferences::Persist>,
+    pub check_release: Option<preferences::CheckRelease>,
     pub mouse_enabled: bool,
     /// 可配置的延迟探测 URL（可在 app.toml 中替换为自建探测端点或留空使用占位端点）。
     pub delay_test_url: Option<String>,
@@ -80,6 +84,9 @@ pub struct TuiConfig {
 impl Default for TuiConfig {
     fn default() -> Self {
         Self {
+            preferences: Default::default(),
+            persist: None,
+            check_release: None,
             mouse_enabled: true,
             delay_test_url: None,
             delay_test_timeout_ms: 5000,

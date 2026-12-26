@@ -316,6 +316,9 @@ fn parse_general(map: &Mapping) -> GeneralOverrides {
         test_url: get_str(map, "test-url"),
         delay_test_timeout: get_u32(map, "delay-test-timeout"),
         close_connections: get_bool(map, "close-connections"),
+        traffic_statistics: get_bool(map, "traffic-statistics"),
+        only_statistics_proxy: get_bool(map, "only-statistics-proxy"),
+        open_logs: get_bool(map, "open-logs"),
         check_certificate: get_bool(map, "check-certificate"),
         log_level: get_str(map, "log-level"),
     }
@@ -341,6 +344,9 @@ fn apply_general(map: &mut Mapping, g: &GeneralOverrides) {
     set_opt_str(map, "test-url", g.test_url.as_deref());
     set_opt_u32(map, "delay-test-timeout", g.delay_test_timeout);
     set_opt_bool(map, "close-connections", g.close_connections);
+    set_opt_bool(map, "traffic-statistics", g.traffic_statistics);
+    set_opt_bool(map, "only-statistics-proxy", g.only_statistics_proxy);
+    set_opt_bool(map, "open-logs", g.open_logs);
     set_opt_bool(map, "check-certificate", g.check_certificate);
     set_opt_str(map, "log-level", g.log_level.as_deref());
 }

@@ -1,6 +1,8 @@
 # FlClash 功能与 UI 选项差距对照及接手指南
 
-本文档系统记录 `cordtui`（单一 `cordd` 守护进程架构）相对于同级目录参考源码 `../FlClash` 的**全部功能与界面选项差异**，并给出可立即执行的 **Phase 4 对标任务队列**，供后续 AI Agent 在零额外上下文的前提下直接接手开发。
+第九节列出已交付的 FC-1 至 FC-12。第一至八节保留立项时的对照记录，含部分后续修订；其中的“缺失”标记不代表当前版本。操作方法见[用户指南](user-guide.md)。
+
+「工具 → 设置 → 常规」提供 24 项设置。配置扩展采用 YAML 编排，主题提供预设色板，copyEnv 输出供终端复制。桌面端的逐项图形表单、WebDAV 备份、二维码、开发者工具与自定义 Hex 颜色未列入这 12 项的验收范围。
 
 ---
 
@@ -15,7 +17,7 @@
    - 协议与架构边界：[docs/architecture.md](architecture.md)、[docs/concord-protocol.md](concord-protocol.md)、[docs/keybindings.md](keybindings.md)。
 3. **开工原则**
    - **只读取/参照 `../FlClash` 设计，禁止直接修改 `../FlClash` 或上游 `concord` 源码。**
-   - 从下文「[九、Phase 4 推荐实施队列](#九phase-4-推荐实施队列)」按 `P0 → P3` 挑选任务 ID（如 `FC-1`）开工；**每完成一项并验收后，在本文档与 [docs/roadmap.md](roadmap.md) 同步勾选进度。**
+   - 开工前先对照第九节和当前代码核实差距，完成后同步[路线图](roadmap.md)。
    - 涉及 `concord` 内核能力（如 MITM 选项/模块、Tailscale 配置、DNS/TUN/Sniffer/NTP 覆写、`core.releaseMemory` 等），开工前先核查 `crates/concord-ipc/src/api.rs` 与 `crates/concord-ipc/tests/fixtures/concord_api_schema.json` 确认精确方法名与参数，严禁凭记忆编造字段。
    - **提交前门禁**：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace` 与隐私脱敏检查；使用 `git commit -s` 并附 `Co-authored-by`。
 
@@ -31,7 +33,7 @@
 
 ---
 
-## 一、最高优先级差距总览（6 大核心缺口）
+## 一、历史基线的六大缺口
 
 1. **MITM 与 Tailscale 子页未补齐**：`Tools` 菜单虽列出了 5 项 MITM 入口（`index 5..=9`），但当前 `crates/tui/src/state.rs:1666-1678` 将其**全部路由到同一个 `render_mitm` 视图**；主机名白名单、4 项 MITM 选项、模块管理/脚本运行、CA 安装/导出/删除/重生成均缺失。Tailscale 缺全部节点配置、入站端口、Control URL/AuthKey、登出及 Peer 详情/Ping。
 2. **核心配置覆写页缺失（`views/config/*`）**：缺 `General`（多端口/`testUrl`/`unifiedDelay`/入站认证/Hosts 等）、`TUN`（14 项）、`DNS`（31 项覆写配置）、`Sniffer`（11 项）、`NTP`（6 项）、`Override` 通用按需键覆写框架、`Scripts`/`Filters`/`UserAgents`。
@@ -198,7 +200,7 @@
 
 ---
 
-## 九、Phase 4 推荐实施队列（可直接认领开工）
+## 九、Phase 4 交付记录
 
 > 以下任务按「高用户价值 + 无头 Linux 服务器适用性 + 最小跨层风险」排序；每项开工前先核实对应 `concord-ipc` / `ctl.sock` 方法是否存在于 `crates/concord-ipc/src/api.rs` 与 `concord_api_schema.json`。
 
@@ -237,11 +239,11 @@
 - [x] **FC-10 — `Resources` / `Logs` / `Traffic` 深度补齐**
   - 范围：`domain` / `cordd` / `backend-daemon` / `tui`。
   - 交付：Geo 分项信息与自动更新间隔/URL 编辑、Provider 新建/导入/`.mrs` 预览、日志导出/精确级别/路由着色/详情弹窗、流量页单柱点击下钻/全量搜索/`UsageDetailSheet` 交叉明细。
-- [ ] **FC-11 — `Profiles` `extend/*` 与 `custom/*` 进阶编排**
+- [x] **FC-11 — `Profiles` `extend/*` 与 `custom/*` 进阶编排**
   - 范围：`profile-store` / `cordd` / `backend-daemon` / `tui`。
   - 交付：附加规则、脚本管理与绑定、节点正则筛选器、自定义节点与分享链接编解码、代理组编辑与拨号链环检测。
 
 ### P3 — 个性化与收尾体验
-- [ ] **FC-12 — 多主题色板、自定义快捷键、`About` 与 `copyEnv`**
+- [x] **FC-12 — 多主题色板、自定义快捷键、`About` 与 `copyEnv`**
   - 范围：`app` / `tui`。
   - 交付：预设色板切换（含纯黑 OLED）、自定义键位配置与冲突检测、命令面板 `copyEnv`（输出/复制 `export http_proxy=...`）、独立「关于」子页（双版本/GPL/检查更新/仓库链接）、可选 `Dashboard` 编辑与 `UsageTodayCard` 槽位。

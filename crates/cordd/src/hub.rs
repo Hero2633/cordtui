@@ -282,6 +282,7 @@ pub struct DaemonHub {
     settings: PersistentSettings,
     tailnet_store: PersistentTailnetStore,
     probes: ProbeService,
+    preferences: std::sync::RwLock<cordtui_domain::GeneralOverrides>,
     override_write: tokio::sync::Mutex<()>,
     active_client: RwLock<Option<IpcClient>>,
     session_token: StdMutex<CancellationToken>,
@@ -313,6 +314,10 @@ impl DaemonHub {
         concord_bin: std::path::PathBuf,
         default_update_interval_secs: u64,
     ) -> Arc<Self> {
+        let preferences =
+            cordtui_profile_store::read_config_overrides_file(&paths.store.config_dir)
+                .unwrap_or_default()
+                .general;
         let profile_store =
             FileProfileStore::new(ProfileStoreConfig::new(paths.store.clone(), concord_bin));
         let ledger = PersistentLedger::load_or_new(paths.traffic_ledger_path.clone());
@@ -333,6 +338,7 @@ impl DaemonHub {
             settings,
             tailnet_store,
             probes: ProbeService::new(),
+            preferences: std::sync::RwLock::new(preferences),
             override_write: tokio::sync::Mutex::new(()),
             active_client: RwLock::new(None),
             session_token: StdMutex::new(CancellationToken::new()),
@@ -473,6 +479,32 @@ impl DaemonHub {
         }
     }
 
+    fn preferences(&self) -> std::sync::RwLockReadGuard<'_, cordtui_domain::GeneralOverrides> {
+        self.preferences.read().unwrap_or_else(|e| e.into_inner())
+    }
+    fn record_snapshot(&self, snapshot: &ConnectionSnapshot, now: u64) {
+        let prefs = self.preferences();
+        self.ledger.record_filtered_snapshot(
+            snapshot,
+            now,
+            prefs.traffic_statistics.unwrap_or(true),
+            prefs.only_statistics_proxy.unwrap_or(false),
+        );
+    }
+    fn delay_options(&self, url: String, timeout_ms: u32) -> (String, u32) {
+        let prefs = self.preferences();
+        (
+            prefs
+                .test_url
+                .clone()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(url),
+            prefs
+                .delay_test_timeout
+                .filter(|v| *v > 0)
+                .unwrap_or(timeout_ms),
+        )
+    }
     /// 返回指定日志级别当前的按需订阅引用计数（供测试验证退订释放）。
     pub fn active_log_subscribers(&self, level: LogLevel) -> usize {
         let guard = match self.log_slots.lock() {
@@ -1111,7 +1143,11 @@ impl DaemonHub {
             up_bytes_per_sec: raw.up,
             down_bytes_per_sec: raw.down,
         };
-        self.ledger.record_traffic_sample(sample, unix_now_secs());
+        let prefs = self.preferences();
+        if prefs.traffic_statistics.unwrap_or(true) && !prefs.only_statistics_proxy.unwrap_or(false)
+        {
+            self.ledger.record_traffic_sample(sample, unix_now_secs());
+        }
         let _ = self
             .traffic_tx
             .send(CtlStreamEvent::Data { payload: sample });
@@ -1158,7 +1194,7 @@ impl DaemonHub {
                         guard.reset_from_snapshot(snap);
                         guard.to_snapshot()
                     };
-                    hub.ledger.record_snapshot(&dom_snap, unix_now_secs());
+                    hub.record_snapshot(&dom_snap, unix_now_secs());
                     let _ = hub
                         .connections_tx
                         .send(CtlStreamEvent::Data { payload: dom_snap });
@@ -1191,11 +1227,11 @@ impl DaemonHub {
                                     }
                                 };
                                 if let Some(mid) = pre_close {
-                                    hub.ledger.record_snapshot(&mid, now);
+                                    hub.record_snapshot(&mid, now);
                                 }
                             }
                             if let Some(final_snap) = dom_snap {
-                                hub.ledger.record_snapshot(&final_snap, now);
+                                hub.record_snapshot(&final_snap, now);
                                 let _ = hub.connections_tx.send(CtlStreamEvent::Data {
                                     payload: final_snap,
                                 });
@@ -1596,6 +1632,7 @@ impl DaemonHub {
         slot: Arc<OnDemandSlot<LogEntry>>,
         cancel: CancellationToken,
     ) {
+        let hub = Arc::clone(self);
         tokio::spawn(async move {
             let mut attempt: u32 = 0;
             loop {
@@ -1641,6 +1678,9 @@ impl DaemonHub {
                     match next_item {
                         Ok(Some(IpcStreamItem::Batch { events, .. })) => {
                             for ev in events {
+                                if hub.preferences().open_logs == Some(false) {
+                                    break;
+                                }
                                 slot.send(CtlStreamEvent::Data {
                                     payload: log_entry_from_ipc(&ev),
                                 });
@@ -2084,11 +2124,26 @@ impl DaemonHub {
                 Ok(CtlResponse::BackupInspected(report))
             }
             CtlRequest::BackupRestore { request } => {
+                let _guard = self.override_write.lock().await;
                 let mut outcome = self
                     .profile_store
                     .restore_backup(self.settings.path(), &request)
                     .await?;
 
+                let dir = self.paths.store.config_dir.clone();
+                match tokio::task::spawn_blocking(move || {
+                    cordtui_profile_store::read_config_overrides_file(&dir)
+                })
+                .await
+                {
+                    Ok(Ok(cfg)) => {
+                        *self.preferences.write().unwrap_or_else(|e| e.into_inner()) = cfg.general
+                    }
+                    _ => outcome
+                        .report
+                        .warnings
+                        .push("Cannot refresh general settings after restore".into()),
+                }
                 if outcome.needs_settings_sync {
                     if let Err(err) = self.settings.sync_from_disk().await {
                         outcome
@@ -2266,6 +2321,15 @@ impl DaemonHub {
                         }
                     }
                 }
+                if self.preferences().close_connections == Some(true) {
+                    client
+                        .connection_close(&ipc::ConnectionCloseParams {
+                            ids: None,
+                            all: true,
+                        })
+                        .await
+                        .map_err(ipc_error_to_backend)?;
+                }
                 self.probes.invalidate().await;
                 Ok(CtlResponse::Ack)
             }
@@ -2294,6 +2358,7 @@ impl DaemonHub {
                 url,
                 timeout_ms,
             } => {
+                let (url, timeout_ms) = self.delay_options(url, timeout_ms);
                 let client = self.require_client().await?;
                 let res = client
                     .delay_test(&ipc::DelayTestParams {
@@ -2318,6 +2383,7 @@ impl DaemonHub {
                 url,
                 timeout_ms,
             } => {
+                let (url, timeout_ms) = self.delay_options(url, timeout_ms);
                 let client = self.require_client().await?;
                 let catalog = fetch_proxy_catalog(&client).await?;
                 let members = catalog
@@ -3195,6 +3261,8 @@ impl DaemonHub {
                     }
                 })?;
 
+                *self.preferences.write().unwrap_or_else(|e| e.into_inner()) =
+                    saved.general.clone();
                 let (reload_applied, reload_warning) = self
                     .reload_active_after_override_save(saved.general.authentication.as_deref())
                     .await;
@@ -3229,6 +3297,8 @@ impl DaemonHub {
                     message: err.to_string(),
                 })?;
 
+                *self.preferences.write().unwrap_or_else(|e| e.into_inner()) =
+                    saved.general.clone();
                 let (reload_applied, reload_warning) = self
                     .reload_active_after_override_save(saved.general.authentication.as_deref())
                     .await;
@@ -3272,6 +3342,46 @@ impl DaemonHub {
             CtlRequest::ProfileReorder { ordered_ids } => Ok(CtlResponse::Profiles(
                 self.profile_store.reorder_profiles(&ordered_ids).await?,
             )),
+            CtlRequest::ProfileExtension { id, content } => {
+                let Some(mut raw) = content else {
+                    return Ok(CtlResponse::ProfileText(
+                        self.profile_store.profile_extension(&id, None).await?,
+                    ));
+                };
+                if !raw.trim().is_empty() {
+                    let (lines, _) = cordtui_profile_store::extension::link_inputs(&raw)?;
+                    if !lines.is_empty() {
+                        let decoded = self
+                            .require_client()
+                            .await?
+                            .decode_links(&ipc::DecodeLinksParams { lines })
+                            .await
+                            .map_err(ipc_error_to_backend)?;
+                        raw =
+                            cordtui_profile_store::extension::expand_links(&raw, decoded.results)?;
+                    }
+                }
+                let text = self.profile_store.profile_extension(&id, Some(raw)).await?;
+                Ok(CtlResponse::ProfileText(text))
+            }
+            CtlRequest::ProfileLinks { id } => {
+                let raw = self.profile_store.profile_extension(&id, None).await?;
+                let (_, proxies) = cordtui_profile_store::extension::link_inputs(&raw)?;
+                if proxies.is_empty() {
+                    return Err(BackendError::Rejected {
+                        status: Some(400),
+                        code: None,
+                        message: "no saved custom proxies".into(),
+                    });
+                }
+                let result = self
+                    .require_client()
+                    .await?
+                    .encode_links(&ipc::EncodeLinksParams { proxies })
+                    .await
+                    .map_err(ipc_error_to_backend)?;
+                Ok(CtlResponse::ProfileText(result.links.join("\n")))
+            }
             CtlRequest::ProfilePreview { id } => Ok(CtlResponse::ProfilePreview(
                 self.profile_store.preview_profile(&id).await?,
             )),

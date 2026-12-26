@@ -74,6 +74,14 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map: 
     if let Some(bar) = toolbar_area {
         let actions = [
             (
+                format!("[ E {} ]", t(lang, "扩展", "Extend")),
+                MouseTarget::ProfileExtensionButton,
+            ),
+            (
+                format!("[ S {} ]", t(lang, "分享", "Share")),
+                MouseTarget::ProfileLinksButton,
+            ),
+            (
                 format!("[ e {} ]", t(lang, "编辑", "Edit")),
                 MouseTarget::ProfileEditButton,
             ),

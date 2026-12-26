@@ -46,6 +46,11 @@ pub enum ScrollRegion {
 /// 页面中所有支持鼠标点击或区域拦截的交互目标。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MouseTarget {
+    Palette(crate::preferences::Palette),
+    ToggleToday,
+    CheckRelease,
+    CopyEnv,
+    Shortcut(usize),
     /// 弹窗全屏遮罩：倒序遍历时优先命中并拦截所有底层点击与滚轮。
     ModalBackdrop,
     /// 弹窗内部非交互区域：防止点击弹窗内部空白时误关弹窗。
@@ -133,6 +138,8 @@ pub enum MouseTarget {
     ProfileCardValidate(usize),
     ProfileCardDelete(usize),
     ProfileEditButton,
+    ProfileExtensionButton,
+    ProfileLinksButton,
     ProfilePreviewButton,
     ProfileExportButton,
     ProfileMoveUpButton,

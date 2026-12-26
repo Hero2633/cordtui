@@ -426,6 +426,13 @@ pub enum CtlRequest {
     ProfileReorder {
         ordered_ids: Vec<String>,
     },
+    ProfileExtension {
+        id: String,
+        content: Option<String>,
+    },
+    ProfileLinks {
+        id: String,
+    },
     ProfilePreview {
         id: String,
     },
@@ -499,6 +506,7 @@ pub enum CtlResponse {
     Profiles(Vec<ProfileEntry>),
     Profile(ProfileEntry),
     ProfileValidation(ProfileValidationReport),
+    ProfileText(String),
     ProfilePreview(ProfilePreview),
     ProfileExported(ProfileExportResult),
     ActiveConfig {

@@ -53,6 +53,12 @@ pub struct GeneralOverrides {
     #[serde(default)]
     pub close_connections: Option<bool>,
     #[serde(default)]
+    pub traffic_statistics: Option<bool>,
+    #[serde(default)]
+    pub only_statistics_proxy: Option<bool>,
+    #[serde(default)]
+    pub open_logs: Option<bool>,
+    #[serde(default)]
     pub check_certificate: Option<bool>,
     #[serde(default)]
     pub log_level: Option<String>,

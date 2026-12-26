@@ -28,6 +28,7 @@ use crate::fs_ops::{
     validate_profile_id,
 };
 use crate::merge::validate_profile_yaml;
+use crate::store::StoredProfileRecord;
 use crate::time::now_rfc3339_utc;
 
 /// 归档格式魔数标识。
@@ -94,7 +95,7 @@ struct ValidatedArchive {
     archive: BackupArchive,
     archive_size_bytes: u64,
     archive_sha256: String,
-    profiles: Option<Vec<ProfileEntry>>,
+    profiles: Option<Vec<StoredProfileRecord>>,
     warnings: Vec<String>,
 }
 
@@ -284,7 +285,7 @@ pub fn restore_backup_sync(
             None,
         );
 
-        let existing_entries: Vec<ProfileEntry> = match existing_index_raw.as_deref() {
+        let existing_entries: Vec<StoredProfileRecord> = match existing_index_raw.as_deref() {
             Some(raw) if !raw.trim().is_empty() => {
                 serde_json::from_str(raw).map_err(|err| ProfileStoreError::Json {
                     message: format!("existing '{}' is corrupted: {err}", index_path.display()),
@@ -505,9 +506,9 @@ impl RollbackPlan {
 }
 
 fn merge_profiles(
-    mut existing: Vec<ProfileEntry>,
-    incoming: Vec<ProfileEntry>,
-) -> (Vec<ProfileEntry>, usize) {
+    mut existing: Vec<StoredProfileRecord>,
+    incoming: Vec<StoredProfileRecord>,
+) -> (Vec<StoredProfileRecord>, usize) {
     let has_existing_active = existing.iter().any(|e| e.active);
     let mut updated_or_added = 0usize;
     let mut assigned_incoming_active = false;
@@ -774,10 +775,10 @@ fn read_and_validate_archive(path: &Path) -> Result<ValidatedArchive, ProfileSto
     let mut warnings = Vec::new();
 
     // 校验所有条目的白名单路径、体积与 SHA-256。
-    let mut parsed_profiles: Option<Vec<ProfileEntry>> = None;
+    let mut parsed_profiles: Option<Vec<StoredProfileRecord>> = None;
     if let Some(entry) = &archive.payload.profiles_json {
         validate_exact_entry(entry, PATH_PROFILES_JSON, &mut total_bytes)?;
-        let entries: Vec<ProfileEntry> = if entry.content.trim().is_empty() {
+        let entries: Vec<StoredProfileRecord> = if entry.content.trim().is_empty() {
             Vec::new()
         } else {
             serde_json::from_str(&entry.content).map_err(|err| ProfileStoreError::Json {

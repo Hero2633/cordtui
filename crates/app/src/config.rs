@@ -37,6 +37,7 @@ pub struct BackendSettings {
 /// `[ui]` 合并后的运行配置。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiSettings {
+    pub preferences: cordtui_tui::preferences::Preferences,
     pub delay_test_url: Option<String>,
     pub delay_test_timeout_ms: u32,
     pub delay_test_concurrency: usize,
@@ -74,6 +75,7 @@ impl AppConfig {
                 request_timeout_ms: DEFAULT_REQUEST_TIMEOUT_MS,
             },
             ui: UiSettings {
+                preferences: Default::default(),
                 delay_test_url: None,
                 delay_test_timeout_ms: DEFAULT_DELAY_TEST_TIMEOUT_MS,
                 delay_test_concurrency: DEFAULT_DELAY_TEST_CONCURRENCY,
@@ -108,6 +110,9 @@ impl AppConfig {
 
     pub fn to_tui_config(&self) -> TuiConfig {
         TuiConfig {
+            preferences: self.ui.preferences.clone(),
+            persist: Some(save_preferences),
+            check_release: Some(crate::manage::check_latest),
             mouse_enabled: self.ui.mouse_enabled,
             delay_test_url: self.ui.delay_test_url.clone(),
             delay_test_timeout_ms: self.ui.delay_test_timeout_ms,
@@ -141,6 +146,7 @@ impl AppConfig {
         root.insert("backend".to_owned(), toml::Value::Table(backend));
 
         let mut ui = toml::Table::new();
+        ui.insert("preferences".into(), preference_value(&self.ui.preferences));
         if let Some(url) = self.ui.delay_test_url.as_deref() {
             ui.insert(
                 "delay_test_url".to_owned(),
@@ -247,6 +253,7 @@ impl EnvVars {
 /// 从可选 `app.toml` 解析得到的原始字段集合。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FileConfig {
+    pub preferences: Option<cordtui_tui::preferences::Preferences>,
     pub socket: Option<PathBuf>,
     pub concord_bin: Option<PathBuf>,
     pub request_timeout_ms: Option<u64>,
@@ -285,6 +292,12 @@ pub fn load_config_with_env(
         None => FileConfig::default(),
     };
 
+    let mut file_cfg = file_cfg;
+    let prefs = default_user_config_path(env).with_file_name("preferences.toml");
+    if prefs.is_file() {
+        let raw = fs::read_to_string(prefs)?;
+        file_cfg.preferences = Some(parse_preferences(&raw.parse::<toml::Table>()?)?);
+    }
     merge_config(cli, env, &file_cfg, resolved_path)
 }
 
@@ -330,6 +343,9 @@ pub fn parse_app_toml(raw: &str) -> Result<FileConfig> {
     }
 
     if let Some(ui) = optional_table(&root, "ui")? {
+        if let Some(prefs) = optional_table(ui, "preferences")? {
+            cfg.preferences = Some(parse_preferences(prefs)?);
+        }
         cfg.delay_test_url = optional_string_allow_empty(ui, "ui", "delay_test_url")?;
         cfg.delay_test_timeout_ms = optional_u32(ui, "ui", "delay_test_timeout_ms")?;
         cfg.delay_test_concurrency = optional_usize(ui, "ui", "delay_test_concurrency")?;
@@ -348,8 +364,55 @@ pub fn parse_app_toml(raw: &str) -> Result<FileConfig> {
     Ok(cfg)
 }
 
+fn parse_preferences(table: &toml::Table) -> Result<cordtui_tui::preferences::Preferences> {
+    use cordtui_tui::preferences::{Palette, Preferences};
+    let name =
+        optional_non_empty_string(table, "preferences", "theme")?.unwrap_or_else(|| "Amber".into());
+    let palette = Palette::ALL
+        .into_iter()
+        .find(|p| p.label().eq_ignore_ascii_case(&name))
+        .context("unknown theme")?;
+    let mut prefs = Preferences {
+        palette,
+        today: optional_bool(table, "preferences", "today")?.unwrap_or(false),
+        ..Default::default()
+    };
+    if let Some(keys) = optional_table(table, "shortcuts")? {
+        for (cmd, value) in keys {
+            prefs
+                .bind(cmd, value.as_str().context("expected shortcut string")?)
+                .map_err(anyhow::Error::msg)?;
+        }
+    }
+    Ok(prefs)
+}
+fn preference_value(p: &cordtui_tui::preferences::Preferences) -> toml::Value {
+    let mut table = toml::Table::new();
+    table.insert("theme".into(), p.palette.label().into());
+    table.insert("today".into(), p.today.into());
+    table.insert(
+        "shortcuts".into(),
+        toml::Value::Table(
+            p.shortcuts
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone().into()))
+                .collect(),
+        ),
+    );
+    toml::Value::Table(table)
+}
+fn save_preferences(p: &cordtui_tui::preferences::Preferences) -> Result<(), String> {
+    let path =
+        default_user_config_path(&EnvVars::from_process()).with_file_name("preferences.toml");
+    let content = toml::to_string(&preference_value(p)).map_err(|e| e.to_string())?;
+    save_private_toml(&path, &content).map_err(|e| e.to_string())
+}
+
 /// 将 `AppConfig` 原子写入磁盘并限制权限为 `0600`。
 pub fn save_app_config(path: &Path, config: &AppConfig) -> Result<()> {
+    save_private_toml(path, &config.to_toml_string())
+}
+fn save_private_toml(path: &Path, content: &str) -> Result<()> {
     let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
     if let Some(dir) = parent {
         ensure_private_dir(dir)?;
@@ -373,7 +436,6 @@ pub fn save_app_config(path: &Path, config: &AppConfig) -> Result<()> {
     let seq = SAVE_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp_path = tmp_dir.join(format!(".{file_name}.tmp.{pid}.{seq}"));
 
-    let content = config.to_toml_string();
     let write_res = (|| -> Result<()> {
         let mut file = create_private_file(&tmp_path)?;
         file.write_all(content.as_bytes())
@@ -534,6 +596,7 @@ fn merge_config(
             request_timeout_ms,
         },
         ui: UiSettings {
+            preferences: file.preferences.clone().unwrap_or_default(),
             delay_test_url,
             delay_test_timeout_ms,
             delay_test_concurrency,

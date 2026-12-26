@@ -146,6 +146,16 @@ pub trait ProfileStore: Send + Sync {
         Err(BackendError::Unsupported("profile reorder"))
     }
 
+    async fn profile_extension(
+        &self,
+        _id: &str,
+        _content: Option<String>,
+    ) -> Result<String, BackendError> {
+        Err(BackendError::Unsupported("profile extension"))
+    }
+    async fn profile_links(&self, _id: &str) -> Result<String, BackendError> {
+        Err(BackendError::Unsupported("profile links"))
+    }
     async fn preview_profile(&self, _id: &str) -> Result<ProfilePreview, BackendError> {
         Err(BackendError::Unsupported("profile preview"))
     }

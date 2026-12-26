@@ -159,6 +159,16 @@ pub const SUPPORTED_METHODS: &[MethodDescriptor] = &[
         policy: None,
     },
     MethodDescriptor {
+        name: "convert.encodeLinks",
+        kind: "unary",
+        policy: None,
+    },
+    MethodDescriptor {
+        name: "convert.decodeLinks",
+        kind: "unary",
+        policy: None,
+    },
+    MethodDescriptor {
         name: "ruleSet.dump",
         kind: "unary",
         policy: None,
@@ -469,6 +479,18 @@ impl IpcClient {
         self.call("rule.list", &Empty {}).await
     }
 
+    pub async fn encode_links(
+        &self,
+        params: &crate::types::EncodeLinksParams,
+    ) -> Result<crate::types::LinkList, IpcError> {
+        self.call("convert.encodeLinks", params).await
+    }
+    pub async fn decode_links(
+        &self,
+        params: &crate::types::DecodeLinksParams,
+    ) -> Result<crate::types::DecodedLinks, IpcError> {
+        self.call("convert.decodeLinks", params).await
+    }
     pub async fn rule_set_dump(&self, params: &RuleSetDumpParams) -> Result<TextResult, IpcError> {
         self.call("ruleSet.dump", params).await
     }

@@ -697,7 +697,29 @@ fn render_row3(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_map: &mu
         ])
         .split(area);
 
-    render_intranet_card(frame, cols[0], state, hit_map);
+    if state.preferences.today {
+        let block = theme::card_block();
+        let inner = block.inner(cols[0]);
+        frame.render_widget(block, cols[0]);
+        frame.render_widget(
+            Paragraph::new(vec![
+                Line::from(Span::styled(
+                    t(state.language, "今日流量 (UTC)", "Today (UTC)"),
+                    theme::title_style(),
+                )),
+                Line::from(
+                    state
+                        .today_bytes
+                        .map(theme::format_bytes)
+                        .unwrap_or_else(|| "-".into()),
+                ),
+            ]),
+            inner,
+        );
+        hit_map.register(cols[0], MouseTarget::Tab(crate::action::Tab::Traffic));
+    } else {
+        render_intranet_card(frame, cols[0], state, hit_map);
+    }
     render_profile_card(frame, cols[1], state, hit_map);
     render_services_card(frame, cols[2], state, hit_map);
     render_memory_card(frame, cols[3], state, hit_map);

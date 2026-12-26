@@ -36,7 +36,7 @@ use crate::theme;
 /// Dashboard 速率波形历史采样窗口长度。
 pub const SPARKLINE_HISTORY_CAPACITY: usize = 60;
 /// Tools 分组主菜单条目总数（资源 1 + 核心 4 + MITM 5 + 设置 4 + 配置覆写 4 = 18）。
-pub const TOOLS_MENU_COUNT: usize = 18;
+pub const TOOLS_MENU_COUNT: usize = 19;
 /// Tools -> 网络二级子页运行态快捷开关条目数（索引 `0..9`）。
 pub const NETWORK_RUNTIME_SETTING_COUNT: usize = 9;
 /// Tools -> 网络二级子页设置条目总数（运行态 9 项 + 网络覆写 6 项 = 15）。
@@ -541,6 +541,10 @@ impl ToolsState {
 /// TUI 顶层统一状态树。
 #[derive(Debug, Clone)]
 pub struct AppState {
+    pub preferences: crate::preferences::Preferences,
+    pub recording: Option<usize>,
+    pub release_status: String,
+    pub today_bytes: Option<u64>,
     pub active_tab: Tab,
     pub language: UiLanguage,
     pub probe_exit_ip_enabled: bool,
@@ -588,6 +592,10 @@ impl AppState {
     ) -> Self {
         let lang = config.language;
         Self {
+            preferences: config.preferences.clone(),
+            recording: None,
+            release_status: String::new(),
+            today_bytes: None,
             active_tab: Tab::Dashboard,
             language: lang,
             probe_exit_ip_enabled: config.probe_exit_ip,
@@ -979,6 +987,78 @@ impl AppState {
         let mut effects = Vec::new();
         let lang = self.language;
         match action {
+            Action::CopyEnv => {
+                let port = self.general.mixed_port;
+                if port == 0 {
+                    self.status = Some(StatusMessage::warning(t(
+                        lang,
+                        "混合端口未启用",
+                        "Mixed port is disabled",
+                    )));
+                } else {
+                    let text = format!(
+                        "export http_proxy=http://127.0.0.1:{port}\nexport https_proxy=http://127.0.0.1:{port}\nexport all_proxy=socks5h://127.0.0.1:{port}"
+                    );
+                    self.modal = Some(ModalState::RuleSetPreview {
+                        preview: cordtui_domain::RuleSetPreview {
+                            provider_name: "copyEnv".into(),
+                            total_lines: 3,
+                            text,
+                            ..Default::default()
+                        },
+                        scroll: 0,
+                    });
+                }
+            }
+            Action::CheckRelease => {
+                self.release_status = t(lang, "正在查询...", "Checking...").into();
+                effects.push(Effect::CheckRelease(self.general.mixed_port));
+            }
+            Action::SetPalette(palette) => {
+                self.preferences.palette = palette;
+                effects.push(Effect::Persist(self.preferences.clone()));
+            }
+            Action::CyclePalette => {
+                let all = crate::preferences::Palette::ALL;
+                let i = all
+                    .iter()
+                    .position(|p| *p == self.preferences.palette)
+                    .unwrap_or_default();
+                return self.reduce(Action::SetPalette(all[(i + 1) % all.len()]));
+            }
+            Action::ToggleToday => {
+                self.preferences.today = !self.preferences.today;
+                effects.push(Effect::Persist(self.preferences.clone()));
+                if self.preferences.today {
+                    effects.push(Effect::LoadTrafficReport {
+                        range: TrafficRange::Day,
+                        period_offset: 0,
+                        bucket_index: None,
+                    });
+                }
+            }
+            Action::ChooseShortcut(i) => {
+                if i < crate::preferences::SHORTCUTS.len() {
+                    self.recording = Some(i);
+                }
+            }
+            Action::CancelShortcut => self.recording = None,
+            Action::BindShortcut(key) => {
+                if let Some(index) = self.recording.take() {
+                    match self
+                        .preferences
+                        .bind(crate::preferences::SHORTCUTS[index], &key)
+                    {
+                        Ok(()) => effects.push(Effect::Persist(self.preferences.clone())),
+                        Err(err) => {
+                            self.status = Some(StatusMessage::error(format!(
+                                "{}: {err}",
+                                t(lang, "键位冲突或不支持", "Invalid shortcut")
+                            )))
+                        }
+                    }
+                }
+            }
             Action::Noop => {}
             Action::Resize(w, h) => {
                 self.terminal_size = (w, h);
@@ -1101,6 +1181,16 @@ impl AppState {
                         self.overview.exit_ip_probing = true;
                         self.overview.service_probing = !self.overview.service_probes.is_empty();
                     }
+                }
+                if self.active_tab == Tab::Dashboard
+                    && self.preferences.today
+                    && self.capabilities.supports_persistent_traffic
+                {
+                    effects.push(Effect::LoadTrafficReport {
+                        range: TrafficRange::Day,
+                        period_offset: 0,
+                        bucket_index: None,
+                    });
                 }
                 if self.active_tab == Tab::Traffic && self.capabilities.supports_persistent_traffic
                 {
@@ -1749,6 +1839,15 @@ impl AppState {
                         age_key_input.clear();
                     }
                     *error = None;
+                }
+            }
+            Action::OpenProfileExtension | Action::ShowProfileLinks => {
+                if let Some(entry) = self.profiles.selected_entry() {
+                    effects.push(Effect::ProfileExtension {
+                        id: entry.id.clone(),
+                        content: None,
+                        links: matches!(action, Action::ShowProfileLinks),
+                    });
                 }
             }
             Action::RequestPreviewSelectedProfile => {
@@ -2829,6 +2928,7 @@ impl AppState {
             }
             Action::OpenProviderEditor(template) => {
                 self.modal = Some(ModalState::EditOverridesYaml {
+                    extension_id: None,
                     providers_only: true,
                     content: if template {
                         "rule-providers:\n  ".into()
@@ -2842,6 +2942,7 @@ impl AppState {
             Action::OpenOverridesYamlModal => {
                 let content = self.tools.config_overrides.raw_yaml.clone();
                 self.modal = Some(ModalState::EditOverridesYaml {
+                    extension_id: None,
                     providers_only: false,
                     content,
                     scroll: 0,
@@ -3311,6 +3412,7 @@ impl AppState {
 
     fn set_tools_subpage(&mut self, subpage: ToolsSubpage, effects: &mut Vec<Effect>) {
         self.exit_search_mode();
+        self.recording = None;
         self.tools.subpage = subpage;
         self.tools.info_scroll = 0;
         effects.push(Effect::SyncStreams {
@@ -3414,6 +3516,7 @@ impl AppState {
             14 => self.set_tools_subpage(ToolsSubpage::General, effects),
             15 => self.set_tools_subpage(ToolsSubpage::Tun, effects),
             16 => self.set_tools_subpage(ToolsSubpage::Sniffer, effects),
+            18 => self.set_tools_subpage(ToolsSubpage::About, effects),
             17 => self.set_tools_subpage(ToolsSubpage::Ntp, effects),
             _ => {}
         }
@@ -3562,6 +3665,15 @@ impl AppState {
         let mut effects = Vec::new();
         let lang = self.language;
         match event {
+            BackendEvent::ReleaseChecked(result) => {
+                self.release_status = result.unwrap_or_else(|err| err);
+            }
+            BackendEvent::PreferencesSaved(result) => {
+                if let Err(err) = result {
+                    self.status = Some(StatusMessage::error(err));
+                }
+            }
+
             BackendEvent::VersionLoaded(Ok(version)) => {
                 self.core_version = version;
                 self.mark_connected();
@@ -4481,6 +4593,14 @@ impl AppState {
                 bucket_index,
                 result,
             } => {
+                if range == TrafficRange::Day
+                    && period_offset == 0
+                    && bucket_index.is_none()
+                    && let Ok(r) = &result
+                {
+                    self.today_bytes = Some(r.total_bytes);
+                }
+
                 if range == self.traffic_view.range
                     && period_offset == self.traffic_view.period_offset
                     && bucket_index == self.traffic_view.selected_bucket
@@ -5135,6 +5255,73 @@ impl AppState {
                     effects.push(Effect::RefreshTab(Tab::Profiles));
                 }
             },
+            BackendEvent::ProfileExtensionLoaded {
+                id,
+                saving,
+                links,
+                result,
+            } => {
+                let editing = matches!(&self.modal,Some(ModalState::EditOverridesYaml{extension_id:Some(current),..}) if *current==id);
+                if saving {
+                    self.tools.config_overrides_saving = false;
+                }
+                match result {
+                    Ok(_) if saving => {
+                        if editing {
+                            self.modal = None;
+                        }
+                        self.status = Some(StatusMessage::success(t(
+                            lang,
+                            "扩展已校验保存，按 Enter 激活配置后生效",
+                            "Extension saved. Activate profile with Enter to apply.",
+                        )));
+                    }
+                    Ok(content)
+                        if self.active_tab == Tab::Profiles
+                            && self.modal.is_none()
+                            && self.profiles.selected_entry().is_some_and(|e| e.id == id) =>
+                    {
+                        if links {
+                            self.modal = Some(ModalState::RuleSetPreview {
+                                preview: cordtui_domain::RuleSetPreview {
+                                    provider_name: t(lang, "私密分享链接", "Private share links")
+                                        .into(),
+                                    total_lines: content.lines().count(),
+                                    text: content,
+                                    ..Default::default()
+                                },
+                                scroll: 0,
+                            });
+                        } else {
+                            self.modal = Some(ModalState::EditOverridesYaml {
+                                extension_id: Some(id),
+                                providers_only: false,
+                                content: if content.is_empty() {
+                                    "# prepend-rules, append-rules, include, exclude, scripts, bindings\n# proxies, proxy-groups, links   |   Ctrl+U: clear\n".into()
+                                } else {
+                                    content
+                                },
+                                scroll: 0,
+                                error: None,
+                            });
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(err) => {
+                        let msg = format!(
+                            "{}: {err}",
+                            t(lang, "配置扩展失败", "Profile extension failed")
+                        );
+                        if editing
+                            && let Some(ModalState::EditOverridesYaml { error, .. }) =
+                                &mut self.modal
+                        {
+                            *error = Some(msg.clone());
+                        }
+                        self.status = Some(StatusMessage::error(msg));
+                    }
+                }
+            }
             BackendEvent::ProfilePreviewLoaded(result) => match result {
                 Ok(preview) => {
                     self.modal = Some(ModalState::ProfilePreview { preview, scroll: 0 });
@@ -6073,6 +6260,7 @@ impl AppState {
                     shift_index(&mut self.tools.mitm_option_selected, 4, delta);
                 }
                 ToolsSubpage::MitmCertificate
+                | ToolsSubpage::About
                 | ToolsSubpage::Theme
                 | ToolsSubpage::Keybindings
                 | ToolsSubpage::Backup => {
@@ -7204,9 +7392,19 @@ impl AppState {
             ModalState::EditOverridesYaml {
                 content,
                 providers_only,
+                extension_id,
                 ..
             } => {
                 if self.tools.config_overrides_saving {
+                    return;
+                }
+                if let Some(id) = extension_id {
+                    self.tools.config_overrides_saving = true;
+                    effects.push(Effect::ProfileExtension {
+                        id,
+                        content: Some(content),
+                        links: false,
+                    });
                     return;
                 }
                 self.tools.config_overrides_saving = true;
@@ -7653,6 +7851,18 @@ impl AppState {
     fn execute_command(&mut self, command: CommandId, effects: &mut Vec<Effect>) {
         let lang = self.language;
         match command {
+            CommandId::CopyEnv => effects.extend(self.reduce(Action::CopyEnv)),
+            CommandId::General | CommandId::About => {
+                self.active_tab = Tab::Tools;
+                self.set_tools_subpage(
+                    if command == CommandId::General {
+                        ToolsSubpage::General
+                    } else {
+                        ToolsSubpage::About
+                    },
+                    effects,
+                );
+            }
             CommandId::GoRequests => self.switch_tab(Tab::Requests, effects),
             CommandId::GoTraffic => self.switch_tab(Tab::Traffic, effects),
             CommandId::GoLogs => {

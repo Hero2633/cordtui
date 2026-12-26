@@ -40,6 +40,21 @@ pub fn map_key_event(state: &AppState, key: KeyEvent) -> Action {
         return map_search_input_key(key);
     }
 
+    if state.active_tab == Tab::Tools
+        && state.tools.subpage == ToolsSubpage::Keybindings
+        && state.recording.is_some()
+    {
+        return match key.code {
+            KeyCode::Esc => Action::CancelShortcut,
+            KeyCode::Delete | KeyCode::Backspace => Action::BindShortcut(String::new()),
+            _ => Action::BindShortcut(
+                crate::preferences::key_name(key).unwrap_or_else(|| "?".into()),
+            ),
+        };
+    }
+    if let Some(action) = state.preferences.lookup(key) {
+        return action;
+    }
     // Ctrl 组合全局快捷键。
     if key.modifiers.contains(KeyModifiers::CONTROL) {
         return match key.code {
@@ -385,6 +400,8 @@ fn map_page_specific_key(state: &AppState, key: KeyEvent) -> Action {
             KeyCode::Char('v') => Action::ValidateSelectedProfile,
             KeyCode::Char('d') => Action::RequestDeleteSelectedProfile,
             KeyCode::Char('e') => Action::OpenEditProfileModal,
+            KeyCode::Char('E') => Action::OpenProfileExtension,
+            KeyCode::Char('S') => Action::ShowProfileLinks,
             KeyCode::Char('p') => Action::RequestPreviewSelectedProfile,
             KeyCode::Char('x') => Action::OpenExportProfileModal,
             KeyCode::Char('K') | KeyCode::Char('[') => Action::MoveProfileOrder(-1),
@@ -420,6 +437,26 @@ fn map_page_specific_key(state: &AppState, key: KeyEvent) -> Action {
             _ => Action::Noop,
         },
         Tab::Tools => match state.tools.subpage {
+            ToolsSubpage::Theme => match key.code {
+                KeyCode::Char(' ') | KeyCode::Enter | KeyCode::Right => Action::CyclePalette,
+                KeyCode::Char('d') => Action::ToggleToday,
+                _ => Action::Noop,
+            },
+            ToolsSubpage::About => match key.code {
+                KeyCode::Char('u') | KeyCode::Enter => Action::CheckRelease,
+                KeyCode::Char('e') => Action::CopyEnv,
+                _ => Action::Noop,
+            },
+            ToolsSubpage::Keybindings
+                if matches!(key.code, KeyCode::Enter | KeyCode::Char(' ')) =>
+            {
+                Action::ChooseShortcut(
+                    state
+                        .tools
+                        .info_scroll
+                        .min(crate::preferences::SHORTCUTS.len() - 1),
+                )
+            }
             ToolsSubpage::Logs => match key.code {
                 KeyCode::Char('e') => Action::OpenLogExportModal,
                 KeyCode::Char('L') => Action::CycleCoreLogLevel,
@@ -614,6 +651,11 @@ pub fn map_mouse_event(
                     index: *i,
                     open_detail: true,
                 },
+                MouseTarget::Palette(p) => Action::SetPalette(*p),
+                MouseTarget::ToggleToday => Action::ToggleToday,
+                MouseTarget::Shortcut(i) => Action::ChooseShortcut(*i),
+                MouseTarget::CopyEnv => Action::CopyEnv,
+                MouseTarget::CheckRelease => Action::CheckRelease,
                 MouseTarget::ModalBackdrop => Action::DismissOverlay,
                 MouseTarget::ModalBody | MouseTarget::ModalScrollable => Action::Noop,
                 MouseTarget::ModalConfirm => Action::ModalConfirm,
@@ -716,6 +758,8 @@ pub fn map_mouse_event(
                     Action::RequestDeleteProfileByIndex(*index)
                 }
                 MouseTarget::ProfileEditButton => Action::OpenEditProfileModal,
+                MouseTarget::ProfileExtensionButton => Action::OpenProfileExtension,
+                MouseTarget::ProfileLinksButton => Action::ShowProfileLinks,
                 MouseTarget::ProfilePreviewButton => Action::RequestPreviewSelectedProfile,
                 MouseTarget::ProfileExportButton => Action::OpenExportProfileModal,
                 MouseTarget::ProfileMoveUpButton => Action::MoveProfileOrder(-1),

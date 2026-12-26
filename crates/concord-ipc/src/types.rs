@@ -1907,3 +1907,20 @@ pub struct MitmBodyResult {
 fn is_false(value: &bool) -> bool {
     !*value
 }
+
+#[derive(Serialize)]
+pub struct EncodeLinksParams {
+    pub proxies: Vec<Value>,
+}
+#[derive(Deserialize)]
+pub struct LinkList {
+    pub links: Vec<String>,
+}
+#[derive(Serialize)]
+pub struct DecodeLinksParams {
+    pub lines: Vec<String>,
+}
+#[derive(Deserialize)]
+pub struct DecodedLinks {
+    pub results: Vec<Vec<Value>>,
+}

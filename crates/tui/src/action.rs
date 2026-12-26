@@ -141,6 +141,7 @@ pub enum ToolsSubpage {
     MitmOptions,
     Theme,
     Keybindings,
+    About,
     Backup,
     General,
     Tun,
@@ -182,7 +183,7 @@ impl DnsTab {
 /// 统一核心配置覆写字段标识（对应 `overrides.yaml` 中 General / Network / TUN / DNS / Sniffer / NTP 各键）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OverrideField {
-    // General (21)
+    // General (24)
     GenMixedPort,
     GenPort,
     GenSocksPort,
@@ -202,6 +203,9 @@ pub enum OverrideField {
     GenTestUrl,
     GenDelayTestTimeout,
     GenCloseConnections,
+    GenTrafficStatistics,
+    GenOnlyStatisticsProxy,
+    GenOpenLogs,
     GenCheckCertificate,
     GenLogLevel,
 
@@ -705,6 +709,7 @@ pub enum ModalState {
     },
     /// `overrides.yaml` 原始 YAML 多行快速编辑与校验弹窗。
     EditOverridesYaml {
+        extension_id: Option<String>,
         providers_only: bool,
         content: String,
         scroll: usize,
@@ -715,6 +720,9 @@ pub enum ModalState {
 /// 命令面板中的内置命令标识。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommandId {
+    CopyEnv,
+    About,
+    General,
     GoRequests,
     GoTraffic,
     GoLogs,
@@ -770,6 +778,24 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         name: "logs",
         description: "Open Tools -> Core -> Logs stream",
         keywords: "logs rizhi 日志",
+    },
+    CommandSpec {
+        id: CommandId::CopyEnv,
+        name: "copyEnv",
+        description: "Show shell proxy exports",
+        keywords: "copy export http_proxy 环境变量",
+    },
+    CommandSpec {
+        id: CommandId::About,
+        name: "about",
+        description: "Versions and updates",
+        keywords: "version 关于",
+    },
+    CommandSpec {
+        id: CommandId::General,
+        name: "general",
+        description: "General settings",
+        keywords: "settings 常规 通用设置",
     },
     CommandSpec {
         id: CommandId::GoDns,
@@ -914,6 +940,15 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
 /// 所有用户意图（键盘与鼠标统一归一化到此枚举）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
+    CopyEnv,
+    SetPalette(crate::preferences::Palette),
+    CyclePalette,
+    ToggleToday,
+    CheckRelease,
+    ChooseShortcut(usize),
+    BindShortcut(String),
+    CancelShortcut,
+
     // 全局导航与控制
     SwitchTab(Tab),
     NextTab,
@@ -1038,6 +1073,8 @@ pub enum Action {
     SelectEditProfileField(EditProfileField),
     CycleProfileAutoUpdate,
     ToggleClearProfileAgeKey,
+    OpenProfileExtension,
+    ShowProfileLinks,
     RequestPreviewSelectedProfile,
     OpenExportProfileModal,
     MoveProfileOrder(isize),
@@ -1225,6 +1262,8 @@ pub enum Action {
 /// 后台异步任务回流到主状态机的事件。
 #[derive(Debug, Clone)]
 pub enum BackendEvent {
+    ReleaseChecked(Result<String, String>),
+    PreferencesSaved(Result<(), String>),
     VersionLoaded(Result<CoreVersion, BackendError>),
     GeneralLoaded(Result<GeneralConfig, BackendError>),
     GeneralPatched {
@@ -1405,6 +1444,12 @@ pub enum BackendEvent {
     BackupRestored(Result<BackupRestoreReport, BackendError>),
     ProfileMetaUpdated(Result<ProfileEntry, BackendError>),
     ProfilesReordered(Result<Vec<ProfileEntry>, BackendError>),
+    ProfileExtensionLoaded {
+        id: String,
+        saving: bool,
+        links: bool,
+        result: Result<String, BackendError>,
+    },
     ProfilePreviewLoaded(Result<ProfilePreview, BackendError>),
     ProfileExported(Result<ProfileExportResult, BackendError>),
     ConfigOverridesLoaded(Result<Box<ConfigOverrides>, BackendError>),
@@ -1414,6 +1459,8 @@ pub enum BackendEvent {
 /// 状态机归约产生的异步副作用指令，由 `EffectExecutor` 在后台任务执行。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
+    CheckRelease(u16),
+    Persist(crate::preferences::Preferences),
     LoadInitialData,
     RefreshTab(Tab),
     SyncStreams {
@@ -1564,6 +1611,11 @@ pub enum Effect {
     },
     ReorderProfiles {
         ordered_ids: Vec<String>,
+    },
+    ProfileExtension {
+        id: String,
+        content: Option<String>,
+        links: bool,
     },
     PreviewProfile {
         id: String,

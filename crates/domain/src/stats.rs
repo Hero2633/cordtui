@@ -469,6 +469,16 @@ impl TrafficLedger {
     /// - 持续存在的连接仅累加本次增量，规避重复计数；
     /// - 从快照中消失的连接移出活跃追踪并累加 `closed_connections`。
     pub fn record_snapshot(&mut self, snapshot: &ConnectionSnapshot, now_unix_secs: u64) {
+        self.record_filtered_snapshot(snapshot, now_unix_secs, true, false)
+    }
+    // 暂停期间仍维护计数器基线，恢复后只计新增流量。
+    pub fn record_filtered_snapshot(
+        &mut self,
+        snapshot: &ConnectionSnapshot,
+        now_unix_secs: u64,
+        enabled: bool,
+        proxy_only: bool,
+    ) {
         let hour = now_unix_secs / 3600;
         let mut active_ids = HashSet::with_capacity(snapshot.connections.len());
 
@@ -503,6 +513,9 @@ impl TrafficLedger {
             }
 
             let is_direct = classify_connection(conn) == RouteKind::Direct;
+            if !enabled || (proxy_only && is_direct) {
+                continue;
+            }
             let record = self.hourly.entry(hour).or_default();
             record.upload_bytes = record.upload_bytes.saturating_add(delta_up);
             record.download_bytes = record.download_bytes.saturating_add(delta_down);

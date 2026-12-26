@@ -8,7 +8,7 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Paragraph, Wrap};
+use ratatui::widgets::{Block, Paragraph};
 
 use crate::action::{DnsTab, ResourcesTab, ToolsSubpage};
 use crate::hit_map::{HitMap, MouseTarget, ScrollRegion};
@@ -51,7 +51,8 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map: 
         ToolsSubpage::MitmOptions => {
             crate::views::mitm::render_options(frame, area, state, hit_map);
         }
-        ToolsSubpage::Theme => render_theme_info(frame, area, state),
+        ToolsSubpage::Theme => render_theme_info(frame, area, state, hit_map),
+        ToolsSubpage::About => render_about(frame, area, state, hit_map),
         ToolsSubpage::Keybindings => render_keybindings(frame, area, state, hit_map),
         ToolsSubpage::Backup => render_backup(frame, area, state, hit_map),
         ToolsSubpage::General | ToolsSubpage::Tun | ToolsSubpage::Sniffer | ToolsSubpage::Ntp => {
@@ -215,8 +216,8 @@ fn render_menu(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map:
                 t(lang, "主题", "Theme"),
                 t(
                     lang,
-                    "暖碳黑 + 琥珀橙无边框纯色块视觉规范",
-                    "Warm Carbon + Amber borderless theme",
+                    "切换色板、OLED 纯黑与今日流量卡片",
+                    "Palette, OLED and daily usage card",
                 ),
             ),
             (
@@ -224,8 +225,8 @@ fn render_menu(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map:
                 t(lang, "快捷键管理", "Keybindings"),
                 t(
                     lang,
-                    "查看全局快捷键与鼠标交互说明",
-                    "Global shortcuts and mouse interactions",
+                    "设置功能键与 Alt 快捷键",
+                    "Configure function keys and Alt shortcuts",
                 ),
             ),
             (
@@ -237,23 +238,23 @@ fn render_menu(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map:
                     "Auto-update interval, reload & batch update",
                 ),
             ),
-        ],
-    );
-
-    // 核心覆写组（索引 14..=17，保持 0..=13 原有菜单索引不变）
-    push_group(
-        &mut lines_spec,
-        t(lang, "配置覆写", "Overrides"),
-        &[
             (
                 14,
-                t(lang, "通用设置", "General"),
+                t(lang, "常规", "General"),
                 t(
                     lang,
                     "多端口、统一延迟、鉴权、Hosts、UA 与测速参数",
                     "Ports, unified-delay, auth, hosts, UA & test",
                 ),
             ),
+        ],
+    );
+
+    // 核心覆写组（索引 15..=17，保持 0..=13 原有菜单索引不变）
+    push_group(
+        &mut lines_spec,
+        t(lang, "配置覆写", "Overrides"),
+        &[
             (
                 15,
                 "TUN",
@@ -284,6 +285,19 @@ fn render_menu(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map:
         ],
     );
 
+    push_group(
+        &mut lines_spec,
+        t(lang, "信息", "Info"),
+        &[(
+            18,
+            t(lang, "关于", "About"),
+            t(
+                lang,
+                "版本、检查更新与环境变量",
+                "Versions, updates and copyEnv",
+            ),
+        )],
+    );
     // 定位当前选中菜单项对应的可视化行号，保证矮屏滚动时选中项始终在视口内。
     let selected_visual_row = lines_spec
         .iter()
@@ -561,7 +575,7 @@ fn render_menu_item_row(
         11 => {
             let txt = format!(
                 "{} {}",
-                t(lang, "暖碳琥珀", "Warm Carbon"),
+                state.preferences.palette.label(),
                 icons::CHEVRON_RIGHT
             );
             render_right_text(
@@ -1638,62 +1652,114 @@ fn render_logs(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map:
 }
 
 /// 二级子页 7：设置 -> 主题
-fn render_theme_info(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
+fn render_theme_info(frame: &mut Frame<'_>, area: Rect, state: &AppState, hits: &mut HitMap) {
     let lang = state.language;
     let block = theme::card_block();
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    if inner.height == 0 || inner.width == 0 {
-        return;
+    for (i, p) in crate::preferences::Palette::ALL.into_iter().enumerate() {
+        if i >= usize::from(inner.height) {
+            return;
+        }
+        let mut x = inner.x;
+        button(
+            frame,
+            hits,
+            &mut x,
+            Rect::new(inner.x, inner.y + i as u16, inner.width, 1),
+            &format!(
+                " {} {:<12} ",
+                if p == state.preferences.palette {
+                    "*"
+                } else {
+                    " "
+                },
+                p.label()
+            ),
+            MouseTarget::Palette(p),
+            p == state.preferences.palette,
+        );
     }
+    if inner.height >= 7 {
+        let mut x = inner.x;
+        button(
+            frame,
+            hits,
+            &mut x,
+            Rect::new(inner.x, inner.y + 6, inner.width, 1),
+            &format!(
+                "[d] {}  {}",
+                t(
+                    lang,
+                    "仪表盘显示今日流量",
+                    "Show today's usage on dashboard"
+                ),
+                if state.preferences.today { "ON" } else { "OFF" }
+            ),
+            MouseTarget::ToggleToday,
+            state.preferences.today,
+        );
+    }
+    if inner.height >= 9 {
+        frame.render_widget(
+            Paragraph::new(t(
+                lang,
+                "Enter 切换色板，d 切换今日流量与内网地址",
+                "Enter cycles themes. Press d to swap daily usage and local IP.",
+            ))
+            .style(theme::muted_style()),
+            Rect::new(inner.x, inner.y + 8, inner.width, 1),
+        );
+    }
+}
 
+fn render_about(frame: &mut Frame<'_>, area: Rect, state: &AppState, hits: &mut HitMap) {
+    let lang = state.language;
+    let block = theme::card_block();
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
     let lines = vec![
         Line::from(Span::styled(
-            t(
-                lang,
-                "当前主题：暖碳琥珀（Warm Carbon + Amber）",
-                "Active Theme: Warm Carbon + Amber",
+            format!(
+                "cordtui {}    Concord {}",
+                env!("CARGO_PKG_VERSION"),
+                state.core_version.version
             ),
             theme::title_style(),
         )),
+        Line::from("GPL-3.0-or-later"),
+        Line::from("https://github.com/Hero2633/cordtui"),
+        Line::from("https://github.com/concord-net/concord"),
         Line::from(""),
-        Line::from(vec![
-            Span::styled("  ", Style::default().bg(theme::BG_SIDEBAR)),
-            Span::raw(" BG_SIDEBAR #0D0D0E   "),
-            Span::styled("  ", Style::default().bg(theme::BG_CANVAS)),
-            Span::raw(" BG_CANVAS #131314   "),
-            Span::styled("  ", Style::default().bg(theme::BG_DIVIDER)),
-            Span::raw(" BG_DIVIDER #1A1918"),
-        ]),
-        Line::from(vec![
-            Span::styled("  ", Style::default().bg(theme::BG_CARD)),
-            Span::raw(" BG_CARD #23211F      "),
-            Span::styled("  ", Style::default().bg(theme::BG_CARD_INNER)),
-            Span::raw(" BG_INNER #322F2B    "),
-            Span::styled("  ", Style::default().bg(theme::BG_ACTIVE_TINT)),
-            Span::raw(" BG_ACTIVE #402E1B"),
-        ]),
-        Line::from(vec![
-            Span::styled("  ", Style::default().bg(theme::ACCENT)),
-            Span::raw(" ACCENT #F09A3E       "),
-            Span::styled("  ", Style::default().bg(theme::SUCCESS)),
-            Span::raw(" SUCCESS #4ADE80     "),
-            Span::styled("  ", Style::default().bg(theme::INFO)),
-            Span::raw(" INFO #60A5FA"),
-        ]),
         Line::from(""),
-        Line::from(t(
-            lang,
-            "零错位单宽图标规范：全面禁绝 East Asian Ambiguous/Wide 乱码符号，采用无硬边框纯色块浮起卡片与严格 1 列宽单宽图标。",
-            "Zero-misalignment icons: all East Asian Ambiguous/Wide glyphs banned; borderless elevated color-block cards with strict 1-col icons.",
-        )),
+        Line::from(state.release_status.clone()),
     ];
     frame.render_widget(
-        Paragraph::new(lines)
-            .style(theme::card_style())
-            .wrap(Wrap { trim: false }),
+        Paragraph::new(lines).style(theme::primary_text_style()),
         inner,
     );
+    if inner.height > 5 {
+        let row = Rect::new(inner.x, inner.y + 4, inner.width, 1);
+        let mut x = inner.x;
+        button(
+            frame,
+            hits,
+            &mut x,
+            row,
+            t(lang, "[u 检查更新]", "[u Check updates]"),
+            MouseTarget::CheckRelease,
+            false,
+        );
+        button(
+            frame,
+            hits,
+            &mut x,
+            row,
+            "[e copyEnv]",
+            MouseTarget::CopyEnv,
+            false,
+        );
+    }
 }
 
 /// 二级子页 8：设置 -> 快捷键管理
@@ -1707,7 +1773,39 @@ fn render_keybindings(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_m
         return;
     }
 
-    let lines: Vec<Line<'static>> = match lang {
+    let shortcuts = crate::preferences::SHORTCUTS;
+    let selected = state
+        .recording
+        .unwrap_or(state.tools.info_scroll.min(shortcuts.len() - 1));
+    let mut lines: Vec<Line<'static>> = vec![Line::from(t(
+        lang,
+        "Enter 录制 F1-F12 或 Alt+a-z，Del 清除，Esc 取消",
+        "Enter to bind F1-F12 or Alt+a-z, Del clears, Esc cancels",
+    ))];
+    let height = usize::from(inner.height.saturating_sub(1));
+    let start = compute_scroll_offset(selected, 0, height, shortcuts.len());
+    for (i, cmd) in shortcuts.iter().enumerate().skip(start).take(height) {
+        let key = state
+            .preferences
+            .shortcuts
+            .get(*cmd)
+            .map(String::as_str)
+            .unwrap_or("-");
+        let key = if state.recording == Some(i) {
+            "..."
+        } else {
+            key
+        };
+        lines.push(Line::from(Span::styled(
+            format!(" {:<16} {key}", cmd),
+            if i == selected {
+                theme::pill_accent_style()
+            } else {
+                theme::primary_text_style()
+            },
+        )));
+    }
+    let help: Vec<Line<'static>> = match lang {
         UiLanguage::ZhCn => vec![
             Line::from(Span::styled("全局快捷键", theme::title_style())),
             Line::from("  1~6 / Tab / Shift+Tab   切换 6 大主页面"),
@@ -1760,13 +1858,25 @@ fn render_keybindings(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_m
         ],
     };
 
+    lines.extend(help);
     let max_scroll = lines.len().saturating_sub(usize::from(inner.height));
-    let scroll_y = state.tools.info_scroll.min(max_scroll) as u16;
+    let scroll_y = state
+        .tools
+        .info_scroll
+        .saturating_sub(shortcuts.len() - 1)
+        .min(max_scroll) as u16;
+    for row in 0..height.min(shortcuts.len().saturating_sub(start)) {
+        if let Some(y) = (row + 1).checked_sub(usize::from(scroll_y)) {
+            hit_map.register(
+                Rect::new(inner.x, inner.y + y as u16, inner.width, 1),
+                MouseTarget::Shortcut(start + row),
+            );
+        }
+    }
     frame.render_widget(
         Paragraph::new(lines)
             .style(theme::card_style())
-            .scroll((scroll_y, 0))
-            .wrap(Wrap { trim: false }),
+            .scroll((scroll_y, 0)),
         inner,
     );
 }

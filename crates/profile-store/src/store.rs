@@ -41,17 +41,34 @@ static ID_COUNTER: AtomicU64 = AtomicU64::new(0);
 /// 磁盘 `profiles.json` 私有记录结构：将可选 `age_key` 仅保留在 `0600`/`0660` 落盘文件中，
 /// 转换为领域 `ProfileEntry` 时自动剥离明文，仅暴露 `has_age_key`。
 #[derive(Clone, Serialize, Deserialize)]
-struct StoredProfileRecord {
+pub(crate) struct StoredProfileRecord {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    extension: String,
     #[serde(flatten)]
     entry: ProfileEntry,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     age_key: Option<String>,
 }
 
+impl std::ops::Deref for StoredProfileRecord {
+    type Target = ProfileEntry;
+    fn deref(&self) -> &ProfileEntry {
+        &self.entry
+    }
+}
+impl std::ops::DerefMut for StoredProfileRecord {
+    fn deref_mut(&mut self) -> &mut ProfileEntry {
+        &mut self.entry
+    }
+}
 impl StoredProfileRecord {
     fn from_entry(mut entry: ProfileEntry, age_key: Option<String>) -> Self {
         entry.has_age_key = age_key.as_deref().is_some_and(|k| !k.is_empty());
-        Self { entry, age_key }
+        Self {
+            entry,
+            age_key,
+            extension: String::new(),
+        }
     }
 
     fn into_public(mut self) -> ProfileEntry {
@@ -279,6 +296,32 @@ impl FileProfileStore {
                     message: format!("HTTP client unavailable: {msg}"),
                 })?;
 
+        let dir = self.paths().config_dir.clone();
+        let prefs = tokio::task::spawn_blocking(move || crate::read_config_overrides_file(&dir))
+            .await
+            .map_err(|_| ProfileStoreError::InvalidInput {
+                message: "cannot load download settings".into(),
+            })??
+            .general;
+        let custom;
+        let client = if prefs.check_certificate == Some(false) || prefs.global_ua.is_some() {
+            custom = Client::builder()
+                .timeout(HTTP_TIMEOUT)
+                .user_agent(
+                    prefs
+                        .global_ua
+                        .as_deref()
+                        .unwrap_or(DEFAULT_SUBSCRIPTION_USER_AGENT),
+                )
+                .danger_accept_invalid_certs(prefs.check_certificate == Some(false))
+                .build()
+                .map_err(|_| ProfileStoreError::InvalidInput {
+                    message: "invalid subscription request settings".into(),
+                })?;
+            &custom
+        } else {
+            client
+        };
         let response = client.get(url).send().await.map_err(|err| {
             if err.is_timeout() {
                 ProfileStoreError::HttpTimeout {
@@ -357,6 +400,16 @@ impl FileProfileStore {
     }
 
     async fn render_merged_yaml(&self, id: &str) -> Result<String, ProfileStoreError> {
+        let raw = self
+            .read_records_unlocked()
+            .await?
+            .into_iter()
+            .find(|r| r.id == id)
+            .ok_or_else(|| ProfileStoreError::NotFound { id: id.to_string() })?
+            .extension;
+        self.render_extension(id, raw).await
+    }
+    async fn render_extension(&self, id: &str, raw: String) -> Result<String, ProfileStoreError> {
         let source_path = self.source_path(id)?;
         let state_dir = self.paths().state_dir.clone();
         let config_dir = self.paths().config_dir.clone();
@@ -367,7 +420,13 @@ impl FileProfileStore {
             let source_yaml = read_optional_string_no_symlink(&state_dir, &source_path)?
                 .ok_or(ProfileStoreError::NotFound { id: id_owned })?;
             let overrides_yaml = read_optional_string_no_symlink(&config_dir, &overrides_path)?;
-            merge_and_strip_external_controllers(&source_yaml, overrides_yaml.as_deref())
+            let extended = crate::extension::apply(&source_yaml, &raw)?;
+            let merged =
+                merge_and_strip_external_controllers(&extended, overrides_yaml.as_deref())?;
+            if !raw.trim().is_empty() {
+                crate::extension::check_merged(&merged)?;
+            }
+            Ok(merged)
         })
         .await
         .map_err(|err| ProfileStoreError::InvalidYaml {
@@ -808,6 +867,38 @@ impl ProfileStore for FileProfileStore {
             .collect())
     }
 
+    async fn profile_extension(
+        &self,
+        id: &str,
+        content: Option<String>,
+    ) -> Result<String, BackendError> {
+        validate_profile_id(id)?;
+        let _guard = self.inner.io_lock.lock().await;
+        let mut records = self.read_records_unlocked().await?;
+        let rec = records
+            .iter_mut()
+            .find(|r| r.id == id)
+            .ok_or_else(|| ProfileStoreError::NotFound { id: id.into() })?;
+        if let Some(raw) = content {
+            let merged = self.render_extension(id, raw.clone()).await?;
+            let state = self.paths().state_dir.clone();
+            let sources = self.paths().sources_dir();
+            let temp = tokio::task::spawn_blocking(move || {
+                ensure_dir_no_symlink(&state, &sources)?;
+                TempFileGuard::create_private_in(&sources, "extension", merged.as_bytes())
+            })
+            .await
+            .map_err(|_| BackendError::Internal {
+                message: "extension validation task failed".into(),
+            })??;
+            run_concord_validate(&self.inner.config.concord_bin, temp.path()).await?;
+            rec.extension = raw.clone();
+            self.write_records_unlocked(&records).await?;
+            Ok(raw)
+        } else {
+            Ok(rec.extension.clone())
+        }
+    }
     async fn preview_profile(&self, id: &str) -> Result<ProfilePreview, BackendError> {
         validate_profile_id(id)?;
         let _guard = self.inner.io_lock.lock().await;

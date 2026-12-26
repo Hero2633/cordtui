@@ -2029,8 +2029,76 @@ fn non_empty_env_path(name: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+pub fn check_latest(port: u16) -> Result<String, String> {
+    // GitHub 的 latest 跳转给出正式版标签，无需占用共享出口的匿名 API 配额。
+    let mut curl = Command::new("curl");
+    curl.args([
+        "-q",
+        "--silent",
+        "--show-error",
+        "--max-time",
+        "12",
+        "--output",
+        "/dev/null",
+        "--write-out",
+        "%{http_code} %{redirect_url}",
+    ]);
+    if port != 0 {
+        curl.args([
+            "--proxy",
+            &format!("http://127.0.0.1:{port}"),
+            "--noproxy",
+            "",
+        ]);
+    }
+    let output = curl
+        .arg(format!(
+            "https://github.com/{DEFAULT_CORDTUI_REPO}/releases/latest"
+        ))
+        .output()
+        .map_err(|_| "curl unavailable")?;
+    if !output.status.success() {
+        return Err("GitHub release check failed".into());
+    }
+    release_status(&String::from_utf8_lossy(&output.stdout))
+}
+
+fn release_status(response: &str) -> Result<String, String> {
+    let (status, location) = response.split_once(' ').ok_or("Invalid response")?;
+    let base = format!("https://github.com/{DEFAULT_CORDTUI_REPO}/releases");
+    match status {
+        "404" => return Err("GitHub HTTP 404: repository or release unavailable".into()),
+        "301" | "302" | "303" | "307" | "308" if location == base => {
+            return Ok("No published release".into());
+        }
+        "301" | "302" | "303" | "307" | "308" => (),
+        _ => return Err(format!("GitHub HTTP {status}: cannot determine version")),
+    }
+    let latest = location
+        .strip_prefix(&format!("{base}/tag/"))
+        .ok_or("Unexpected release URL")?;
+    validate_tag(latest).map_err(|_| "Invalid tag")?;
+    Ok(if versions_equal(latest, env!("CARGO_PKG_VERSION")) {
+        format!("Up to date ({latest})")
+    } else {
+        format!("Latest release: {latest}")
+    })
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn checks_release_redirect_without_guessing_on_http_errors() {
+        let base = format!("https://github.com/{DEFAULT_CORDTUI_REPO}/releases");
+        assert!(
+            release_status(&format!("302 {base}/tag/v9.0.0"))
+                .unwrap()
+                .contains("v9.0.0")
+        );
+        assert!(release_status("404 ").is_err());
+        assert!(release_status("302 https://example.com/tag/v1").is_err());
+    }
+
     use super::*;
 
     #[test]

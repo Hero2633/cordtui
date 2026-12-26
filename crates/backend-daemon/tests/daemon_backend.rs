@@ -550,6 +550,13 @@ async fn handle_unary(
             profiles.reorder_profiles(&ordered_ids).await,
             CtlResponse::Profiles,
         ),
+        CtlRequest::ProfileExtension { id, content } => to_resp(
+            profiles.profile_extension(&id, content).await,
+            CtlResponse::ProfileText,
+        ),
+        CtlRequest::ProfileLinks { id } => {
+            to_resp(profiles.profile_links(&id).await, CtlResponse::ProfileText)
+        }
         CtlRequest::ProfilePreview { id } => to_resp(
             profiles.preview_profile(&id).await,
             CtlResponse::ProfilePreview,

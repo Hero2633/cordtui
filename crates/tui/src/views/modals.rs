@@ -446,6 +446,7 @@ pub fn render(frame: &mut Frame<'_>, full_area: Rect, state: &mut AppState, hit_
             );
         }
         ModalState::EditOverridesYaml {
+            extension_id,
             providers_only,
             content,
             scroll,
@@ -454,6 +455,7 @@ pub fn render(frame: &mut Frame<'_>, full_area: Rect, state: &mut AppState, hit_
             crate::views::config_overrides::render_edit_yaml_modal(
                 frame,
                 *providers_only,
+                extension_id.is_some(),
                 full_area,
                 content,
                 *scroll,

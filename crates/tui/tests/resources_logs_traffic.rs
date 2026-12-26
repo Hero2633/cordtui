@@ -165,3 +165,40 @@ fn bucket_and_full_ranking_search_drive_detail_request() {
         matches!(&effects[..],[Effect::LoadTrafficItemDetail{name,bucket_index:Some(0),..}] if name=="sample")
     );
 }
+
+#[test]
+fn general_theme_shortcuts_and_copy_env_are_reachable() {
+    use cordtui_tui::preferences::Palette;
+    let mut state = app();
+    press(&mut state, KeyCode::Char('6'));
+    for _ in 0..14 {
+        press(&mut state, KeyCode::Down);
+    }
+    assert!(
+        draw(&mut state)
+            .center_of(&MouseTarget::ToolsMenuRow(14))
+            .is_some()
+    );
+    press(&mut state, KeyCode::Enter);
+    assert_eq!(state.tools.subpage, ToolsSubpage::General);
+    state.reduce(Action::OpenToolsSubpage(ToolsSubpage::Theme));
+    assert!(
+        draw(&mut state)
+            .center_of(&MouseTarget::Palette(Palette::Oled))
+            .is_some()
+    );
+    press(&mut state, KeyCode::Enter);
+    assert_eq!(state.preferences.palette, Palette::Ocean);
+    state.reduce(Action::OpenToolsSubpage(ToolsSubpage::Keybindings));
+    press(&mut state, KeyCode::Enter);
+    press(&mut state, KeyCode::F(3));
+    press(&mut state, KeyCode::F(3));
+    assert_eq!(state.active_tab, Tab::Dashboard);
+    state.general.mixed_port = 17890;
+    state.reduce(Action::OpenToolsSubpage(ToolsSubpage::About));
+    assert!(draw(&mut state).center_of(&MouseTarget::CopyEnv).is_some());
+    press(&mut state, KeyCode::Char('e'));
+    assert!(
+        matches!(state.modal,Some(ModalState::RuleSetPreview{preview,..}) if preview.text.contains("socks5h://127.0.0.1:17890"))
+    );
+}

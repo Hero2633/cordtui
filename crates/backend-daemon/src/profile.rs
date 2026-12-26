@@ -197,6 +197,37 @@ impl ProfileStore for DaemonProfileStore {
         }
     }
 
+    async fn profile_extension(
+        &self,
+        id: &str,
+        content: Option<String>,
+    ) -> Result<String, BackendError> {
+        match exchange_unary(
+            &self.socket_path,
+            self.slow_request_timeout,
+            CtlRequest::ProfileExtension {
+                id: id.into(),
+                content,
+            },
+        )
+        .await?
+        {
+            CtlResponse::ProfileText(text) => Ok(text),
+            other => Err(unexpected_response("ProfileText", &other)),
+        }
+    }
+    async fn profile_links(&self, id: &str) -> Result<String, BackendError> {
+        match exchange_unary(
+            &self.socket_path,
+            self.slow_request_timeout,
+            CtlRequest::ProfileLinks { id: id.into() },
+        )
+        .await?
+        {
+            CtlResponse::ProfileText(text) => Ok(text),
+            other => Err(unexpected_response("ProfileText", &other)),
+        }
+    }
     async fn preview_profile(&self, id: &str) -> Result<ProfilePreview, BackendError> {
         match exchange_unary(
             &self.socket_path,

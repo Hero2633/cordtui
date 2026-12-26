@@ -170,6 +170,7 @@ pub fn render(frame: &mut Frame<'_>, state: &mut AppState, hit_map: &mut HitMap)
     if state.modal.is_some() {
         modals::render(frame, area, state, hit_map);
     }
+    state.preferences.palette.paint(frame);
 }
 
 fn render_sidebar(

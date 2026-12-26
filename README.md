@@ -8,6 +8,8 @@
 
 ## 特性亮点
 
+- **常规与个性化**：按 `6` 进入「工具 → 设置 → 常规」。支持五套色板、快捷键绑定、今日流量卡片和代理环境变量输出。配置页按 `E` 可编辑单条订阅的规则、脚本、节点与代理组，详见[用户指南](docs/user-guide.md)。
+
 - **零配置开箱即用**：一条命令自动安装 `concord`、`cordd`、`cordtui` 与 `cordd.service` 并立即启动服务；无需编辑配置文件或命令行导入订阅，直接运行 `cordtui` 在「配置」页导入订阅即可。
 - **专为无头 Linux 设计**：脱离桌面与图形库依赖，后台由 `systemd` 托管 `cordd.service`，TUI 随时附着与退出不中断代理。
 - **纯 Unix Socket 安全隔离**：`cordd` 通过私有 `core.sock` 与双向 HMAC 握手托管 `concord` 子进程，自动剥离外部 HTTP 控制器；客户端经 `/run/cordtui/ctl.sock`（`0660`，属组 `cordtui`）通信。

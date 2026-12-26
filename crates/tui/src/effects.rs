@@ -56,6 +56,8 @@ pub struct EffectExecutor {
     event_tx: mpsc::Sender<BackendEvent>,
     root_cancel: CancellationToken,
     streams: Arc<Mutex<StreamRegistry>>,
+    preference_writer:
+        std::sync::OnceLock<tokio::sync::watch::Sender<Option<crate::preferences::Preferences>>>,
 }
 
 impl EffectExecutor {
@@ -73,6 +75,7 @@ impl EffectExecutor {
             config,
             event_tx,
             root_cancel: CancellationToken::new(),
+            preference_writer: Default::default(),
             streams: Arc::new(Mutex::new(StreamRegistry::default())),
         }
     }
@@ -134,6 +137,40 @@ impl EffectExecutor {
     /// 同步处理流生命周期变更，其余 RPC 与探针请求全部异步 spawn 执行。
     pub fn dispatch(&self, effect: Effect) {
         match effect {
+            Effect::CheckRelease(port) => {
+                let handler = self.config.check_release;
+                let tx = self.event_tx.clone();
+                tokio::spawn(async move {
+                    let result =
+                        tokio::task::spawn_blocking(move || handler.ok_or("Unavailable")?(port))
+                            .await
+                            .unwrap_or_else(|_| Err("Update check failed".into()));
+                    let _ = tx.send(BackendEvent::ReleaseChecked(result)).await;
+                });
+            }
+            Effect::Persist(prefs) => {
+                if let Some(handler) = self.config.persist {
+                    // 连续切换时串行写入最新快照，避免旧任务最后完成并覆盖新设置。
+                    let writer = self.preference_writer.get_or_init(|| {
+                        let tx = self.event_tx.clone();
+                        let (send, mut recv) = tokio::sync::watch::channel(None);
+                        tokio::spawn(async move {
+                            while recv.changed().await.is_ok() {
+                                let Some(snapshot) = recv.borrow_and_update().clone() else {
+                                    continue;
+                                };
+                                let result =
+                                    tokio::task::spawn_blocking(move || handler(&snapshot))
+                                        .await
+                                        .unwrap_or_else(|_| Err("Cannot save preferences".into()));
+                                let _ = tx.send(BackendEvent::PreferencesSaved(result)).await;
+                            }
+                        });
+                        send
+                    });
+                    writer.send_replace(Some(prefs));
+                }
+            }
             Effect::LoadInitialData => {
                 let caps = self.backend.capabilities();
                 self.spawn_version_load();
@@ -896,6 +933,27 @@ impl EffectExecutor {
                     tokio::spawn(async move {
                         let result = store.reorder_profiles(&ordered_ids).await;
                         let _ = tx.send(BackendEvent::ProfilesReordered(result)).await;
+                    });
+                }
+            }
+            Effect::ProfileExtension { id, content, links } => {
+                if let Some(store) = self.profiles.as_ref().map(Arc::clone) {
+                    let tx = self.event_tx.clone();
+                    tokio::spawn(async move {
+                        let saving = content.is_some();
+                        let result = if links {
+                            store.profile_links(&id).await
+                        } else {
+                            store.profile_extension(&id, content).await
+                        };
+                        let _ = tx
+                            .send(BackendEvent::ProfileExtensionLoaded {
+                                id,
+                                saving,
+                                links,
+                                result,
+                            })
+                            .await;
                     });
                 }
             }

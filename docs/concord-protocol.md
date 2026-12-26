@@ -76,3 +76,7 @@
 - `ctl.sock` 的 `geo_status` 返回三类文件大小、修改时间、覆写 URL 和更新策略。`update_geo_item` 调用 `geo.update`。`set_geo_url_override` 写入 `geox-url`，在线设置使用 `config.patch`，清除时尝试重新应用激活配置。无激活配置时，下次激活生效。
 - `import_provider_yaml` 在守护进程端合并新增集合，返回 `ConfigOverrideSaved` 和重载结果。`preview_rule_provider` 通过 `provider.list` 按名称查找规则集。二进制文件通过 `ruleSet.dump` 内联返回，文本文件限制在状态目录内。预览最多 64 KiB。
 - `traffic_report` 的可选 `bucket_index` 从 0 开始。总览与排名只统计选中桶，柱图保留整个周期。`traffic_item_detail` 接受相同的范围、偏移和桶序号，另需 `dimension`（apps、domains、nodes）和 `name`。每小时最多保留 1024 条交叉记录。旧账本或超出容量时，无法归类的字节单列为 `unclassified_bytes`。
+
+### 配置扩展与分享链接
+
+控制面新增 `profile_extension`（参数 `id` 和可选 `content`，省略或 null 表示读取，空字符串表示清除）与 `profile_links`（参数 `id`），均返回 `profile_text`。两者使用慢请求超时。守护进程通过 Concord 原生 `convert.decodeLinks` 和 `convert.encodeLinks` 处理分享链接。扩展保存在私有配置索引中，常规配置列表不返回扩展正文。客户端与守护进程需配套升级。

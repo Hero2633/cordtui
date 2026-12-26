@@ -24,7 +24,7 @@ use crate::state::AppState;
 use crate::theme::{self, icons};
 use crate::views::compute_scroll_offset;
 
-/// 通用设置覆写字段列表（21 项）。
+/// 常规设置覆写字段列表（24 项）。
 pub const GENERAL_FIELDS: &[OverrideField] = &[
     OverrideField::GenMixedPort,
     OverrideField::GenPort,
@@ -45,6 +45,9 @@ pub const GENERAL_FIELDS: &[OverrideField] = &[
     OverrideField::GenTestUrl,
     OverrideField::GenDelayTestTimeout,
     OverrideField::GenCloseConnections,
+    OverrideField::GenTrafficStatistics,
+    OverrideField::GenOnlyStatisticsProxy,
+    OverrideField::GenOpenLogs,
     OverrideField::GenCheckCertificate,
     OverrideField::GenLogLevel,
 ];
@@ -328,12 +331,33 @@ pub fn field_meta(field: OverrideField) -> FieldMeta {
             zh_hint: "切换策略组时自动关闭旧连接",
             en_hint: "Auto-close on proxy switch",
         },
+        GenTrafficStatistics => FieldMeta {
+            yaml_key: "traffic-statistics",
+            zh_label: "流量统计",
+            en_label: "Record traffic",
+            zh_hint: "默认 / 开启 / 关闭，保存后生效",
+            en_hint: "Default / ON / OFF, save to apply",
+        },
+        GenOnlyStatisticsProxy => FieldMeta {
+            yaml_key: "only-statistics-proxy",
+            zh_label: "仅统计代理流量",
+            en_label: "Count proxy traffic only",
+            zh_hint: "默认 / 开启 / 关闭，保存后生效",
+            en_hint: "Default / ON / OFF, save to apply",
+        },
+        GenOpenLogs => FieldMeta {
+            yaml_key: "open-logs",
+            zh_label: "运行日志",
+            en_label: "Enable logs",
+            zh_hint: "默认 / 开启 / 关闭，保存后生效",
+            en_hint: "Default / ON / OFF, save to apply",
+        },
         GenCheckCertificate => FieldMeta {
             yaml_key: "check-certificate",
             zh_label: "校验服务端证书",
             en_label: "Check Certificate",
-            zh_hint: "三态：跟随订阅 / 开启 / 关闭",
-            en_hint: "Tri-state: Follow / ON / OFF",
+            zh_hint: "订阅下载默认开启，关闭有风险",
+            en_hint: "Subscription downloads: ON by default. OFF is unsafe.",
         },
         GenLogLevel => FieldMeta {
             yaml_key: "log-level",
@@ -871,6 +895,9 @@ pub fn try_cycle_inline(cfg: &mut ConfigOverrides, field: OverrideField) -> bool
         GenUnifiedDelay => cycle_opt_bool(&mut cfg.general.unified_delay),
         GenAppendSystemDns => cycle_opt_bool(&mut cfg.general.append_system_dns),
         GenCloseConnections => cycle_opt_bool(&mut cfg.general.close_connections),
+        GenTrafficStatistics => cycle_opt_bool(&mut cfg.general.traffic_statistics),
+        GenOnlyStatisticsProxy => cycle_opt_bool(&mut cfg.general.only_statistics_proxy),
+        GenOpenLogs => cycle_opt_bool(&mut cfg.general.open_logs),
         GenCheckCertificate => cycle_opt_bool(&mut cfg.general.check_certificate),
         GenFindProcessMode => cycle_opt_enum(
             &mut cfg.general.find_process_mode,
@@ -944,6 +971,9 @@ pub fn reset_field(cfg: &mut ConfigOverrides, field: OverrideField) -> bool {
         GenTestUrl => clear(&mut cfg.general.test_url),
         GenDelayTestTimeout => clear(&mut cfg.general.delay_test_timeout),
         GenCloseConnections => clear(&mut cfg.general.close_connections),
+        GenTrafficStatistics => clear(&mut cfg.general.traffic_statistics),
+        GenOnlyStatisticsProxy => clear(&mut cfg.general.only_statistics_proxy),
+        GenOpenLogs => clear(&mut cfg.general.open_logs),
         GenCheckCertificate => clear(&mut cfg.general.check_certificate),
         GenLogLevel => clear(&mut cfg.general.log_level),
         NetRoutingMark => clear(&mut cfg.network.routing_mark),
@@ -1308,6 +1338,9 @@ pub fn format_field_value(
         GenTestUrl => str_val(cfg.general.test_url.as_ref()),
         GenDelayTestTimeout => u32_val(cfg.general.delay_test_timeout),
         GenCloseConnections => bool_val(cfg.general.close_connections),
+        GenTrafficStatistics => bool_val(cfg.general.traffic_statistics),
+        GenOnlyStatisticsProxy => bool_val(cfg.general.only_statistics_proxy),
+        GenOpenLogs => bool_val(cfg.general.open_logs),
         GenCheckCertificate => bool_val(cfg.general.check_certificate),
         GenLogLevel => str_val(cfg.general.log_level.as_ref()),
 
@@ -1783,6 +1816,7 @@ pub fn render_edit_override_modal(
 pub fn render_edit_yaml_modal(
     frame: &mut Frame<'_>,
     providers_only: bool,
+    extension: bool,
     full_area: Rect,
     content: &str,
     scroll: usize,
@@ -1804,7 +1838,13 @@ pub fn render_edit_yaml_modal(
 
     frame.render_widget(
         Paragraph::new(Span::styled(
-            if providers_only {
+            if extension {
+                t(
+                    lang,
+                    "配置扩展 YAML · Ctrl+U 清空，Ctrl+S 校验保存",
+                    "Profile extension YAML · Ctrl+U clear, Ctrl+S validate and save",
+                )
+            } else if providers_only {
                 t(
                     lang,
                     "新增集合 YAML (proxy-providers / rule-providers)",

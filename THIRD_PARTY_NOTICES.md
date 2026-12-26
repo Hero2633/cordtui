@@ -16,6 +16,8 @@
 
 ## 核心 Rust 开源依赖
 
+- `regex` (MIT / Apache-2.0)
+- `rquickjs` / QuickJS-NG (MIT)
 - `ratatui` (MIT)
 - `crossterm` (MIT)
 - `tokio` / `tokio-util` (MIT)
