@@ -179,6 +179,14 @@ where
                 }
             };
 
+            // 只有常驻流负责触发页面快照重读，避免每个流同时恢复时重复刷新。
+            if attempt > 0
+                && matches!(kind, CtlStreamKind::Traffic)
+                && !send_event(&tx, &task_cancel, StreamEvent::ResyncRequired).await
+            {
+                send_unsubscribe_best_effort(&mut stream, stream_id).await;
+                break;
+            }
             // 订阅成功建立后重置退避计数。
             attempt = 0;
             debug!(?kind, stream_id, "ctl stream subscribed");

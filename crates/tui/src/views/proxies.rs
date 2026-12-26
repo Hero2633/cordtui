@@ -377,7 +377,11 @@ fn render_node_grid(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit
                 "No matching alive nodes (timeouts hidden)",
             )
         } else {
-            t(lang, "没有匹配的代理节点", "No matching proxy nodes")
+            t(
+                lang,
+                "无匹配节点，Esc 清除搜索",
+                "No matches. Esc clears search.",
+            )
         };
         frame.render_widget(
             Paragraph::new(Span::styled(msg, theme::muted_style())).style(theme::card_style()),

@@ -888,6 +888,12 @@ async fn all_seven_streams_resync_reconnect_and_unsubscribe_on_drop() -> Result<
         Some(StreamEvent::Reconnecting { attempt: 1, .. })
     ));
 
+    assert_eq!(
+        timeout(Duration::from_secs(3), traffic.recv())
+            .await
+            .expect("resync timeout"),
+        Some(StreamEvent::ResyncRequired)
+    );
     let recovered = timeout(Duration::from_secs(3), traffic.recv())
         .await
         .expect("recovered traffic frame timeout");

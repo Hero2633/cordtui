@@ -313,6 +313,7 @@ impl ProxiesState {
 pub struct ProfilesState {
     pub store_available: bool,
     pub loaded: bool,
+    pub load_error: Option<StatusMessage>,
     pub entries: Vec<ProfileEntry>,
     pub selected: usize,
     pub scroll: usize,
@@ -657,6 +658,7 @@ pub struct AppState {
     pub probe_exit_ip_enabled: bool,
     pub should_quit: bool,
     pub connected: bool,
+    connection_error: Option<StatusMessage>,
     pub connected_since: Option<Instant>,
     pub stream_notice: Option<String>,
     pub core_version: CoreVersion,
@@ -712,6 +714,7 @@ impl AppState {
             probe_exit_ip_enabled: config.probe_exit_ip,
             should_quit: false,
             connected: false,
+            connection_error: None,
             connected_since: None,
             stream_notice: None,
             core_version: CoreVersion::default(),
@@ -1017,6 +1020,11 @@ impl AppState {
     }
 
     fn mark_connected(&mut self) {
+        if let Some(previous) = self.connection_error.take()
+            && self.status.as_ref() == Some(&previous)
+        {
+            self.status = None;
+        }
         if !self.connected {
             self.connected = true;
             self.connected_since = Some(Instant::now());
@@ -4031,6 +4039,7 @@ impl AppState {
                     UiLanguage::ZhCn => format!("内核连接错误：{err}"),
                     UiLanguage::EnUs => format!("Core error: {err}"),
                 }));
+                self.connection_error = self.status.clone();
             }
             BackendEvent::GeneralLoaded(Ok(general)) => {
                 let route_changed = self.connected
@@ -4204,6 +4213,11 @@ impl AppState {
                 }));
             }
             BackendEvent::ProfilesLoaded(Ok(entries)) => {
+                if let Some(previous) = self.profiles.load_error.take()
+                    && self.status.as_ref() == Some(&previous)
+                {
+                    self.status = None;
+                }
                 self.profiles.loaded = true;
                 let previous = self.profiles.selected_entry().map(|p| p.id.clone());
                 self.profiles.entries = entries;
@@ -4219,6 +4233,7 @@ impl AppState {
                     UiLanguage::ZhCn => format!("加载配置列表失败：{err}"),
                     UiLanguage::EnUs => format!("Failed to load profiles: {err}"),
                 }));
+                self.profiles.load_error = self.status.clone();
             }
             BackendEvent::NodeSync { serial, result } => {
                 self.receive_node_sync(serial, result, &mut effects);
@@ -4807,6 +4822,8 @@ impl AppState {
                     self.overview.push_traffic(sample);
                 }
                 StreamEvent::Reconnecting { attempt, reason } => {
+                    self.connected = false;
+                    self.connected_since = None;
                     self.stream_notice = Some(stream_reconnecting_notice(
                         lang,
                         t(lang, "流量", "traffic"),
@@ -4815,7 +4832,12 @@ impl AppState {
                     ));
                 }
                 StreamEvent::ResyncRequired => {
-                    effects.push(Effect::RefreshTab(Tab::Dashboard));
+                    self.mark_connected();
+                    self.stream_notice = None;
+                    if self.active_tab == Tab::Traffic {
+                        self.request_traffic_report_if_supported(&mut effects);
+                    }
+                    effects.push(Effect::RefreshTab(self.active_tab));
                 }
                 StreamEvent::Closed { error } => {
                     if let Some(msg) = error {
@@ -8602,6 +8624,39 @@ mod tests {
         assert_eq!(logs.buffer.len(), 3);
         assert_eq!(logs.buffer[0].message, "msg-2");
         assert_eq!(logs.buffer[2].message, "msg-4");
+    }
+
+    #[test]
+    fn traffic_resync_refreshes_current_page_without_erasing_user_feedback() {
+        let mut state = AppState::new(
+            &TuiConfig::default(),
+            true,
+            BackendCapabilities::daemon_native(),
+        );
+        state.active_tab = Tab::Requests;
+        state.apply_backend_event(BackendEvent::TrafficStream(StreamEvent::Reconnecting {
+            attempt: 1,
+            reason: "offline".into(),
+        }));
+        assert!(!state.connected && state.stream_notice.is_some());
+        state.apply_backend_event(BackendEvent::VersionLoaded(Err(BackendError::Timeout {
+            timeout_ms: 100,
+        })));
+        let effects =
+            state.apply_backend_event(BackendEvent::TrafficStream(StreamEvent::ResyncRequired));
+        assert!(state.connected && state.status.is_none() && state.stream_notice.is_none());
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect::RefreshTab(Tab::Requests)]
+        ));
+        state.apply_backend_event(BackendEvent::ProfilesLoaded(Err(BackendError::Timeout {
+            timeout_ms: 100,
+        })));
+        let saved = StatusMessage::success("Saved");
+        state.status = Some(saved.clone());
+        state.apply_backend_event(BackendEvent::ProfilesLoaded(Ok(vec![])));
+        assert_eq!(state.status, Some(saved));
+        assert!(state.profiles.loaded && state.profiles.load_error.is_none());
     }
 
     #[test]

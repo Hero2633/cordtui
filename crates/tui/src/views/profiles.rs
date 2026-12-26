@@ -146,7 +146,15 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map: 
         frame.render_widget(block, grid_area);
         frame.render_widget(
             Paragraph::new(Span::styled(
-                if show_search {
+                if state.profiles.load_error.is_some() && state.profiles.entries.is_empty() {
+                    t(
+                        lang,
+                        "配置加载失败，按 r 重试",
+                        "Profiles unavailable. Press r to retry.",
+                    )
+                } else if !state.profiles.loaded && state.profiles.entries.is_empty() {
+                    t(lang, "正在读取配置…", "Loading profiles…")
+                } else if show_search {
                     t(
                         lang,
                         "无匹配配置，Esc 清除过滤",
