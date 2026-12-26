@@ -33,9 +33,10 @@ def drain(fd, seconds):
     return total
 
 
-def sample(fd, process, page, seconds):
+def sample(fd, process, page, seconds, preview=None):
     os.write(fd, page)
-    if not drain(fd, 4):
+    initial = drain(fd, 0.5 if preview else 4)
+    if not initial:
         raise RuntimeError("no screen output")
     start = time.monotonic()
     ticks, peak = usage(process.pid)
@@ -45,7 +46,9 @@ def sample(fd, process, page, seconds):
         now, rss = usage(process.pid)
         peak = max(peak, rss)
     elapsed = time.monotonic() - start
-    print(json.dumps(dict(page="dashboard" if page == b"1" else "tools",
+    names = {b"1": "dashboard", b"2": "proxies", b"6": "general" if preview else "tools"}
+    extra = dict(preview=preview, initial_bytes=initial) if preview else {}
+    print(json.dumps(dict(page=names[page], **extra,
                           seconds=round(elapsed, 2), size="120x36",
                           cpu_pct=round(100 * (now - ticks) / os.sysconf("SC_CLK_TCK") / elapsed, 3),
                           peak_sample_mib=round(peak / 2**20, 2),
@@ -57,10 +60,16 @@ def main():
     parser.add_argument("--seconds", type=int, default=120, help="seconds per screen")
     parser.add_argument("--binary", default="cordtui")
     parser.add_argument("--socket")
+    parser.add_argument("--preview", choices=("baseline", "A", "B", "C"),
+                        help="use the offline design_preview example with --binary")
     args = parser.parse_args()
+    if args.preview and (args.socket or Path(args.binary).name != "design_preview"):
+        parser.error("--preview requires --binary pointing to design_preview and no socket")
     if args.seconds < 1:
         parser.error("duration must be positive")
     command = [args.binary]
+    if args.preview:
+        command.append(args.preview)
     if args.socket:
         command.extend(["--socket", args.socket])
     with tempfile.TemporaryDirectory() as home:
@@ -71,8 +80,9 @@ def main():
             fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 36, 120, 0, 0))
             with subprocess.Popen(command, stdin=slave, stdout=slave, stderr=slave, env=env) as proc:
                 try:
-                    for page in (b"1", b"6"):
-                        sample(master, proc, page, args.seconds)
+                    pages = (b"1", b"2", b"6") if args.preview else (b"1", b"6")
+                    for page in pages:
+                        sample(master, proc, page, args.seconds, args.preview)
                     os.write(master, b"q")
                     if proc.wait(timeout=4):
                         raise RuntimeError("nonzero TUI exit")

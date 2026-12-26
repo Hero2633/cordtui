@@ -85,7 +85,7 @@
 - [x] **P2（FC-11）** 单条配置扩展 YAML、规则与节点筛选、脚本绑定、节点和组编辑、分享链接编解码及拨号链环检测。
 - [x] **P3（FC-12）** 五套主题、快捷键管理、今日流量卡片、关于与 copyEnv 输出。历史差距与交付范围见 [docs/flclash-parity-gaps.md](flclash-parity-gaps.md)。
 
-### Phase 5 · 现代 TUI 设计系统与用户体验（准备完成，下一步为原型）
+### Phase 5 · 现代 TUI 设计系统与用户体验（三套原型完成，UI-5.10 待选型）
 
 [接手与阶段决策](design/README.md) · [功能基线](design/baseline.md) · [设计规范](design/system.md) · [性能与验收](design/acceptance.md) · [项目 Skill](../.agents/skills/cordtui-design/SKILL.md)
 
@@ -111,9 +111,11 @@
 
 #### P5-2 原型与选型
 
-- [ ] UI-5.07 Obsidian，突出出口与主次层级。
-- [ ] UI-5.08 Aurora，以实时趋势和横向比较为中心。
-- [ ] UI-5.09 Ember，验证暖色分组与舒适密度。
+[运行方法、彩色对照、实测与取舍](design/preview.md)
+
+- [x] UI-5.07 Obsidian，突出出口与主次层级。
+- [x] UI-5.08 Aurora，以实时趋势和横向比较为中心。
+- [x] UI-5.09 Ember，验证暖色分组与舒适密度。
 - [ ] UI-5.10 决策 A。交付三套可切换样例、九张基准彩色图及窄屏对照，记录用户选择后再改正式页面。
 
 #### P5-3 设计系统和 P5-4 全局交互
