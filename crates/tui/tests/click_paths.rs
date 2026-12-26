@@ -776,3 +776,45 @@ fn confirm_focus_survives_palette_density_and_width_changes() {
         assert!(state.modal.is_none());
     }
 }
+
+#[test]
+fn resource_toolbar_fits_with_large_counts_in_both_languages() {
+    for (lang, label) in [
+        (UiLanguage::ZhCn, "U 更新全部"),
+        (UiLanguage::EnUs, "U Update all"),
+    ] {
+        let mut s = support::sample(lang);
+        s.reduce(Action::OpenToolsSubpage(ToolsSubpage::Resources));
+        let mut term = Terminal::new(TestBackend::new(60, 20)).unwrap();
+        let mut hits = HitMap::new();
+        for count in [1, 1000] {
+            s.tools.rules.resize(count, s.tools.rules[0].clone());
+            term.draw(|frame| render(frame, &mut s, &mut hits)).unwrap();
+            let (rect, _) = hits
+                .entries()
+                .iter()
+                .find(|(_, target)| *target == MouseTarget::ToolsUpdateAllResourcesButton)
+                .unwrap();
+            assert_eq!(usize::from(rect.width), theme::display_width(label));
+            // 双宽字符的延续格不代表另一个可见字符。
+            let mut x = rect.x;
+            for ch in label.chars() {
+                assert_eq!(
+                    term.backend().buffer()[(x, rect.y)].symbol(),
+                    ch.to_string()
+                );
+                x += theme::char_display_width(ch) as u16;
+            }
+            for tab in [
+                ResourcesTab::Rules,
+                ResourcesTab::Providers,
+                ResourcesTab::Geo,
+            ] {
+                assert!(
+                    hits.center_of(&MouseTarget::ToolsResourcesTab(tab))
+                        .is_some()
+                );
+            }
+        }
+    }
+}

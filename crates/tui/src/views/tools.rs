@@ -654,25 +654,43 @@ fn render_resources(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit
         .constraints([Constraint::Length(1), Constraint::Min(2)])
         .split(area);
 
-    // 顶部子切换：[ 规则列表 (N) ] [ 代理集 & 规则集 (N) ]
-    let rules_lbl = format!(
-        "[ {} ({}) ]",
-        t(lang, "规则列表", "Rules"),
-        state.tools.rules.len()
-    );
-    let prov_count = state.tools.providers.proxies.len() + state.tools.providers.rules.len();
-    let prov_lbl = format!(
-        "[ {} ({}) ]",
-        t(lang, "代理集 & 规则集", "Providers"),
-        prov_count
-    );
+    // 优先保留完整的操作名和点击范围。大集合的计数可在详情中查看。
+    let rules = state.tools.rules.len();
+    let providers = state.tools.provider_count();
+    let update = t(lang, "U 更新全部", "U Update all");
+    let geo = "[ Geo ]";
+    let available = usize::from(chunks[0].width)
+        .saturating_sub(theme::display_width(update) + theme::display_width(geo) + 3);
+    let labels = |rules_label: &str, providers_label: &str| {
+        (
+            format!("[ {rules_label} ({rules}) ]"),
+            format!("[ {providers_label} ({providers}) ]"),
+        )
+    };
+    let short_rules = t(lang, "规则", "Rules");
+    let short_providers = t(lang, "集合", "Providers");
+    let (rules_lbl, prov_lbl) = [
+        labels(
+            t(lang, "规则列表", "Rules"),
+            t(lang, "代理集 & 规则集", "Providers"),
+        ),
+        labels(short_rules, short_providers),
+    ]
+    .into_iter()
+    .find(|(a, b)| theme::display_width(a) + theme::display_width(b) <= available)
+    .unwrap_or_else(|| {
+        (
+            format!("[ {short_rules} ]"),
+            format!("[ {short_providers} ]"),
+        )
+    });
 
     let mut x = chunks[0].x;
     let max_x = chunks[0].x + chunks[0].width;
     for (tab, lbl) in [
         (ResourcesTab::Rules, rules_lbl),
         (ResourcesTab::Providers, prov_lbl),
-        (ResourcesTab::Geo, "[ Geo ]".into()),
+        (ResourcesTab::Geo, geo.into()),
     ] {
         let w = (theme::display_width(&lbl) as u16).min(max_x.saturating_sub(x));
         if w == 0 {
@@ -694,7 +712,7 @@ fn render_resources(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit
         hit_map,
         &mut x,
         chunks[0],
-        t(lang, "U 更新全部", "U Update all"),
+        update,
         MouseTarget::ToolsUpdateAllResourcesButton,
         false,
     );

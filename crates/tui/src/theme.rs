@@ -165,7 +165,7 @@ impl Palette {
             Self::Aurora => [0x0b1621, 0x101f2e, 0x132839, 0x193447, 0x144047, 0x67e3d2],
             Self::Ember => [0x171412, 0x201b19, 0x272220, 0x372b24, 0x493122, 0xffaf63],
             Self::Amber => [0x131314, 0x0d0d0e, 0x23211f, 0x322f2b, 0x402e1b, 0xf09a3e],
-            Self::Ocean => [0x0d1c2d, 0x081221, 0x162a40, 0x1f3a56, 0x183f59, 0x70ceff],
+            Self::Ocean => [0x0d1c2d, 0x081221, 0x162a40, 0x1f3a56, 0x183858, 0x70ceff],
             Self::Jade => [0x0c1f1c, 0x071614, 0x162d27, 0x1f3d36, 0x174232, 0x73e5a9],
             Self::Oled => [0, 0, 0x0a0a0c, 0x18171e, 0x33254e, 0xc5a8ff],
             Self::Light => [0xf4f6fb, 0xe8ebf5, 0xffffff, 0xe5ebf8, 0xcfdfff, 0x2852af],
@@ -188,7 +188,7 @@ impl Palette {
             text_muted: rgb(backdrop, if light { 0x47516a } else { 0xafb6c6 }),
             text_on_accent: rgb(backdrop, if light { 0xffffff } else { 0x101114 }),
             success: rgb(backdrop, if light { 0x00623e } else { 0x88e2af }),
-            warning: rgb(backdrop, if light { 0x814400 } else { 0xffcc79 }),
+            warning: rgb(backdrop, if light { 0x704100 } else { 0xffcc79 }),
             danger: rgb(backdrop, if light { 0xa31d35 } else { 0xff958b }),
             info: rgb(backdrop, if light { 0x234f99 } else { 0x80c6ff }),
             download: rgb(backdrop, if light { 0x23539e } else { 0x75bfff }),
@@ -896,8 +896,18 @@ mod tests {
     #[test]
     fn palettes_restore_after_nested_draws_and_keep_text_legible() {
         fn luma(c: Color) -> f64 {
-            let Color::Rgb(r, g, b) = c else {
-                panic!("expected RGB")
+            let (r, g, b) = match c {
+                Color::Rgb(r, g, b) => (r, g, b),
+                Color::Indexed(x @ 16..=231) => {
+                    let levels = [0, 95, 135, 175, 215, 255];
+                    let i = usize::from(x - 16);
+                    (levels[i / 36], levels[i / 6 % 6], levels[i % 6])
+                }
+                Color::Indexed(x @ 232..=255) => {
+                    let gray = 8 + (x - 232) * 10;
+                    (gray, gray, gray)
+                }
+                _ => panic!("expected RGB or xterm 256 colors"),
             };
             let linear = |v: u8| {
                 let x = f64::from(v) / 255.;
@@ -919,19 +929,38 @@ mod tests {
                 });
                 assert_eq!(card_style().bg, Some(c.bg_card));
                 assert_eq!(title_style().fg, Some(c.accent));
-                for bg in [
-                    c.bg_canvas,
-                    c.bg_card,
-                    c.bg_card_inner,
-                    c.bg_sidebar,
-                    c.bg_active_tint,
-                ] {
-                    for fg in [c.text_primary, c.text_muted, c.accent, c.success, c.danger] {
+                for c in [c, c.terminal(TerminalColor::Indexed)] {
+                    let check = |fg, bg| {
                         let (a, b) = (luma(fg), luma(bg));
                         assert!(
                             (a.max(b) + 0.05) / (a.min(b) + 0.05) >= 4.5,
                             "{palette:?} {fg:?} {bg:?}"
                         );
+                    };
+                    for bg in [
+                        c.bg_canvas,
+                        c.bg_card,
+                        c.bg_card_inner,
+                        c.bg_sidebar,
+                        c.bg_active_tint,
+                    ] {
+                        for fg in [
+                            c.text_primary,
+                            c.text_secondary,
+                            c.text_muted,
+                            c.accent,
+                            c.success,
+                            c.warning,
+                            c.danger,
+                            c.info,
+                            c.download,
+                            c.upload,
+                        ] {
+                            check(fg, bg);
+                        }
+                    }
+                    for bg in [c.accent, c.success, c.warning, c.danger] {
+                        check(c.text_on_accent, bg);
                     }
                 }
             });
