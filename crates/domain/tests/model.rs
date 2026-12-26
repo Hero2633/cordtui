@@ -454,3 +454,27 @@ fn route2_models_tailnet_state_and_tolerant_serde() -> serde_json::Result<()> {
     assert!(mitm.ca.is_none());
     Ok(())
 }
+
+#[test]
+fn missing_indicator_is_optional_and_distinct_from_real_delays() {
+    let mut catalog = MockBackend::with_sample_data().snapshot().proxies;
+    let legacy = serde_json::to_value(&catalog).expect("encode catalog");
+    assert!(legacy.get("missing_nodes").is_none());
+    assert_eq!(
+        serde_json::from_value::<ProxyCatalog>(legacy).expect("legacy"),
+        catalog
+    );
+    let group = catalog.groups[0].name.clone();
+    let node = catalog.nodes[0].clone();
+    let name = node.name.clone();
+    catalog.missing_nodes.insert(name.clone());
+    catalog.missing_nodes.insert("AUTO".into());
+    catalog.groups[0].members = vec![name.clone(), "AUTO".into()];
+    let rows = catalog.members_for_group(&group, "", ProxySortOrder::Default);
+    assert!(rows[0].timed_out() && rows[0].alive);
+    assert_eq!(rows[0].delay_ms, node.delay_ms);
+    assert!(!rows[1].timed_out() && rows[1].is_group);
+    assert_eq!(catalog.nodes[0], node);
+    catalog.missing_nodes.clear();
+    assert!(!catalog.members_for_group(&group, "", ProxySortOrder::Default)[0].timed_out());
+}

@@ -518,7 +518,14 @@ async fn check_node_sync_apply_count(
         .expect("loopback");
     let url = format!("http://{}/feed", listener.local_addr().expect("addr"));
     let web = tokio::spawn(async move {
-        for kind in ["reject", "reject", "direct", "direct"] {
+        for (name, kind) in [
+            ("HK-01", "reject"),
+            ("HK-01", "reject"),
+            ("HK-01", "direct"),
+            ("HK-01", "direct"),
+            ("Renamed", "direct"),
+            ("HK-01", "direct"),
+        ] {
             let (mut sock, _) = listener.accept().await.expect("request");
             let mut buf = [0; 4096];
             let mut bytes = 0;
@@ -527,7 +534,7 @@ async fn check_node_sync_apply_count(
                 assert_ne!(n, 0);
                 bytes += n;
             }
-            let body = format!("proxies: [{{name: HK-01, type: {kind}}}]\n");
+            let body = format!("proxies: [{{name: {name}, type: {kind}}}]\n");
             sock.write_all(
                 format!(
                     "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -613,11 +620,33 @@ async fn check_node_sync_apply_count(
     );
     // 失败尝试后重新应用旧快照一次。
     assert_eq!(stats.apply_calls.load(Ordering::SeqCst), 5);
-    let CtlResponse::ProfileUpdateBatch(retry) = send_rpc(stream, 207, update).await else {
+    let CtlResponse::ProfileUpdateBatch(retry) = send_rpc(stream, 207, update.clone()).await else {
         panic!("retry")
     };
     assert_eq!(retry.targets[0].stats.updated, 1);
     assert_eq!(stats.apply_calls.load(Ordering::SeqCst), 6);
+    for (i, missing) in [true, false].into_iter().enumerate() {
+        let CtlResponse::ProfileUpdateBatch(batch) =
+            send_rpc(stream, 208 + 2 * i as u64, update.clone()).await
+        else {
+            panic!("update")
+        };
+        assert_eq!(batch.targets[0].stats.updated, 0);
+        assert_eq!(batch.targets[0].stats.missing, usize::from(missing));
+        let CtlResponse::Proxies(catalog) =
+            send_rpc(stream, 209 + 2 * i as u64, CtlRequest::Proxies).await
+        else {
+            panic!("catalog")
+        };
+        assert_eq!(catalog.missing_nodes.contains("HK-01"), missing);
+        let node = catalog.node("HK-01").expect("real probe");
+        assert!(node.alive && node.delay_ms == Some(42));
+        assert_eq!(
+            catalog.group("PROXY").expect("group").now.as_deref(),
+            Some("HK-01")
+        );
+        assert_eq!(stats.apply_calls.load(Ordering::SeqCst), 6);
+    }
     web.await.expect("loopback server");
 }
 

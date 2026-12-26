@@ -281,8 +281,8 @@ impl ProxiesState {
             .catalog
             .members_for_group(group_name, &self.search_query, self.sort);
         if self.hide_timeout_proxies {
-            // 仅隐藏明确测速失败/超时的节点，保留尚未测速（alive=true, delay=None）与嵌套策略组。
-            members.retain(|m| m.is_group || (m.alive && m.delay_ms != Some(0)));
+            // 保留尚未测速的节点与嵌套策略组，缺失覆盖只参与显示和筛选。
+            members.retain(|m| !m.timed_out());
         }
         members
     }

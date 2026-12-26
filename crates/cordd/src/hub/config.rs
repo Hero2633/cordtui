@@ -21,6 +21,14 @@ impl DaemonHub {
     ) -> Result<CtlResponse, BackendError> {
         use ConfigFile::*;
         use CtlRequest::*;
+        let changes_bindings = matches!(
+            &request,
+            ProfileNodeSyncSave { .. }
+                | ProfileNodeSyncRun { .. }
+                | ProfileDeleteConfirmed { .. }
+                | ProfileDelete { .. }
+                | BackupRestore { .. }
+        );
         let files = match &request {
             ProfileActivate { .. } | ProfileBuildActiveConfig { .. } => vec![Active, Index],
             ProfileDelete { id } | ProfileDeleteConfirmed { id, .. } => {
@@ -109,6 +117,9 @@ impl DaemonHub {
             self.change_config(files, self.dispatch_request(request))
                 .await
         };
+        if changes_bindings && result.is_ok() {
+            self.refresh_missing_nodes().await;
+        }
         self.notify_change();
         result
     }
@@ -151,7 +162,7 @@ impl DaemonHub {
                 self.verify_listeners(&client).await?;
                 self.mirror.write().await.last_applied_sha256 = restored;
                 self.read_general(&client).await?;
-                self.reload_catalog(&client).await?;
+                self.reload_profile_catalog(&client).await?;
                 self.probes.invalidate().await;
             }
         }
@@ -232,12 +243,38 @@ impl DaemonHub {
         Ok(m.general.clone())
     }
 
+    // 策略组变化和测速只更新内核运行数据，不在每次代理推送时读磁盘。
+    pub(super) async fn read_catalog(
+        &self,
+        client: &IpcClient,
+    ) -> Result<ProxyCatalog, BackendError> {
+        let mut catalog = fetch_proxy_catalog(client).await?;
+        let mut m = self.mirror.write().await;
+        catalog.missing_nodes = std::mem::take(&mut m.proxies.missing_nodes);
+        m.proxies = catalog.clone();
+        Ok(catalog)
+    }
+
+    pub(super) async fn reload_profile_catalog(
+        &self,
+        client: &IpcClient,
+    ) -> Result<(), BackendError> {
+        let (mut catalog, missing) = tokio::try_join!(
+            fetch_proxy_catalog(client),
+            self.profile_store.active_missing_nodes()
+        )?;
+        catalog.missing_nodes = missing;
+        self.mirror.write().await.proxies = catalog.clone();
+        self.proxies_slot
+            .send(CtlStreamEvent::Data { payload: catalog });
+        Ok(())
+    }
+
     pub(super) async fn reload_catalog(
         &self,
         client: &IpcClient,
     ) -> Result<ProxyCatalog, BackendError> {
-        let catalog = fetch_proxy_catalog(client).await?;
-        self.mirror.write().await.proxies = catalog.clone();
+        let catalog = self.read_catalog(client).await?;
         self.proxies_slot.send(CtlStreamEvent::Data {
             payload: catalog.clone(),
         });

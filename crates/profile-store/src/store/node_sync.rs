@@ -243,6 +243,23 @@ pub(super) fn validate_feed(
 }
 
 impl FileProfileStore {
+    /// 缺失标志只属于当前本地配置。暂停保留最近一次检查，解除或重新匹配后自然清除。
+    pub async fn active_missing_nodes(&self) -> Result<BTreeSet<String>, BackendError> {
+        let _guard = self.inner.io_lock.lock().await;
+        let sync = self
+            .read_records_unlocked()
+            .await?
+            .into_iter()
+            .find(|r| r.active && r.source_url.is_none())
+            .and_then(|r| r.node_sync);
+        Ok(sync
+            .into_iter()
+            .flat_map(|s| s.bindings)
+            .filter(|(_, binding)| binding.status == cordtui_domain::NodeMatch::Missing)
+            .map(|(local, _)| local)
+            .collect())
+    }
+
     /// 持有控制面写锁时从最新索引决定依赖集合，避免下载过程中确认的暂停失效。
     pub async fn node_sync_targets(
         &self,

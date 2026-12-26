@@ -274,7 +274,11 @@ pub fn catalog_from_ipc(
         .map(|n| node_from_ipc(n, state_map.get(n.name.as_str()).copied()))
         .collect();
 
-    ProxyCatalog { groups, nodes }
+    ProxyCatalog {
+        groups,
+        nodes,
+        missing_nodes: Default::default(),
+    }
 }
 
 fn group_from_ipc(g: &ipc::GroupInfo) -> ProxyGroup {

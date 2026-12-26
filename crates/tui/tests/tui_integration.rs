@@ -2082,6 +2082,7 @@ async fn concurrent_group_delay_test_respects_semaphore_and_keeps_ui_responsive(
     }
     let inner = MockBackend::from_snapshot(cordtui_domain::MockSnapshot {
         proxies: ProxyCatalog {
+            missing_nodes: Default::default(),
             groups: vec![ProxyGroup {
                 name: "PROXY".into(),
                 group_type: ProxyGroupType::Selector,

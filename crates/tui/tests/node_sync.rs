@@ -201,3 +201,64 @@ async fn passive_refresh_does_not_consume_space_or_overwrite_newer_save() {
         matches!(req.op,Operation::Save(edit) if edit.version==current.version && edit.sync.bindings["Shared"].enabled)
     );
 }
+
+#[test]
+fn timeout_overlay_survives_successful_test_but_not_profile_switch() {
+    let mut s = AppState::new(&TuiConfig::default(), true, Default::default());
+    let mut catalog = cordtui_domain::MockBackend::with_sample_data()
+        .snapshot()
+        .proxies;
+    let name = catalog.nodes[0].name.clone();
+    catalog.groups.truncate(1);
+    catalog.groups[0].members = vec![name.clone()];
+    catalog.groups[0].now = Some(name.clone());
+    catalog.missing_nodes.insert(name.clone());
+    s.active_tab = Tab::Proxies;
+    s.apply_backend_event(BackendEvent::ProxiesLoaded(Ok(catalog)));
+    let fx = s.apply_backend_event(BackendEvent::ProxyDelayUpdated {
+        proxy: name.clone(),
+        result: Ok(42),
+    });
+    assert!(fx.is_empty());
+    let original = s.proxies.catalog.clone();
+    assert_eq!(original.nodes[0].delay_ms, Some(42));
+    for mode in [ProxiesViewMode::Tab, ProxiesViewMode::List] {
+        s.proxies.view_mode = mode;
+        for (lang, timeout) in [(UiLanguage::ZhCn, "超时"), (UiLanguage::EnUs, "timeout")] {
+            s.language = lang;
+            let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
+            let mut hits = HitMap::new();
+            term.draw(|f| render(f, &mut s, &mut hits)).unwrap();
+            let delay = hits
+                .entries()
+                .iter()
+                .find_map(|(r, t)| {
+                    matches!(
+                        t,
+                        MouseTarget::ProxyNodeDelayButton {
+                            group_index: 0,
+                            node_index: 0
+                        }
+                    )
+                    .then_some(*r)
+                })
+                .expect("delay button");
+            let text: String = (delay.x..delay.right())
+                .map(|x| term.backend().buffer()[(x, delay.y)].symbol())
+                .collect();
+            assert_eq!(text.replace(' ', ""), timeout, "{mode:?}");
+            s.reduce(Action::ToggleHideTimeoutProxies);
+            assert!(s.proxies.current_members().is_empty());
+            assert_eq!(s.proxies.catalog, original);
+            s.reduce(Action::ToggleHideTimeoutProxies);
+        }
+    }
+    let mut switched = original;
+    switched.missing_nodes.clear();
+    s.apply_backend_event(BackendEvent::ProxiesStream(
+        cordtui_domain::StreamEvent::Data(switched),
+    ));
+    let row = &s.proxies.current_members()[0];
+    assert!(!row.timed_out() && row.selected);
+    assert_eq!(row.delay_ms, Some(42));
+}

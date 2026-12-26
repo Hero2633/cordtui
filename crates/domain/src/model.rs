@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::path::PathBuf;
 use std::str::FromStr;
@@ -332,6 +332,9 @@ pub struct ProxyNode {
 pub struct ProxyCatalog {
     pub groups: Vec<ProxyGroup>,
     pub nodes: Vec<ProxyNode>,
+    /// 激活配置的来源缺失标记与真实探针结果分开传递。旧服务缺省为空。
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub missing_nodes: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -526,6 +529,14 @@ pub struct ProxyMemberView {
     pub delay_ms: Option<u32>,
     pub selected: bool,
     pub fixed: bool,
+    #[serde(default)]
+    pub upstream_missing: bool,
+}
+
+impl ProxyMemberView {
+    pub fn timed_out(&self) -> bool {
+        !self.is_group && (self.upstream_missing || !self.alive || self.delay_ms == Some(0))
+    }
 }
 
 impl ProxyCatalog {
@@ -575,6 +586,7 @@ impl ProxyCatalog {
                 delay_ms: node.and_then(|n| n.delay_ms),
                 selected: group.now.as_ref() == Some(name),
                 fixed: group.fixed.as_ref() == Some(name),
+                upstream_missing: child.is_none() && self.missing_nodes.contains(name),
             });
         }
         if sort != ProxySortOrder::Default {
@@ -582,7 +594,7 @@ impl ProxyCatalog {
             rows.sort_by_cached_key(|row| {
                 let delay = match sort {
                     ProxySortOrder::DelayAsc => {
-                        let valid = row.delay_ms.filter(|&ms| row.alive && ms > 0);
+                        let valid = row.delay_ms.filter(|&ms| !row.timed_out() && ms > 0);
                         valid.map_or(u64::MAX, u64::from)
                     }
                     _ => 0,

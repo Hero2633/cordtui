@@ -846,9 +846,7 @@ impl DaemonHub {
         let (initial_stream, base_seq) = self.open_events_and_sync_baseline(&client).await?;
 
         // 同步拉取一次初始策略组缓存
-        if let Ok(catalog) = fetch_proxy_catalog(&client).await {
-            self.mirror.write().await.proxies = catalog;
-        }
+        let _ = self.reload_profile_catalog(&client).await;
 
         let hub = Arc::clone(self);
         tokio::spawn(async move {
@@ -2089,7 +2087,7 @@ impl DaemonHub {
             });
         }
         self.verify_listeners(&client).await?;
-        self.reload_catalog(&client).await?;
+        self.reload_profile_catalog(&client).await?;
         self.mirror.write().await.last_applied_sha256 = res.digest.or(digest);
         self.probes.invalidate().await;
         Ok(())
@@ -2365,8 +2363,7 @@ impl DaemonHub {
             // 策略组与延迟测速
             CtlRequest::Proxies => {
                 let client = self.require_client().await?;
-                let catalog = fetch_proxy_catalog(&client).await?;
-                self.mirror.write().await.proxies = catalog.clone();
+                let catalog = self.read_catalog(&client).await?;
                 Ok(CtlResponse::Proxies(catalog))
             }
             CtlRequest::SelectProxy { group, proxy } => self.select_and_save(group, proxy).await,

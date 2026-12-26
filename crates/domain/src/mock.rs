@@ -437,6 +437,7 @@ impl MockBackend {
                 ..GeneralConfig::default()
             },
             proxies: ProxyCatalog {
+                missing_nodes: Default::default(),
                 groups: vec![selector, group("AUTO", ProxyGroupType::Fallback)],
                 nodes: vec![
                     node("HK-01", "Mock", Some(32)),

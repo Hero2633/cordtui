@@ -10,6 +10,22 @@ use cordtui_profile_store::{ConfigFile, NodeSyncOperation};
 use super::DaemonHub;
 
 impl DaemonHub {
+    // 仅缺失状态变化时没有 config.apply，已订阅的客户端也应收到新的显示标记。
+    pub(super) async fn refresh_missing_nodes(&self) {
+        let Ok(missing) = self.profile_store.active_missing_nodes().await else {
+            tracing::warn!("Cannot refresh missing node indicators");
+            return;
+        };
+        let mut m = self.mirror.write().await;
+        if missing != m.proxies.missing_nodes {
+            m.proxies.missing_nodes = missing;
+            self.proxies_slot
+                .send(cordtui_domain::CtlStreamEvent::Data {
+                    payload: m.proxies.clone(),
+                });
+        }
+    }
+
     pub(super) async fn update_source(&self, id: &str) -> Result<ProfileEntry, BackendError> {
         let update = self.profile_store.prepare_update(id).await?;
         let _guard = self.control.write().await;
@@ -76,6 +92,9 @@ impl DaemonHub {
                     Some(error.to_string()),
                 ),
             };
+            if active && error.is_none() && stats.updated == 0 {
+                self.refresh_missing_nodes().await;
+            }
             results.push(NodeSyncReport {
                 id,
                 active,

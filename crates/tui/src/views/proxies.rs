@@ -678,8 +678,9 @@ fn render_node_card(
 ) {
     let lang = state.language;
     let is_active = member.selected;
-    let testing = state.proxies.testing_proxies.contains(&member.name);
-    let queued = !testing && state.proxies.queued_proxies.contains(&member.name);
+    let testing = !member.upstream_missing && state.proxies.testing_proxies.contains(&member.name);
+    let queued =
+        !member.upstream_missing && !testing && state.proxies.queued_proxies.contains(&member.name);
 
     let card_bg = if is_cursor {
         theme::colors().bg_active_tint
@@ -795,8 +796,8 @@ fn render_node_card(
         )
     } else {
         (
-            theme::format_delay(member.delay_ms, member.alive, lang),
-            theme::delay_style(member.delay_ms, member.alive).bg(card_bg),
+            theme::format_delay(member.delay_ms, !member.timed_out(), lang),
+            theme::delay_style(member.delay_ms, !member.timed_out()).bg(card_bg),
         )
     };
 
@@ -846,7 +847,7 @@ fn render_node_card(
         }
         if let Some(ms) = member
             .delay_ms
-            .filter(|_| member.alive && !testing && !queued)
+            .filter(|_| !member.timed_out() && !testing && !queued)
         {
             let width = usize::from(last.width.saturating_sub(5)).min(22);
             let n = (width * ms.min(200) as usize).div_ceil(200);
