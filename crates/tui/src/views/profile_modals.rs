@@ -33,7 +33,7 @@ pub fn render_edit_profile_modal(
     lang: UiLanguage,
     hit_map: &mut HitMap,
 ) {
-    let popup = centered_rect(full_area, 74, 22);
+    let popup = super::modals::form_rect(full_area, 18);
     let inner = render_modal_shell(
         frame,
         popup,
@@ -258,8 +258,20 @@ pub fn render_profile_preview_modal(
     scroll: usize,
     lang: UiLanguage,
     hit_map: &mut HitMap,
-) {
-    let popup = centered_rect(full_area, 86, full_area.height.saturating_sub(4).max(12));
+) -> usize {
+    let rows = if preview.truncated {
+        preview.merged_yaml.lines().count()
+    } else {
+        preview.line_count
+    };
+    let height = (rows.min(usize::from(full_area.height)) as u16)
+        .saturating_add(5)
+        .max(8);
+    let popup = centered_rect(
+        full_area,
+        if full_area.width < 95 { 92 } else { 86 },
+        height,
+    );
     let title = match lang {
         UiLanguage::ZhCn => format!(
             "YAML 预览: {} ({} 行 / {})",
@@ -276,7 +288,7 @@ pub fn render_profile_preview_modal(
     };
     let inner = render_modal_shell(frame, popup, &title, theme::colors().info, hit_map);
     if inner.height < 4 || inner.width < 12 {
-        return;
+        return 0;
     }
 
     let chunks = Layout::default()
@@ -292,14 +304,14 @@ pub fn render_profile_preview_modal(
     let sub = if preview.truncated {
         t(
             lang,
-            "已合并 overrides.yaml 并剥离外部控制器字段（内容超出 256 KiB，仅显示前半部分）",
-            "Merged with overrides.yaml and stripped external controllers (truncated at 256 KiB)",
+            "已截断至 256 KiB · 已合并覆写并移除外部控制器",
+            "Truncated to 256 KiB · Merged, controllers removed",
         )
     } else {
         t(
             lang,
-            "已合并 overrides.yaml 并剥离外部控制器字段（j/k 或滚轮滚动）",
-            "Merged with overrides.yaml and stripped external controllers (j/k or wheel to scroll)",
+            "已合并覆写，移除外部控制器 · j/k 或滚轮滚动",
+            "Merged, controllers removed · j/k or mouse wheel",
         )
     };
     frame.render_widget(
@@ -315,26 +327,22 @@ pub fn render_profile_preview_modal(
         chunks[0],
     );
 
-    let lines: Vec<Line<'static>> = preview
+    let height = usize::from(chunks[1].height);
+    let offset = scroll.min(rows.saturating_sub(height));
+    let lines: Vec<_> = preview
         .merged_yaml
         .lines()
         .enumerate()
+        .skip(offset)
+        .take(height)
         .map(|(i, text)| {
             Line::from(vec![
                 Span::styled(format!("{:>4} ", i + 1), theme::muted_style()),
-                Span::styled(text.to_owned(), theme::primary_text_style()),
+                Span::styled(text, theme::primary_text_style()),
             ])
         })
         .collect();
-    let max_scroll = lines.len().saturating_sub(usize::from(chunks[1].height));
-    let scroll_y = scroll.min(max_scroll) as u16;
-    frame.render_widget(
-        Paragraph::new(lines)
-            .style(theme::modal_style())
-            .scroll((scroll_y, 0)),
-        chunks[1],
-    );
-
+    frame.render_widget(Paragraph::new(lines).style(theme::modal_style()), chunks[1]);
     let close_label = format!("[ {} (Esc/Enter) ]", t(lang, "关闭", "Close"));
     let btn_w = (theme::display_width(&close_label) as u16).min(chunks[2].width);
     let btn_rect = Rect::new(
@@ -348,6 +356,7 @@ pub fn render_profile_preview_modal(
         btn_rect,
     );
     hit_map.register(btn_rect, MouseTarget::ModalCancel);
+    offset
 }
 
 /// 渲染导出单条 YAML 配置文件弹窗。
@@ -360,62 +369,23 @@ pub fn render_export_profile_modal(
     lang: UiLanguage,
     hit_map: &mut HitMap,
 ) {
-    let popup = centered_rect(full_area, 68, 12);
     let title = match lang {
         UiLanguage::ZhCn => format!("导出配置 YAML: {name}"),
         UiLanguage::EnUs => format!("Export Profile YAML: {name}"),
     };
-    let inner = render_modal_shell(frame, popup, &title, theme::colors().accent, hit_map);
-    if inner.height < 5 || inner.width < 14 {
-        return;
-    }
-
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(1),
-            Constraint::Length(1),
-            Constraint::Min(1),
-            Constraint::Length(1),
-        ])
-        .split(inner);
-
-    frame.render_widget(
-        Paragraph::new(Span::styled(
-            t(
-                lang,
-                "输出路径（合并覆写并剥离外部控制器，权限 0600，拒绝符号链接与 ..）",
-                "Output path (merged, controllers stripped, mode 0600, no symlink or ..)",
-            ),
-            theme::secondary_text_style(),
-        ))
-        .style(theme::modal_style()),
-        chunks[0],
-    );
-    render_input_box(
+    super::modals::render_simple_input_modal(
         frame,
-        chunks[1],
+        full_area,
+        &title,
+        t(
+            lang,
+            "合并覆写并移除外部控制器，文件权限 0600。请使用新路径。",
+            "New file (0600). Includes overrides, excludes external controllers.",
+        ),
         path,
-        true,
-        MouseTarget::ModalBody,
-        hit_map,
-    );
-
-    if let Some(err) = error {
-        frame.render_widget(
-            Paragraph::new(Span::styled(format!(" {err}"), theme::status_error_style()))
-                .style(theme::modal_style())
-                .wrap(Wrap { trim: false }),
-            chunks[2],
-        );
-    }
-
-    render_cancel_confirm_buttons(
-        frame,
-        chunks[3],
-        &format!("[ {} (Esc) ]", t(lang, "取消", "Cancel")),
-        &format!("[ {} (Enter) ]", t(lang, "导出", "Export")),
-        true,
+        error,
+        t(lang, "导出", "Export"),
+        lang,
         hit_map,
     );
 }

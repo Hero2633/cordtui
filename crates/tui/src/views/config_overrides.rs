@@ -15,7 +15,7 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Clear, Paragraph, Wrap};
+use ratatui::widgets::{Block, Paragraph, Wrap};
 
 use crate::action::{DnsTab, OverrideField, ToolsSubpage};
 use crate::hit_map::{HitMap, MouseTarget, ScrollRegion};
@@ -1808,35 +1808,6 @@ pub fn render_edit_override_modal(
     hit_map: &mut HitMap,
 ) {
     let meta = field_meta(field);
-    let modal = centered_rect(full_area, 64, 11);
-    frame.render_widget(Clear, modal);
-    let block = theme::modal_block();
-    let inner = block.inner(modal);
-    frame.render_widget(block, modal);
-    hit_map.register(modal, MouseTarget::ModalBody);
-    if inner.height < 6 || inner.width < 20 {
-        return;
-    }
-
-    let title = format!("{} ({})", meta.label(lang), meta.yaml_key);
-    frame.render_widget(
-        Paragraph::new(Span::styled(title, theme::heading_style())).style(theme::modal_style()),
-        Rect::new(inner.x, inner.y, inner.width, 1),
-    );
-    frame.render_widget(
-        Paragraph::new(Span::styled(
-            format!(
-                "{}  ({})",
-                meta.hint(lang),
-                t(lang, "留空提交将重置为跟随订阅", "Empty resets to Follow")
-            ),
-            theme::muted_style(),
-        ))
-        .style(theme::modal_style()),
-        Rect::new(inner.x, inner.y + 1, inner.width, 1),
-    );
-
-    let input_rect = Rect::new(inner.x, inner.y + 3, inner.width, 1);
     let display_val = if field == OverrideField::GenAuthentication && !value.is_empty() {
         // 避免明文密码在终端屏幕长时间停留：仅保留用户输入长度提示或用户名脱敏
         value
@@ -1847,75 +1818,23 @@ pub fn render_edit_override_modal(
     } else {
         value.to_owned()
     };
-    let shown = format!(
-        " {}_",
-        theme::truncate_display(&display_val, usize::from(inner.width).saturating_sub(3))
-    );
-    frame.render_widget(
-        Paragraph::new(Span::styled(shown, theme::pill_active_tint_style()))
-            .style(theme::inner_card_style()),
-        input_rect,
-    );
-
-    if let Some(err) = error {
-        frame.render_widget(
-            Paragraph::new(Span::styled(
-                theme::truncate_display(err, usize::from(inner.width)),
-                theme::status_error_style(),
-            ))
-            .style(theme::modal_style()),
-            Rect::new(inner.x, inner.y + 5, inner.width, 1),
-        );
-    }
-
-    render_modal_footer_buttons(
+    let hint = meta.hint(lang);
+    let reset = if hint.contains("留空") || hint.contains("empty") || hint.contains("blank") {
+        ""
+    } else {
+        t(lang, " · 留空跟随订阅", " · Empty to inherit")
+    };
+    super::modals::render_simple_input_modal(
         frame,
-        inner,
+        full_area,
+        &format!("{} ({})", meta.label(lang), meta.yaml_key),
+        &format!("{hint}{reset}"),
+        &display_val,
+        error,
         t(lang, "确认修改", "Set value"),
         lang,
         hit_map,
     );
-}
-
-fn render_modal_footer_buttons(
-    frame: &mut Frame<'_>,
-    inner: Rect,
-    label: &str,
-    lang: UiLanguage,
-    hit_map: &mut HitMap,
-) {
-    let btn_y = inner.y + inner.height.saturating_sub(1);
-    let ok_lbl = format!("[ {label} ]");
-    let cancel_lbl = format!("[ {} ]", t(lang, "取消", "Cancel"));
-    let ok_w = theme::display_width(&ok_lbl) as u16;
-    let cancel_w = theme::display_width(&cancel_lbl) as u16;
-
-    let cancel_x = inner.x + inner.width.saturating_sub(cancel_w);
-    let ok_x = cancel_x.saturating_sub(ok_w + 2);
-    if ok_x >= inner.x {
-        let ok_rect = Rect::new(ok_x, btn_y, ok_w, 1);
-        frame.render_widget(
-            Paragraph::new(Span::styled(ok_lbl, theme::pill_accent_style())),
-            ok_rect,
-        );
-        hit_map.register(ok_rect, MouseTarget::ModalConfirm);
-    }
-    if cancel_x >= inner.x {
-        let cancel_rect = Rect::new(cancel_x, btn_y, cancel_w, 1);
-        frame.render_widget(
-            Paragraph::new(Span::styled(cancel_lbl, theme::pill_subtle_style())),
-            cancel_rect,
-        );
-        hit_map.register(cancel_rect, MouseTarget::ModalCancel);
-    }
-}
-
-fn centered_rect(area: Rect, width: u16, height: u16) -> Rect {
-    let w = width.min(area.width);
-    let h = height.min(area.height);
-    let x = area.x + area.width.saturating_sub(w) / 2;
-    let y = area.y + area.height.saturating_sub(h) / 2;
-    Rect::new(x, y, w, h)
 }
 
 fn cycle_opt_bool(slot: &mut Option<bool>) {

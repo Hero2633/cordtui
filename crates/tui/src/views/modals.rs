@@ -55,19 +55,40 @@ pub fn render(frame: &mut Frame<'_>, full_area: Rect, state: &mut AppState, hit_
                 hit_map,
             );
         }
-        ModalState::EditPort { value, error } => {
-            render_edit_port_modal(frame, full_area, value, error.as_deref(), lang, hit_map);
-        }
-        ModalState::EditUpdateInterval { value, error } => {
-            render_edit_update_interval_modal(
-                frame,
-                full_area,
-                value,
-                error.as_deref(),
+        ModalState::EditPort { value, error } => render_simple_input_modal(
+            frame,
+            full_area,
+            t(lang, "编辑混合端口 (mixed-port)", "Edit mixed-port"),
+            t(
                 lang,
-                hit_map,
-            );
-        }
+                "端口号 0..65535，0 表示关闭",
+                "Port 0..65535, 0 disables the listener",
+            ),
+            value,
+            error.as_deref(),
+            t(lang, "保存", "Save"),
+            lang,
+            hit_map,
+        ),
+        ModalState::EditUpdateInterval { value, error } => render_simple_input_modal(
+            frame,
+            full_area,
+            t(
+                lang,
+                "自定义订阅自动更新间隔",
+                "Subscription update interval",
+            ),
+            t(
+                lang,
+                "间隔小时数 0..720，0 表示关闭自动更新",
+                "Hours 0..720, 0 disables updates",
+            ),
+            value,
+            error.as_deref(),
+            t(lang, "保存", "Save"),
+            lang,
+            hit_map,
+        ),
         ModalState::BackupExport {
             path,
             scope,
@@ -120,6 +141,7 @@ pub fn render(frame: &mut Frame<'_>, full_area: Rect, state: &mut AppState, hit_
                 ),
                 path,
                 error.as_deref(),
+                t(lang, "导出", "Export"),
                 lang,
                 hit_map,
             );
@@ -145,6 +167,7 @@ pub fn render(frame: &mut Frame<'_>, full_area: Rect, state: &mut AppState, hit_
                 ),
                 value,
                 error.as_deref(),
+                t(lang, "确定", "Set"),
                 lang,
                 hit_map,
             );
@@ -161,6 +184,7 @@ pub fn render(frame: &mut Frame<'_>, full_area: Rect, state: &mut AppState, hit_
                 ),
                 name,
                 error.as_deref(),
+                t(lang, "执行", "Run"),
                 lang,
                 hit_map,
             );
@@ -196,9 +220,9 @@ pub fn render(frame: &mut Frame<'_>, full_area: Rect, state: &mut AppState, hit_
             );
         }
         ModalState::ProfilePreview { preview, scroll } => {
-            crate::views::profile_modals::render_profile_preview_modal(
+            detail_offset = Some(crate::views::profile_modals::render_profile_preview_modal(
                 frame, full_area, preview, *scroll, lang, hit_map,
-            );
+            ));
         }
         ModalState::ExportProfile {
             name, path, error, ..
@@ -258,6 +282,7 @@ pub fn render(frame: &mut Frame<'_>, full_area: Rect, state: &mut AppState, hit_
             t(lang, "留空恢复默认", "Leave blank to reset"),
             input,
             error.as_deref(),
+            t(lang, "保存", "Save"),
             lang,
             hit_map,
         ),
@@ -268,6 +293,7 @@ pub fn render(frame: &mut Frame<'_>, full_area: Rect, state: &mut AppState, hit_
             t(lang, "新文件路径", "New file path"),
             path,
             error.as_deref(),
+            t(lang, "导出", "Export"),
             lang,
             hit_map,
         ),
@@ -276,12 +302,12 @@ pub fn render(frame: &mut Frame<'_>, full_area: Rect, state: &mut AppState, hit_
                 frame,
                 full_area,
                 i18n::log_level_label(entry.level),
-                &format!(
-                    "{}\n{}",
-                    entry.timestamp_rfc3339.as_deref().unwrap_or_default(),
-                    entry.message
+                &entry.timestamp_rfc3339.as_ref().map_or_else(
+                    || entry.message.clone(),
+                    |time| format!("{time}\n{}", entry.message),
                 ),
                 *scroll,
+                lang,
                 hit_map,
             ));
         }
@@ -295,11 +321,23 @@ pub fn render(frame: &mut Frame<'_>, full_area: Rect, state: &mut AppState, hit_
                 frame,
                 full_area,
                 &format!(
-                    "{}  {}{}",
-                    preview.provider_name, preview.total_lines, suffix
+                    "{}  ·  {} {}{}",
+                    preview.provider_name,
+                    preview.total_lines,
+                    t(
+                        lang,
+                        "行",
+                        if preview.total_lines == 1 {
+                            "line"
+                        } else {
+                            "lines"
+                        }
+                    ),
+                    suffix
                 ),
                 &preview.text,
                 *scroll,
+                lang,
                 hit_map,
             ));
         }
@@ -372,7 +410,7 @@ pub fn render(frame: &mut Frame<'_>, full_area: Rect, state: &mut AppState, hit_
                 }
             }
             detail_offset = Some(render_text_detail(
-                frame, full_area, name, &body, *scroll, hit_map,
+                frame, full_area, name, &body, *scroll, lang, hit_map,
             ));
         }
         ModalState::TrafficRankDetail {
@@ -454,6 +492,7 @@ pub fn render(frame: &mut Frame<'_>, full_area: Rect, state: &mut AppState, hit_
         Some(offset),
         Some(
             ModalState::LogDetail { scroll, .. }
+            | ModalState::ProfilePreview { scroll, .. }
             | ModalState::TrafficItemDetail { scroll, .. }
             | ModalState::RuleSetPreview { scroll, .. }
             | ModalState::Confirm { scroll, .. },
@@ -916,7 +955,7 @@ fn render_import_modal(
     lang: UiLanguage,
     hit_map: &mut HitMap,
 ) {
-    let popup = centered_rect(full_area, 68, 14);
+    let popup = form_rect(full_area, if error.is_some() { 12 } else { 10 });
     let title = if prefer_local_file {
         t(
             lang,
@@ -974,8 +1013,8 @@ fn render_import_modal(
     } else {
         t(
             lang,
-            "订阅链接 (https://...) 或本地文件路径",
-            "Subscription URL (https://...) or Local File Path",
+            "订阅 URL 或本地 YAML 路径",
+            "Subscription URL or local YAML path",
         )
     };
     frame.render_widget(
@@ -995,7 +1034,8 @@ fn render_import_modal(
     if let Some(err) = error {
         frame.render_widget(
             Paragraph::new(Span::styled(format!(" {err}"), theme::status_error_style()))
-                .style(theme::modal_style()),
+                .style(theme::modal_style())
+                .wrap(Wrap { trim: false }),
             chunks[5],
         );
     }
@@ -1021,7 +1061,7 @@ fn render_dns_query_modal(
     lang: UiLanguage,
     hit_map: &mut HitMap,
 ) {
-    let popup = centered_rect(full_area, 60, 14);
+    let popup = form_rect(full_area, if error.is_some() { 12 } else { 10 });
     let inner = render_modal_shell(
         frame,
         popup,
@@ -1091,7 +1131,8 @@ fn render_dns_query_modal(
     if let Some(err) = error {
         frame.render_widget(
             Paragraph::new(Span::styled(format!(" {err}"), theme::status_error_style()))
-                .style(theme::modal_style()),
+                .style(theme::modal_style())
+                .wrap(Wrap { trim: false }),
             chunks[5],
         );
     }
@@ -1106,142 +1147,12 @@ fn render_dns_query_modal(
     );
 }
 
-fn render_edit_port_modal(
-    frame: &mut Frame<'_>,
-    full_area: Rect,
-    value: &str,
-    error: Option<&str>,
-    lang: UiLanguage,
-    hit_map: &mut HitMap,
-) {
-    let popup = centered_rect(full_area, 50, 10);
-    let inner = render_modal_shell(
-        frame,
-        popup,
-        t(lang, "编辑混合端口 (mixed-port)", "Edit mixed-port"),
-        theme::colors().accent,
-        hit_map,
-    );
-    if inner.height < 4 || inner.width < 12 {
-        return;
-    }
-
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(1),
-            Constraint::Length(1),
-            Constraint::Min(1),
-            Constraint::Length(1),
-        ])
-        .split(inner);
-
-    frame.render_widget(
-        Paragraph::new(Span::styled(
-            t(lang, "端口号 (0..65535)", "Port (0..65535)"),
-            theme::secondary_text_style(),
-        ))
-        .style(theme::modal_style()),
-        chunks[0],
-    );
-    frame.render_widget(
-        Paragraph::new(Span::styled(
-            format!(" {value}_"),
-            theme::active_tint_style(),
-        ))
-        .style(theme::active_tint_style()),
-        chunks[1],
-    );
-
-    if let Some(err) = error {
-        frame.render_widget(
-            Paragraph::new(Span::styled(format!(" {err}"), theme::status_error_style()))
-                .style(theme::modal_style()),
-            chunks[2],
-        );
-    }
-
-    render_cancel_confirm_buttons(
-        frame,
-        chunks[3],
-        &format!("[ {} (Esc) ]", t(lang, "取消", "Cancel")),
-        &format!("[ {} (Enter) ]", t(lang, "保存", "Save")),
-        true,
-        hit_map,
-    );
-}
-
-fn render_edit_update_interval_modal(
-    frame: &mut Frame<'_>,
-    full_area: Rect,
-    value: &str,
-    error: Option<&str>,
-    lang: UiLanguage,
-    hit_map: &mut HitMap,
-) {
-    let popup = centered_rect(full_area, 54, 10);
-    let inner = render_modal_shell(
-        frame,
-        popup,
-        t(
-            lang,
-            "自定义订阅自动更新间隔",
-            "Custom Subscription Auto-Update Interval",
-        ),
-        theme::colors().accent,
-        hit_map,
-    );
-    if inner.height < 4 || inner.width < 12 {
-        return;
-    }
-
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(1),
-            Constraint::Length(1),
-            Constraint::Min(1),
-            Constraint::Length(1),
-        ])
-        .split(inner);
-
-    frame.render_widget(
-        Paragraph::new(Span::styled(
-            t(
-                lang,
-                "间隔小时数 (0..720，0 表示关闭自动更新)",
-                "Interval in hours (0..720, 0 = off)",
-            ),
-            theme::secondary_text_style(),
-        ))
-        .style(theme::modal_style()),
-        chunks[0],
-    );
-    frame.render_widget(
-        Paragraph::new(Span::styled(
-            format!(" {value}_"),
-            theme::active_tint_style(),
-        ))
-        .style(theme::active_tint_style()),
-        chunks[1],
-    );
-
-    if let Some(err) = error {
-        frame.render_widget(
-            Paragraph::new(Span::styled(format!(" {err}"), theme::status_error_style()))
-                .style(theme::modal_style()),
-            chunks[2],
-        );
-    }
-
-    render_cancel_confirm_buttons(
-        frame,
-        chunks[3],
-        &format!("[ {} (Esc) ]", t(lang, "取消", "Cancel")),
-        &format!("[ {} (Enter) ]", t(lang, "保存", "Save")),
-        true,
-        hit_map,
-    );
+/// 60 列终端也为中英文按钮预留完整一行，大屏上的单字段表单不随窗口无限拉宽。
+pub(crate) fn form_rect(area: Rect, height: u16) -> Rect {
+    let mut popup = centered_rect(area, 92, height);
+    popup.width = popup.width.min(80);
+    popup.x = area.x + area.width.saturating_sub(popup.width) / 2;
+    popup
 }
 
 pub(crate) fn render_input_box(
@@ -1258,9 +1169,21 @@ pub(crate) fn render_input_box(
         theme::inner_card_style()
     };
     let text = if focused {
-        format!(" {value}_")
+        let tail = theme::input_tail(value, usize::from(rect.width.saturating_sub(2)));
+        let marker = if tail.len() < value.len() { "‹" } else { " " };
+        format!("{marker}{tail}_")
     } else {
-        format!(" {value}")
+        let source = matches!(
+            target,
+            MouseTarget::ImportSourceInput
+                | MouseTarget::EditProfileInput(crate::action::EditProfileField::SourceUrl)
+        );
+        let display = if source && value.contains("://") {
+            theme::redact_source_url(value)
+        } else {
+            theme::truncate_display(value, usize::from(rect.width.saturating_sub(1)))
+        };
+        format!(" {display}")
     };
     frame.render_widget(Paragraph::new(text).style(style), rect);
     hit_map.register(rect, target);
@@ -1372,28 +1295,52 @@ fn render_text_detail(
     title: &str,
     body: &str,
     scroll: usize,
+    lang: UiLanguage,
     hit_map: &mut HitMap,
 ) -> usize {
-    let inner = render_modal_shell(
-        frame,
-        centered_rect(area, 84, 24),
-        title,
-        theme::colors().accent,
-        hit_map,
-    );
-    hit_map.register(inner, MouseTarget::ModalScrollable);
+    let percent = if area.width < 95 { 92 } else { 84 };
+    let width = centered_rect(area, percent, 8).width.saturating_sub(5);
     let text = Paragraph::new(body)
         .wrap(Wrap { trim: false })
         .style(theme::modal_style());
-    let max = text
-        .line_count(inner.width)
-        .saturating_sub(inner.height as usize);
+    let lines = text.line_count(width);
+    let height = (lines.min(usize::from(area.height)) as u16)
+        .saturating_add(5)
+        .max(7);
+    let popup = centered_rect(area, percent, height);
+    let inner = render_modal_shell(frame, popup, title, theme::colors().accent, hit_map);
+    if inner.width < 8 || inner.height < 2 {
+        return 0;
+    }
+    let [mut content, footer] =
+        Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(inner);
+    if popup.height < 10 && usize::from(content.height) > lines + 1 {
+        content.y += 1;
+        content.height -= 1;
+    }
+    hit_map.register(content, MouseTarget::ModalScrollable);
+    let offset = scroll
+        .min(lines.saturating_sub(usize::from(content.height)))
+        .min(u16::MAX as usize);
+    frame.render_widget(text.scroll((offset as u16, 0)), content);
+    let label = format!("[ {} (Esc) ]", t(lang, "关闭", "Close"));
+    let width = (theme::display_width(&label) as u16).min(footer.width);
+    if lines > usize::from(content.height) {
+        let hint = format!("↑↓ {} / {lines}", offset + 1);
+        frame.render_widget(
+            Paragraph::new(hint).style(theme::muted_style()),
+            Rect::new(footer.x, footer.y, footer.width - width, 1),
+        );
+    }
+    let button = Rect::new(footer.right() - width, footer.y, width, 1);
     frame.render_widget(
-        text.scroll((scroll.min(max).min(u16::MAX as usize) as u16, 0)),
-        inner,
+        Paragraph::new(label).style(theme::pill_accent_style()),
+        button,
     );
-    scroll.min(max)
+    hit_map.register(button, MouseTarget::ModalCancel);
+    offset
 }
+
 fn render_traffic_rank_detail_modal(
     frame: &mut Frame<'_>,
     full_area: Rect,
@@ -1717,57 +1664,51 @@ pub(crate) fn render_cancel_confirm_buttons(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn render_simple_input_modal(
+pub(crate) fn render_simple_input_modal(
     frame: &mut Frame<'_>,
     full_area: Rect,
     title: &str,
     hint: &str,
     value: &str,
     error: Option<&str>,
+    submit: &str,
     lang: UiLanguage,
     hit_map: &mut HitMap,
 ) {
-    let popup = centered_rect(full_area, 64, 11);
-    let inner = render_modal_shell(frame, popup, title, theme::colors().accent, hit_map);
+    let width = form_rect(full_area, 8).width.saturating_sub(5);
+    let hint = Paragraph::new(hint)
+        .style(theme::secondary_text_style())
+        .wrap(Wrap { trim: false });
+    let hint_height = hint.line_count(width).clamp(1, 3) as u16;
+    let warning = Paragraph::new(error.unwrap_or_default())
+        .style(theme::status_error_style())
+        .wrap(Wrap { trim: false });
+    let feedback_height = warning.line_count(width).clamp(1, 4) as u16;
+    let height = hint_height + feedback_height + 5;
+    let popup = form_rect(full_area, height);
+    let mut inner = render_modal_shell(frame, popup, title, theme::colors().accent, hit_map);
+    if popup.height < 10 && inner.height >= 5 {
+        inner.y += 1;
+        inner.height -= 1;
+    }
     if inner.height < 4 || inner.width < 14 {
         return;
     }
-
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(1),
-            Constraint::Length(1),
-            Constraint::Min(1),
-            Constraint::Length(1),
-        ])
-        .split(inner);
-
-    frame.render_widget(
-        Paragraph::new(Span::styled(hint, theme::secondary_text_style()))
-            .style(theme::modal_style()),
-        chunks[0],
-    );
-    render_input_box(
-        frame,
-        chunks[1],
-        value,
-        true,
-        MouseTarget::ModalBody,
-        hit_map,
-    );
-    if let Some(err) = error {
-        frame.render_widget(
-            Paragraph::new(Span::styled(format!(" {err}"), theme::status_error_style()))
-                .style(theme::modal_style()),
-            chunks[2],
-        );
-    }
+    let [hint_area, input, feedback, buttons] = Layout::vertical([
+        Constraint::Length(hint_height),
+        Constraint::Length(1),
+        Constraint::Min(1),
+        Constraint::Length(1),
+    ])
+    .areas(inner);
+    frame.render_widget(hint, hint_area);
+    render_input_box(frame, input, value, true, MouseTarget::ModalBody, hit_map);
+    frame.render_widget(warning, feedback);
     render_cancel_confirm_buttons(
         frame,
-        chunks[3],
+        buttons,
         &format!("[ {} (Esc) ]", t(lang, "取消", "Cancel")),
-        &format!("[ {} (Enter) ]", t(lang, "确定", "Confirm")),
+        &format!("[ {submit} (Enter) ]"),
         true,
         hit_map,
     );

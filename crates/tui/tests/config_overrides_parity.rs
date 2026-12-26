@@ -397,3 +397,76 @@ fn late_documents_and_failed_writes_cannot_replace_an_editor_or_its_base() {
     assert!(app.modal.is_none());
     assert!(app.tools.config_overrides_dirty);
 }
+
+#[test]
+fn dialog_fields_and_preview_endpoints_stay_visible_on_resize() {
+    use cordtui_domain::ProfilePreview;
+    use cordtui_tui::action::{ImportField, OverrideField};
+    for lang in [UiLanguage::ZhCn, UiLanguage::EnUs] {
+        let mut state = AppState::new(
+            &TuiConfig::default(),
+            true,
+            BackendCapabilities::daemon_native(),
+        );
+        state.language = lang;
+        for (w, h) in [
+            (60, 20),
+            (80, 24),
+            (100, 30),
+            (120, 36),
+            (140, 42),
+            (160, 45),
+            (200, 55),
+        ] {
+            state.modal = Some(ModalState::EditConfigOverride {
+                field: OverrideField::GenGlobalUa,
+                value: "文abc".repeat(100) + "Tail",
+                error: Some("Try again".into()),
+            });
+            let (frame, hits) = render_to_string(&mut state, w, h);
+            assert!(frame.contains("Tail_") && frame.contains("Try again"));
+            let cancel = hits.center_of(&MouseTarget::ModalCancel).unwrap();
+            let confirm = hits.center_of(&MouseTarget::ModalConfirm).unwrap();
+            assert!(cancel.0 < confirm.0 && cancel.1 == confirm.1);
+
+            state.modal = Some(ModalState::ImportProfile {
+                name: "example".into(),
+                source: "https://example.com/private/demo".into(),
+                focus: ImportField::Name,
+                prefer_local_file: false,
+                error: None,
+            });
+            let (frame, _) = render_to_string(&mut state, w, h);
+            assert!(!frame.contains("private/demo"));
+            state.reduce(Action::ModalSwitchField);
+            let (frame, _) = render_to_string(&mut state, w, h);
+            assert!(frame.contains("private/demo_"));
+
+            state.modal = Some(ModalState::ProfilePreview {
+                preview: ProfilePreview {
+                    id: "a".into(),
+                    name: "example".into(),
+                    merged_yaml: (0..300).map(|i| format!("# row-{i}\n")).collect(),
+                    line_count: 300,
+                    byte_len: 4000,
+                    truncated: false,
+                },
+                scroll: 0,
+            });
+            state.reduce(Action::JumpBottom);
+            let (frame, hits) = render_to_string(&mut state, w, h);
+            assert!(frame.contains("# row-299"));
+            assert!(hits.center_of(&MouseTarget::ModalCancel).is_some());
+            state.reduce(Action::MoveUp);
+            let (frame, _) = render_to_string(&mut state, w, h);
+            assert!(frame.contains("# row-298") && !frame.contains("# row-299"));
+            state.reduce(Action::ModalCancel);
+            state.general.mixed_port = 7890;
+            state.reduce(Action::CopyEnv);
+            let (frame, hits) = render_to_string(&mut state, w, h);
+            assert!(frame.contains("export all_proxy="));
+            let (_, close) = hits.center_of(&MouseTarget::ModalCancel).unwrap();
+            assert!(close <= (h / 2) + 3);
+        }
+    }
+}

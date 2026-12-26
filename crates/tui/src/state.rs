@@ -1173,7 +1173,7 @@ impl AppState {
                     );
                     self.modal = Some(ModalState::RuleSetPreview {
                         preview: cordtui_domain::RuleSetPreview {
-                            provider_name: "copyEnv".into(),
+                            provider_name: t(lang, "代理环境变量", "Proxy environment").into(),
                             total_lines: 3,
                             text,
                             ..Default::default()

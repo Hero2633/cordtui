@@ -1237,14 +1237,6 @@ pub fn render_edit_field_modal(
     lang: UiLanguage,
     hit_map: &mut HitMap,
 ) {
-    let width = 64u16.min(full_area.width.saturating_sub(4)).max(32);
-    let height = if error.is_some() { 10u16 } else { 9u16 }.min(full_area.height);
-    let area = centered_rect(full_area, width, height);
-
-    frame.render_widget(Clear, area);
-    frame.render_widget(Block::default().style(theme::modal_style()), area);
-    hit_map.register(area, MouseTarget::ModalBody);
-
     let (title, hint) = match field {
         TailnetSettingField::Hostname => (
             t(lang, "编辑设备名称 (hostname)", "Edit Hostname"),
@@ -1322,69 +1314,17 @@ pub fn render_edit_field_modal(
         value.to_owned()
     };
 
-    let inner = Rect::new(
-        area.x.saturating_add(2),
-        area.y.saturating_add(1),
-        area.width.saturating_sub(4),
-        area.height.saturating_sub(2),
+    super::modals::render_simple_input_modal(
+        frame,
+        full_area,
+        title,
+        hint,
+        &display_val,
+        error,
+        t(lang, "保存", "Save"),
+        lang,
+        hit_map,
     );
-    if inner.height < 5 || inner.width < 10 {
-        return;
-    }
-
-    frame.render_widget(
-        Paragraph::new(Span::styled(title, theme::heading_style())).style(theme::modal_style()),
-        Rect::new(inner.x, inner.y, inner.width, 1),
-    );
-    frame.render_widget(
-        Paragraph::new(Span::styled(
-            theme::truncate_display(hint, usize::from(inner.width)),
-            theme::muted_style(),
-        ))
-        .style(theme::modal_style()),
-        Rect::new(inner.x, inner.y + 1, inner.width, 1),
-    );
-
-    let input_rect = Rect::new(inner.x, inner.y + 3, inner.width, 1);
-    frame.render_widget(
-        Block::default().style(Style::default().bg(theme::colors().bg_card_inner)),
-        input_rect,
-    );
-    frame.render_widget(
-        Paragraph::new(Span::styled(
-            format!(" {display_val}_"),
-            Style::default()
-                .fg(theme::colors().text_primary)
-                .bg(theme::colors().bg_card_inner),
-        )),
-        input_rect,
-    );
-
-    if let Some(err) = error {
-        frame.render_widget(
-            Paragraph::new(Span::styled(
-                theme::truncate_display(err, usize::from(inner.width)),
-                theme::status_error_style(),
-            ))
-            .style(theme::modal_style()),
-            Rect::new(inner.x, inner.y + 5, inner.width, 1),
-        );
-    }
-
-    let btn_row = Rect::new(inner.x, inner.y + inner.height - 1, inner.width, 1);
-    let pills = [
-        HeaderPill {
-            label: format!("[ Esc {} ]", t(lang, "取消", "Cancel")),
-            style: theme::pill_subtle_style(),
-            target: MouseTarget::ModalCancel,
-        },
-        HeaderPill {
-            label: format!("[ Enter {} ]", t(lang, "保存", "Save")),
-            style: theme::pill_accent_style(),
-            target: MouseTarget::ModalConfirm,
-        },
-    ];
-    render_pills_right(frame, btn_row, &pills, hit_map);
 }
 
 /// 弹窗：完整登录链接展示（无剪贴板环境直接提供可划选复制文本与重试入口）。

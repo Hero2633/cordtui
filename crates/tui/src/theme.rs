@@ -583,11 +583,13 @@ pub fn display_width(text: &str) -> usize {
 
 /// 单行编辑始终保留插入点前的字符，避免在双宽字符中间截断。
 pub(crate) fn input_tail(text: &str, width: usize) -> String {
+    use unicode_segmentation::UnicodeSegmentation;
+    use unicode_width::UnicodeWidthStr;
     let mut used = 0;
-    for (pos, ch) in text.char_indices().rev() {
-        used += char_display_width(ch);
+    for (pos, cluster) in text.grapheme_indices(true).rev() {
+        used += cluster.width();
         if used > width {
-            return text[pos + ch.len_utf8()..].to_owned();
+            return text[pos + cluster.len()..].to_owned();
         }
     }
     text.to_owned()
@@ -711,6 +713,14 @@ mod tests {
         assert_eq!(display_width(&pad_left_display("目标地址", 28)), 28);
         assert_eq!(display_width(&pad_right_display("下载", 9)), 9);
         assert_eq!(display_width(&pad_left_display("HOST", 28)), 28);
+    }
+
+    #[test]
+    fn scrolled_inputs_keep_clusters_intact() {
+        assert_eq!(input_tail("word界a", 2), "a");
+        assert_eq!(input_tail("word界a", 3), "界a");
+        assert_eq!(input_tail("worda\u{301}界", 3), "a\u{301}界");
+        assert_eq!(input_tail("word🧑‍💻", 2), "🧑‍💻");
     }
 
     #[test]
