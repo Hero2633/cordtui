@@ -58,6 +58,54 @@ pub enum NodeMatch {
     Missing,
 }
 
+impl NodeBinding {
+    pub fn new(source_id: String, upstream: String) -> Self {
+        Self {
+            source_id,
+            upstream,
+            enabled: true,
+            status: NodeMatch::Pending,
+        }
+    }
+}
+
+/// 只包含显示所需的名称与标识。完整订阅地址和节点参数留在守护进程。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeSource {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeSourcePage {
+    pub sources: Vec<NodeSource>,
+    pub nodes: Vec<String>,
+    pub offset: usize,
+    pub total: usize,
+}
+
+/// 预览也使用同一视图。新增和移除在明确保存前仅存在于草稿中。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeSyncView {
+    pub id: String,
+    pub local_nodes: Vec<String>,
+    pub version: String,
+    pub sync: NodeSync,
+    pub suggested: Vec<String>,
+    pub unlinked: Vec<String>,
+}
+
+impl NodeSyncView {
+    pub fn edit_binding(&mut self, local: &str, choice: Option<NodeBinding>) {
+        self.suggested.retain(|name| name != local);
+        if let Some(binding) = choice {
+            self.sync.bindings.insert(local.to_owned(), binding);
+        } else {
+            self.sync.bindings.remove(local);
+        }
+    }
+}
+
 /// 可选 Age 私钥更新意图，自定义 `Debug` 确保密钥永远不会进入日志。
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "mode", content = "value", rename_all = "snake_case")]

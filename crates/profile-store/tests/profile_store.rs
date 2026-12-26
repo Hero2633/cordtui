@@ -1499,3 +1499,110 @@ async fn subscription_failure_does_not_echo_url_headers_or_response() {
     assert!(!format!("{err:?}").contains("private-path"));
     assert!(store.list_profiles().await.expect("index").is_empty());
 }
+
+#[tokio::test]
+async fn node_sync_preview_is_exact_read_only_and_never_moves_existing_bindings() {
+    let dir = TestDir::new("sync-preview");
+    let store = make_store(&dir, "unused".into());
+    let records = serde_json::json!([
+        {"id":"a","active":false,"name":"A","source_url":"https://example.com/feed"},
+        {"id":"b","active":false,"name":"B","source_url":"https://example.com/feed2"},
+        {"id":"local","active":true,"name":"Local","node_sync":{
+            "enabled":true,"sources":["a"],
+            "bindings":{"fixed":{"source_id":"a","upstream":"manual","enabled":false,"status":"matched"}}
+        }}
+    ]);
+    let index = dir.write_file("config/profiles.json", &records.to_string());
+    dir.write_file(
+        "config/sources/a.yaml",
+        "proxies: [{name: 港 🚀}, {name: fixed}, {name: manual}]\n",
+    );
+    let b = dir.write_file("config/sources/b.yaml",
+        "proxies: [{name: 港 🚀, server: example.com}, {name: 'Node'}, {name: fixed}, {name: 港 🚀}]\n");
+    let yaml = "proxies: [{name: '港 🚀'}, {name: NODE}, {name: 'Node '}, {name: fixed}, {name: local}]\nproxy-groups: [{name: Node}]\n";
+    let local = dir.write_file("config/sources/local.yaml", yaml);
+    let list = store
+        .node_sync_sources(Some("b".into()), 1, 2)
+        .await
+        .expect("names");
+    assert_eq!(list.nodes, ["fixed", "港 🚀"]);
+    assert_eq!(list.total, 3);
+    assert!(
+        !serde_json::to_string(&list)
+            .expect("page")
+            .contains("example.com")
+    );
+    assert!(
+        store
+            .node_sync_sources(Some("local".into()), 0, 10)
+            .await
+            .is_err()
+    );
+    assert!(store.node_sync_view("b", None).await.is_err());
+    assert!(
+        store
+            .node_sync_view("local", Some(vec!["a".into(), "a".into()]))
+            .await
+            .is_err()
+    );
+    let mut preview = store
+        .node_sync_view("local", Some(vec!["a".into(), "b".into()]))
+        .await
+        .expect("preview");
+    assert_eq!(preview.suggested, ["港 🚀"]);
+    assert_eq!(preview.sync.bindings["港 🚀"].source_id, "b");
+    assert_eq!(preview.sync.bindings["fixed"].upstream, "manual");
+    assert!(!preview.sync.bindings["fixed"].enabled);
+    preview.edit_binding("港 🚀", None);
+    preview.edit_binding(
+        "local",
+        Some(cordtui_domain::NodeBinding::new(
+            "a".into(),
+            "manual".into(),
+        )),
+    );
+    assert_eq!(preview.sync.bindings["local"].upstream, "manual");
+    assert!(preview.suggested.is_empty());
+    assert_eq!(
+        store
+            .node_sync_view("local", None)
+            .await
+            .expect("get")
+            .sync
+            .bindings
+            .len(),
+        1
+    );
+    let reverse = store
+        .node_sync_view("local", Some(vec!["b".into(), "a".into()]))
+        .await
+        .expect("preview");
+    assert_eq!(reverse.sync.bindings["港 🚀"].source_id, "a");
+    assert_ne!(preview.version, reverse.version);
+    let remove = store
+        .node_sync_view("local", Some(vec!["b".into()]))
+        .await
+        .expect("remove");
+    assert_eq!(remove.unlinked, ["fixed"]);
+    assert!(!remove.sync.bindings.contains_key("fixed"));
+    assert_eq!(
+        fs::read_to_string(index).expect("index"),
+        records.to_string()
+    );
+    assert_eq!(fs::read_to_string(&local).expect("yaml"), yaml);
+    fs::write(b, "proxies: [{name: changed}]").expect("modify");
+    let newer = store
+        .node_sync_view("local", Some(vec!["b".into()]))
+        .await
+        .expect("refresh");
+    assert_ne!(newer.version, remove.version);
+    fs::write(local, "proxies: [{name: A}, {name: A}]").expect("duplicate");
+    assert!(
+        store
+            .node_sync_view("local", None)
+            .await
+            .expect_err("duplicate")
+            .to_string()
+            .contains("Duplicate local")
+    );
+}

@@ -1,8 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::StoredProfileRecord;
+use cordtui_domain::{BackendError, NodeBinding, NodeSource, NodeSourcePage, NodeSyncView};
+use serde_yaml_ng::Value;
+
+use super::{FileProfileStore, StoredProfileRecord};
 use crate::ProfileStoreError;
 use crate::fs_ops::validate_profile_id;
+use crate::fs_ops::{compute_sha256_hex, read_optional_string_no_symlink};
+use crate::merge::validate_profile_yaml;
 
 fn invalid(message: &str) -> ProfileStoreError {
     ProfileStoreError::InvalidInput {
@@ -86,6 +91,210 @@ pub(crate) fn repair_restored_index(
         ));
     }
     Ok(())
+}
+
+fn nodes(doc: &Value) -> Result<&[Value], ProfileStoreError> {
+    match doc.get("proxies") {
+        None | Some(Value::Null) => Ok(&[]),
+        Some(Value::Sequence(items)) => Ok(items),
+        _ => Err(invalid("Static proxies must be a list")),
+    }
+}
+
+fn node_name(item: &Value) -> Result<&str, ProfileStoreError> {
+    item.get("name")
+        .and_then(Value::as_str)
+        .filter(|n| valid_name(n))
+        .ok_or_else(|| invalid("A static proxy needs a valid text name"))
+}
+
+fn node_names(doc: &Value, local: bool) -> Result<Vec<String>, ProfileStoreError> {
+    let mut seen = BTreeSet::new();
+    let mut names = Vec::new();
+    // 上游列表倒序去重再翻转，保留最后一条定义的原始位置。
+    for node in nodes(doc)?.iter().rev() {
+        let name = node_name(node)?;
+        if seen.insert(name) {
+            names.push(name.to_owned());
+        } else if local {
+            return Err(invalid(
+                "Duplicate local node name. Rename duplicates before syncing",
+            ));
+        }
+    }
+    names.reverse();
+    Ok(names)
+}
+
+fn parse_managed(raw: &str) -> Result<Value, ProfileStoreError> {
+    validate_profile_yaml(raw, None)
+        .map_err(|_| invalid("Invalid managed YAML. Check the profile before syncing"))
+}
+
+fn local_record<'a>(
+    records: &'a [StoredProfileRecord],
+    id: &str,
+) -> Result<&'a StoredProfileRecord, ProfileStoreError> {
+    records
+        .iter()
+        .find(|r| r.id == id && r.source_url.is_none())
+        .ok_or_else(|| invalid("Node sync requires an existing local profile"))
+}
+
+fn remote_record<'a>(
+    records: &'a [StoredProfileRecord],
+    id: &str,
+) -> Result<&'a StoredProfileRecord, ProfileStoreError> {
+    records
+        .iter()
+        .find(|r| r.id == id && r.source_url.is_some())
+        .ok_or_else(|| invalid("Choose an existing remote subscription"))
+}
+
+fn bounded<T: serde::Serialize>(response: T) -> Result<T, ProfileStoreError> {
+    // 为 ctl.sock 的 64 MiB 帧预留封装和操作结果空间。
+    if serde_json::to_vec(&response)
+        .map_err(|_| invalid("Invalid node sync response"))?
+        .len()
+        > 32 * 1024 * 1024
+    {
+        return Err(invalid(
+            "Too many node names to display. Split the profile before syncing",
+        ));
+    }
+    Ok(response)
+}
+
+impl FileProfileStore {
+    fn managed_yaml(&self, id: &str) -> Result<String, ProfileStoreError> {
+        read_optional_string_no_symlink(&self.paths().state_dir, &self.source_path(id)?)?
+            .ok_or_else(|| invalid("Managed profile missing. Update the source and retry"))
+    }
+
+    pub async fn node_sync_sources(
+        &self,
+        source: Option<String>,
+        offset: usize,
+        limit: usize,
+    ) -> Result<NodeSourcePage, BackendError> {
+        let _guard = self.inner.io_lock.lock().await;
+        let records = self.read_records_unlocked().await?;
+        let store = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let sources = records
+                .iter()
+                .filter(|r| r.source_url.is_some())
+                .map(|r| NodeSource {
+                    id: r.id.clone(),
+                    name: r.name.clone(),
+                })
+                .collect();
+            let names = match source {
+                None => vec![],
+                Some(id) => {
+                    remote_record(&records, &id)?;
+                    node_names(&parse_managed(&store.managed_yaml(&id)?)?, false)?
+                }
+            };
+            let total = names.len();
+            let nodes = names
+                .into_iter()
+                .skip(offset)
+                .take(limit.clamp(1, 512))
+                .collect();
+            bounded(NodeSourcePage {
+                sources,
+                nodes,
+                offset,
+                total,
+            })
+        })
+        .await
+        .map_err(|_| invalid("Cannot read node sync sources"))?
+        .map_err(Into::into)
+    }
+
+    pub async fn node_sync_view(
+        &self,
+        id: &str,
+        preview: Option<Vec<String>>,
+    ) -> Result<NodeSyncView, BackendError> {
+        let _guard = self.inner.io_lock.lock().await;
+        let records = self.read_records_unlocked().await?;
+        let (store, id) = (self.clone(), id.to_owned());
+        tokio::task::spawn_blocking(move || store.view_sync(&records, &id, preview))
+            .await
+            .map_err(|_| invalid("Cannot load node sync preview"))?
+            .map_err(Into::into)
+    }
+
+    fn view_sync(
+        &self,
+        records: &[StoredProfileRecord],
+        id: &str,
+        preview: Option<Vec<String>>,
+    ) -> Result<NodeSyncView, ProfileStoreError> {
+        let target = local_record(records, id)?;
+        let raw = self.managed_yaml(id)?;
+        let local_nodes = node_names(&parse_managed(&raw)?, true)?;
+        let mut sync = target.node_sync.clone().unwrap_or_default();
+        let suggest = preview.is_some();
+        if let Some(ids) = preview {
+            sync.sources = ids;
+        }
+        let mut inputs = vec![fingerprint(target, &raw)?];
+        let mut selected = BTreeSet::new();
+        let mut matches = BTreeMap::new();
+        for source in &sync.sources {
+            if !selected.insert(source.as_str()) {
+                return Err(invalid("Choose each source only once"));
+            }
+            let remote = remote_record(records, source)?;
+            let yaml = self.managed_yaml(source)?;
+            inputs.push(fingerprint(remote, &yaml)?);
+            if suggest {
+                for name in node_names(&parse_managed(&yaml)?, false)? {
+                    matches.insert(name, source);
+                }
+            }
+        }
+        let mut suggested = Vec::new();
+        if suggest {
+            for name in &local_nodes {
+                if !sync.bindings.contains_key(name)
+                    && let Some(source) = matches.get(name)
+                {
+                    sync.bindings.insert(
+                        name.clone(),
+                        NodeBinding::new((*source).clone(), name.clone()),
+                    );
+                    suggested.push(name.clone());
+                }
+            }
+        }
+        // 移除已用来源只解除受影响关联，不在同一预览下悄悄改投其他同名来源。
+        let mut unlinked = Vec::new();
+        sync.bindings.retain(|local, binding| {
+            let keep = selected.contains(binding.source_id.as_str());
+            if !keep {
+                unlinked.push(local.clone());
+            }
+            keep
+        });
+        bounded(NodeSyncView {
+            id: id.into(),
+            local_nodes,
+            version: compute_sha256_hex(inputs.concat().as_bytes()),
+            sync,
+            suggested,
+            unlinked,
+        })
+    }
+}
+
+fn fingerprint(record: &StoredProfileRecord, yaml: &str) -> Result<String, ProfileStoreError> {
+    let metadata = serde_json::to_vec(record).map_err(|_| invalid("Invalid profile record"))?;
+    Ok(compute_sha256_hex(&metadata) + &compute_sha256_hex(yaml.as_bytes()))
 }
 
 #[cfg(test)]

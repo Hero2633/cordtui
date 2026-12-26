@@ -33,8 +33,9 @@ pub use mock::{
 };
 pub use model::*;
 pub use profile::{
-    AgeKeyPatch, NodeBinding, NodeMatch, NodeSync, ProfileEntry, ProfileExportResult, ProfilePatch,
-    ProfilePreview, ProfileStore, ProfileValidationReport, ValidationWarning,
+    AgeKeyPatch, NodeBinding, NodeMatch, NodeSource, NodeSourcePage, NodeSync, NodeSyncView,
+    ProfileEntry, ProfileExportResult, ProfilePatch, ProfilePreview, ProfileStore,
+    ProfileValidationReport, ValidationWarning,
 };
 pub use stats::*;
 pub use sysproxy::{SystemProxyController, SystemProxyStatus};
