@@ -36,7 +36,21 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map: 
         ToolsSubpage::Dns => render_dns(frame, area, state, hit_map),
         ToolsSubpage::Logs => render_logs(frame, area, state, hit_map),
         ToolsSubpage::Tailscale => render_tailscale(frame, area, state, hit_map),
-        ToolsSubpage::Mitm => render_mitm(frame, area, state, hit_map),
+        ToolsSubpage::MitmCapture => {
+            crate::views::mitm::render_capture(frame, area, state, hit_map);
+        }
+        ToolsSubpage::MitmCertificate => {
+            crate::views::mitm::render_certificate(frame, area, state, hit_map);
+        }
+        ToolsSubpage::MitmModules => {
+            crate::views::mitm::render_modules(frame, area, state, hit_map);
+        }
+        ToolsSubpage::MitmHostnames => {
+            crate::views::mitm::render_hostnames(frame, area, state, hit_map);
+        }
+        ToolsSubpage::MitmOptions => {
+            crate::views::mitm::render_options(frame, area, state, hit_map);
+        }
         ToolsSubpage::Theme => render_theme_info(frame, area, state),
         ToolsSubpage::Keybindings => render_keybindings(frame, area, state, hit_map),
         ToolsSubpage::Backup => render_backup(frame, area, state, hit_map),
@@ -426,7 +440,39 @@ fn render_menu_item_row(
                 Style::default().fg(color).bg(bg),
             );
         }
-        7..=9 => {
+        7 => {
+            let txt = if state.capabilities.supports_mitm {
+                format!("{} {}", state.mitm_modules.len(), icons::CHEVRON_RIGHT)
+            } else {
+                format!("{} {}", t(lang, "未启用", "Disabled"), icons::CHEVRON_RIGHT)
+            };
+            render_right_text(
+                frame,
+                row_rect,
+                right_edge,
+                &txt,
+                Style::default().fg(theme::TEXT_MUTED).bg(bg),
+            );
+        }
+        8 => {
+            let txt = if state.capabilities.supports_mitm {
+                format!(
+                    "{} {}",
+                    state.mitm_config.hostname.len(),
+                    icons::CHEVRON_RIGHT
+                )
+            } else {
+                format!("{} {}", t(lang, "未启用", "Disabled"), icons::CHEVRON_RIGHT)
+            };
+            render_right_text(
+                frame,
+                row_rect,
+                right_edge,
+                &txt,
+                Style::default().fg(theme::TEXT_MUTED).bg(bg),
+            );
+        }
+        9 => {
             let txt = if state.capabilities.supports_mitm {
                 format!("{} {}", t(lang, "已就绪", "Ready"), icons::CHEVRON_RIGHT)
             } else {
@@ -1696,327 +1742,6 @@ fn render_tailscale(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit
                 Rect::new(cx, row_rect.y + 1, cw, 1),
             );
         }
-    }
-}
-
-/// 二级子页 6：MITM 抓包控制、CA 证书与近期 HTTP 会话（若当前内核未启用此功能则展示中性说明）
-fn render_mitm(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map: &mut HitMap) {
-    let lang = state.language;
-    if !state.capabilities.supports_mitm {
-        let block = theme::card_block();
-        let inner = block.inner(area);
-        frame.render_widget(block, area);
-        if inner.height == 0 || inner.width == 0 {
-            return;
-        }
-        let lines = vec![
-            Line::from(Span::styled(
-                format!(
-                    "{} {}",
-                    icons::DOT_SOLID,
-                    t(
-                        lang,
-                        "当前内核未启用此功能",
-                        "This feature is not enabled in the current core"
-                    )
-                ),
-                theme::status_warn_style(),
-            )),
-            Line::from(""),
-            Line::from(t(
-                lang,
-                "保留入口项：HTTPS 解密 / 证书 / 模块 / 主机名 / 选项。",
-                "Preserved entries: HTTPS Decrypt / Certificate / Modules / Hostnames / Options.",
-            )),
-            Line::from(t(
-                lang,
-                "当前连接的 Concord 内核未启用 MITM 能力；您仍可在「请求」页实时查看连接分流、热点主机与 DNS 解析，或在「运行日志」排障。",
-                "MITM is not enabled in the current core. You can still inspect connections, hot hosts, DNS queries, and Logs.",
-            )),
-        ];
-        frame.render_widget(
-            Paragraph::new(lines)
-                .style(theme::card_style())
-                .wrap(Wrap { trim: false }),
-            inner,
-        );
-        return;
-    }
-
-    let top_h = if area.height >= 14 { 6 } else { 4 };
-    let sections = Layout::default()
-        .direction(Direction::Vertical)
-        .spacing(1)
-        .constraints([Constraint::Length(top_h), Constraint::Min(3)])
-        .split(area);
-
-    // 上半区：捕获开关 + 统计 + CA 证书状态与生成按钮
-    let top_block = theme::card_block();
-    let top_inner = top_block.inner(sections[0]);
-    frame.render_widget(top_block, sections[0]);
-
-    let status = state.mitm_status.clone().unwrap_or_default();
-    if top_inner.height > 0 && top_inner.width > 0 {
-        let w = usize::from(top_inner.width);
-
-        // 行 1：抓包开关按钮 + 总/失败统计
-        let toggle_pill = theme::toggle_pill_span(status.capture_enabled);
-        let toggle_w =
-            (theme::display_width(toggle_pill.content.as_ref()) as u16).min(top_inner.width);
-        if top_inner.width > toggle_w + 10 {
-            let toggle_rect = Rect::new(
-                top_inner.x + top_inner.width - toggle_w,
-                top_inner.y,
-                toggle_w,
-                1,
-            );
-            frame.render_widget(Paragraph::new(toggle_pill), toggle_rect);
-            hit_map.register(toggle_rect, MouseTarget::ToolsMitmToggleCaptureButton);
-        }
-        let stats_str = match lang {
-            UiLanguage::ZhCn => format!(
-                "MITM 抓包  {}  总计 {}  失败 {}",
-                icons::PIPE,
-                status.total_exchanges,
-                status.failed_exchanges
-            ),
-            UiLanguage::EnUs => format!(
-                "MITM Capture  {}  Total {}  Failed {}",
-                icons::PIPE,
-                status.total_exchanges,
-                status.failed_exchanges
-            ),
-        };
-        frame.render_widget(
-            Paragraph::new(Span::styled(
-                theme::truncate_display(&stats_str, w.saturating_sub(usize::from(toggle_w) + 1)),
-                theme::heading_style(),
-            ))
-            .style(theme::card_style()),
-            Rect::new(
-                top_inner.x,
-                top_inner.y,
-                top_inner.width.saturating_sub(toggle_w + 1),
-                1,
-            ),
-        );
-
-        // 行 2~4：CA 证书状态 + [ 生成 CA ] 按钮
-        if top_inner.height >= 2 {
-            let gen_label = format!("[ {} ]", t(lang, "生成 CA", "Generate CA"));
-            let gen_w = (theme::display_width(&gen_label) as u16).min(top_inner.width);
-            if top_inner.width > gen_w + 10 {
-                let gen_rect = Rect::new(
-                    top_inner.x + top_inner.width - gen_w,
-                    top_inner.y + 1,
-                    gen_w,
-                    1,
-                );
-                frame.render_widget(
-                    Paragraph::new(Span::styled(gen_label, theme::pill_accent_style())),
-                    gen_rect,
-                );
-                hit_map.register(gen_rect, MouseTarget::ToolsMitmGenerateCaButton);
-            }
-            let ca_summary = match &status.ca {
-                Some(ca) if ca.installed => format!(
-                    "CA: {}  {}  {}",
-                    t(lang, "已安装", "Installed"),
-                    icons::PIPE,
-                    ca.subject.as_deref().unwrap_or("--")
-                ),
-                Some(ca) => format!(
-                    "CA: {}  {}  {}",
-                    t(lang, "未安装", "Not Installed"),
-                    icons::PIPE,
-                    ca.subject.as_deref().unwrap_or("--")
-                ),
-                None => format!("CA: {}", t(lang, "未生成", "Not Generated")),
-            };
-            frame.render_widget(
-                Paragraph::new(Span::styled(
-                    theme::truncate_display(&ca_summary, w.saturating_sub(usize::from(gen_w) + 1)),
-                    theme::secondary_text_style(),
-                ))
-                .style(theme::card_style()),
-                Rect::new(
-                    top_inner.x,
-                    top_inner.y + 1,
-                    top_inner.width.saturating_sub(gen_w + 1),
-                    1,
-                ),
-            );
-        }
-
-        if top_inner.height >= 3 {
-            if let Some(ca) = &status.ca {
-                let fp = ca.fingerprint.as_deref().unwrap_or("--");
-                let exp = ca.not_after.as_deref().unwrap_or("--");
-                let detail = format!(
-                    "{}: {fp}  {}  {}: {exp}",
-                    t(lang, "指纹", "Fingerprint"),
-                    icons::PIPE,
-                    t(lang, "到期", "Expires")
-                );
-                frame.render_widget(
-                    Paragraph::new(Span::styled(
-                        theme::truncate_display(&detail, w),
-                        theme::muted_style(),
-                    ))
-                    .style(theme::card_style()),
-                    Rect::new(top_inner.x, top_inner.y + 2, top_inner.width, 1),
-                );
-            }
-        }
-    }
-
-    // 下半区：最近 HTTP 会话列表
-    let list_block = theme::card_block();
-    let list_inner = list_block.inner(sections[1]);
-    frame.render_widget(list_block, sections[1]);
-    if list_inner.height == 0 || list_inner.width == 0 {
-        return;
-    }
-    hit_map.register(
-        list_inner,
-        MouseTarget::ScrollArea(ScrollRegion::ToolsMitmExchanges),
-    );
-
-    let list_title = format!(
-        "{} ({})",
-        t(lang, "最近 HTTP 会话", "Recent HTTP Exchanges"),
-        status.recent_exchanges.len()
-    );
-    frame.render_widget(
-        Paragraph::new(Span::styled(
-            theme::truncate_display(&list_title, usize::from(list_inner.width)),
-            theme::heading_style(),
-        ))
-        .style(theme::card_style()),
-        Rect::new(list_inner.x, list_inner.y, list_inner.width, 1),
-    );
-
-    if list_inner.height < 2 {
-        return;
-    }
-    let body = Rect::new(
-        list_inner.x,
-        list_inner.y + 1,
-        list_inner.width,
-        list_inner.height - 1,
-    );
-    if status.recent_exchanges.is_empty() {
-        frame.render_widget(
-            Paragraph::new(Span::styled(
-                t(
-                    lang,
-                    "暂无捕获到的 HTTP 会话（按 Space 或点击右上开关开启抓包）",
-                    "No HTTP exchanges captured yet (press Space or click toggle to capture)",
-                ),
-                theme::muted_style(),
-            ))
-            .style(theme::card_style()),
-            Rect::new(body.x, body.y, body.width, 1),
-        );
-        return;
-    }
-
-    let total = status.recent_exchanges.len();
-    let visible = usize::from(body.height).max(1);
-    let selected = state.tools.mitm_selected.min(total - 1);
-    let scroll = compute_scroll_offset(selected, state.tools.mitm_scroll, visible, total);
-    state.tools.mitm_selected = selected;
-    state.tools.mitm_scroll = scroll;
-
-    for (idx, ex) in status
-        .recent_exchanges
-        .iter()
-        .enumerate()
-        .skip(scroll)
-        .take(visible)
-    {
-        let y = body.y.saturating_add((idx - scroll) as u16);
-        if y >= body.y.saturating_add(body.height) {
-            break;
-        }
-        let row_rect = Rect::new(body.x, y, body.width, 1);
-        let is_sel = idx == selected;
-        let bg = if is_sel {
-            theme::BG_ACTIVE_TINT
-        } else {
-            theme::BG_CARD_INNER
-        };
-        let bg_style = Style::default().fg(theme::TEXT_PRIMARY).bg(bg);
-        frame.render_widget(Block::default().style(bg_style), row_rect);
-        hit_map.register(row_rect, MouseTarget::ToolsMitmExchangeRow(idx));
-
-        if is_sel {
-            frame.render_widget(
-                Block::default().style(Style::default().bg(theme::ACCENT)),
-                Rect::new(row_rect.x, row_rect.y, 1, 1),
-            );
-        }
-
-        let cx = row_rect.x + 2;
-        let cw = row_rect.width.saturating_sub(3);
-        if cw == 0 {
-            continue;
-        }
-        let w = usize::from(cw);
-        let method = format!(
-            "{:<6}",
-            if ex.method.is_empty() {
-                "HTTP"
-            } else {
-                &ex.method
-            }
-        );
-        let (status_str, status_color) = match (ex.status, ex.error.as_deref()) {
-            (Some(code), _) if code < 400 => (format!(" {code} "), theme::SUCCESS),
-            (Some(code), _) if code < 500 => (format!(" {code} "), theme::WARNING),
-            (Some(code), _) => (format!(" {code} "), theme::DANGER),
-            (None, Some(_)) => (" ERR ".to_owned(), theme::DANGER),
-            (None, None) => (" --- ".to_owned(), theme::TEXT_MUTED),
-        };
-        let right = match (ex.duration_ms, ex.error.as_deref()) {
-            (Some(ms), _) => format!(" {ms}ms"),
-            (None, Some(err)) => format!(" {}", theme::truncate_display(err, 18)),
-            (None, None) => String::new(),
-        };
-        let target_text = format!("{}{}", ex.host, ex.path);
-        let budget = w.saturating_sub(
-            theme::display_width(&method)
-                + theme::display_width(&status_str)
-                + theme::display_width(&right)
-                + 2,
-        );
-        let target_trunc = theme::truncate_display(&target_text, budget);
-        let gap = w.saturating_sub(
-            theme::display_width(&method)
-                + theme::display_width(&status_str)
-                + theme::display_width(&target_trunc)
-                + theme::display_width(&right)
-                + 2,
-        );
-        let line = Line::from(vec![
-            Span::styled(
-                method,
-                Style::default()
-                    .fg(theme::ACCENT)
-                    .bg(bg)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(" ", bg_style),
-            Span::styled(status_str, Style::default().fg(status_color).bg(bg)),
-            Span::styled(" ", bg_style),
-            Span::styled(target_trunc, bg_style),
-            Span::styled(" ".repeat(gap), bg_style),
-            Span::styled(right, Style::default().fg(theme::TEXT_MUTED).bg(bg)),
-        ]);
-        frame.render_widget(
-            Paragraph::new(line).style(bg_style),
-            Rect::new(cx, row_rect.y, cw, 1),
-        );
     }
 }
 

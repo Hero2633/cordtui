@@ -62,6 +62,14 @@ pub enum MockCall {
     MitmStatus,
     SetMitmCapture(bool),
     MitmGenerateCa,
+    MitmConfig,
+    UpdateMitmConfig(MitmConfig),
+    MitmValidateHostnames(Vec<String>),
+    MitmTrustCheck,
+    MitmExportCa(String),
+    MitmModules,
+    MitmFetchModule(Option<String>),
+    MitmRunScript(String),
     StartEngine,
     StopEngine,
     DaemonSettings,
@@ -89,6 +97,10 @@ pub struct MockSnapshot {
     pub traffic_report: Option<TrafficStatsReport>,
     pub tailnet: Option<TailnetStatus>,
     pub mitm: Option<MitmStatus>,
+    pub mitm_config: MitmConfig,
+    pub mitm_trust: Option<MitmTrustCheck>,
+    pub mitm_modules: Vec<MitmModuleStatus>,
+    pub mitm_validation_issues: Vec<MitmValidationIssue>,
     pub daemon_settings: DaemonSettings,
     pub backup_export_report: Option<BackupExportReport>,
     pub backup_inspect_report: Option<BackupInspectReport>,
@@ -316,7 +328,11 @@ impl MockBackend {
                     installed: true,
                     subject: Some("CN=cordtui-mitm".into()),
                     fingerprint: Some("00:11:22:33".into()),
+                    not_before: Some("2025-01-01T00:00:00Z".into()),
                     not_after: Some("2030-01-01T00:00:00Z".into()),
+                    pem: Some(
+                        "-----BEGIN CERTIFICATE-----\nMOCK\n-----END CERTIFICATE-----\n".into(),
+                    ),
                 }),
                 recent_exchanges: vec![MitmExchangeSummary {
                     id: "ex-1".into(),
@@ -1007,11 +1023,133 @@ impl CoreBackend for MockBackend {
             installed: true,
             subject: Some("CN=cordtui-mock-ca".into()),
             fingerprint: Some("aa:bb:cc:dd".into()),
+            not_before: Some("2025-01-01T00:00:00Z".into()),
             not_after: Some("2035-01-01T00:00:00Z".into()),
+            pem: Some("-----BEGIN CERTIFICATE-----\nMOCK\n-----END CERTIFICATE-----\n".into()),
         };
         let mitm = state.snapshot.mitm.get_or_insert_with(MitmStatus::default);
         mitm.ca = Some(ca.clone());
         Ok(ca)
+    }
+
+    async fn mitm_config(&self) -> Result<MitmConfig, BackendError> {
+        let state = self.begin(MockCall::MitmConfig)?;
+        if !state.capabilities.supports_mitm {
+            return Err(BackendError::Unsupported("mitm config"));
+        }
+        Ok(state.snapshot.mitm_config.clone())
+    }
+
+    async fn update_mitm_config(&self, config: MitmConfig) -> Result<MitmConfig, BackendError> {
+        let mut state = self.begin(MockCall::UpdateMitmConfig(config.clone()))?;
+        if !state.capabilities.supports_mitm {
+            return Err(BackendError::Unsupported("mitm config"));
+        }
+        state.snapshot.mitm_config = config.clone();
+        Ok(config)
+    }
+
+    async fn mitm_validate_hostnames(
+        &self,
+        hostnames: Vec<String>,
+    ) -> Result<Vec<MitmValidationIssue>, BackendError> {
+        let state = self.begin(MockCall::MitmValidateHostnames(hostnames.clone()))?;
+        if !state.capabilities.supports_mitm {
+            return Err(BackendError::Unsupported("mitm validate"));
+        }
+        if !state.snapshot.mitm_validation_issues.is_empty() {
+            return Ok(state.snapshot.mitm_validation_issues.clone());
+        }
+        // 默认在 Mock 中检出明显非法空项，其余视为合法。
+        let issues = hostnames
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, entry)| {
+                let trimmed = entry.trim();
+                if trimmed.is_empty() || trimmed.contains(' ') {
+                    Some(MitmValidationIssue {
+                        list: "hostname".into(),
+                        index: idx as u32,
+                        kind: "invalid".into(),
+                        message: "hostname must not be empty or contain spaces".into(),
+                    })
+                } else {
+                    None
+                }
+            })
+            .collect();
+        Ok(issues)
+    }
+
+    async fn mitm_trust_check(&self) -> Result<MitmTrustCheck, BackendError> {
+        let state = self.begin(MockCall::MitmTrustCheck)?;
+        if !state.capabilities.supports_mitm {
+            return Err(BackendError::Unsupported("mitm trust check"));
+        }
+        Ok(state.snapshot.mitm_trust.clone().unwrap_or_else(|| {
+            let trust_state = match state.snapshot.mitm.as_ref().and_then(|m| m.ca.as_ref()) {
+                Some(ca) if ca.installed => MitmTrustState::NotInstalled,
+                _ => MitmTrustState::NotGenerated,
+            };
+            MitmTrustCheck {
+                state: trust_state,
+                checked_bundles: vec!["/etc/ssl/certs/ca-certificates.crt".into()],
+                matched_bundle: None,
+                install_hint: "sudo cp <ca.pem> /usr/local/share/ca-certificates/cordtui-mitm.crt && sudo update-ca-certificates".into(),
+                remove_hint: "sudo rm -f /usr/local/share/ca-certificates/cordtui-mitm.crt && sudo update-ca-certificates".into(),
+                detail: None,
+            }
+        }))
+    }
+
+    async fn mitm_export_ca(&self, path: &str) -> Result<String, BackendError> {
+        let state = self.begin(MockCall::MitmExportCa(path.to_owned()))?;
+        if !state.capabilities.supports_mitm {
+            return Err(BackendError::Unsupported("mitm export ca"));
+        }
+        if state
+            .snapshot
+            .mitm
+            .as_ref()
+            .and_then(|m| m.ca.as_ref())
+            .is_none()
+        {
+            return Err(BackendError::Rejected {
+                status: Some(400),
+                code: None,
+                message: "no MITM CA certificate generated".into(),
+            });
+        }
+        Ok(path.to_owned())
+    }
+
+    async fn mitm_modules(&self) -> Result<Vec<MitmModuleStatus>, BackendError> {
+        let state = self.begin(MockCall::MitmModules)?;
+        if !state.capabilities.supports_mitm {
+            return Err(BackendError::Unsupported("mitm modules"));
+        }
+        Ok(state.snapshot.mitm_modules.clone())
+    }
+
+    async fn mitm_fetch_module(&self, name: Option<&str>) -> Result<(), BackendError> {
+        let state = self.begin(MockCall::MitmFetchModule(name.map(ToOwned::to_owned)))?;
+        if !state.capabilities.supports_mitm {
+            return Err(BackendError::Unsupported("mitm fetch module"));
+        }
+        Ok(())
+    }
+
+    async fn mitm_run_script(&self, name: &str) -> Result<MitmScriptRunResult, BackendError> {
+        let state = self.begin(MockCall::MitmRunScript(name.to_owned()))?;
+        if !state.capabilities.supports_mitm {
+            return Err(BackendError::Unsupported("mitm run script"));
+        }
+        Ok(MitmScriptRunResult {
+            name: name.to_owned(),
+            logs: vec![format!("mock executed {name}")],
+            result: Some("{}".into()),
+            error: None,
+        })
     }
 
     async fn start_engine(&self) -> Result<(), BackendError> {

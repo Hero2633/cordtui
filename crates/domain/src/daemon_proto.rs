@@ -93,6 +93,13 @@ fn static_capability_label(capability: &str) -> &'static str {
         "mitm" => "mitm",
         "mitm capture" => "mitm capture",
         "mitm ca generation" => "mitm ca generation",
+        "mitm config" => "mitm config",
+        "mitm validate" => "mitm validate",
+        "mitm trust check" => "mitm trust check",
+        "mitm export ca" => "mitm export ca",
+        "mitm modules" => "mitm modules",
+        "mitm fetch module" => "mitm fetch module",
+        "mitm run script" => "mitm run script",
         "engine control" => "engine control",
         "daemon settings" => "daemon settings",
         "backup & restore" => "backup & restore",
@@ -281,6 +288,24 @@ pub enum CtlRequest {
         enabled: bool,
     },
     MitmGenerateCa,
+    MitmConfig,
+    UpdateMitmConfig {
+        config: MitmConfig,
+    },
+    MitmValidateHostnames {
+        hostnames: Vec<String>,
+    },
+    MitmTrustCheck,
+    MitmExportCa {
+        path: String,
+    },
+    MitmModules,
+    MitmFetchModule {
+        name: Option<String>,
+    },
+    MitmRunScript {
+        name: String,
+    },
     GetDaemonSettings,
     SetDaemonSettings {
         settings: DaemonSettings,
@@ -360,6 +385,14 @@ pub enum CtlResponse {
     TailnetStatus(TailnetStatus),
     MitmStatus(MitmStatus),
     MitmCa(MitmCaInfo),
+    MitmConfig(MitmConfig),
+    MitmValidationIssues(Vec<MitmValidationIssue>),
+    MitmTrustCheck(MitmTrustCheck),
+    MitmExportedCa {
+        path: String,
+    },
+    MitmModules(Vec<MitmModuleStatus>),
+    MitmScriptOutput(MitmScriptRunResult),
     DaemonSettings(DaemonSettings),
     BackupExported(BackupExportReport),
     BackupInspected(BackupInspectReport),
@@ -509,6 +542,31 @@ mod tests {
             },
             CtlRequest::SetMitmCapture { enabled: true },
             CtlRequest::MitmGenerateCa,
+            CtlRequest::MitmConfig,
+            CtlRequest::UpdateMitmConfig {
+                config: MitmConfig {
+                    enable: true,
+                    hostname: vec!["api.example.com".into(), "-skip.example.com".into()],
+                    skip_server_cert_verify: true,
+                    auto_quic_block: false,
+                    h2: true,
+                    decrypt_untrusted: false,
+                },
+            },
+            CtlRequest::MitmValidateHostnames {
+                hostnames: vec!["example.com".into()],
+            },
+            CtlRequest::MitmTrustCheck,
+            CtlRequest::MitmExportCa {
+                path: "/tmp/cordtui-mitm-ca.pem".into(),
+            },
+            CtlRequest::MitmModules,
+            CtlRequest::MitmFetchModule {
+                name: Some("demo-mod".into()),
+            },
+            CtlRequest::MitmRunScript {
+                name: "demo-script".into(),
+            },
             CtlRequest::GetDaemonSettings,
             CtlRequest::SetDaemonSettings {
                 settings: DaemonSettings {
@@ -611,7 +669,11 @@ mod tests {
                     installed: true,
                     subject: Some("CN=cordtui-mitm".into()),
                     fingerprint: Some("ab:cd".into()),
+                    not_before: Some("2025-01-01T00:00:00Z".into()),
                     not_after: Some("2030-01-01T00:00:00Z".into()),
+                    pem: Some(
+                        "-----BEGIN CERTIFICATE-----\nDEMO\n-----END CERTIFICATE-----\n".into(),
+                    ),
                 }),
                 recent_exchanges: vec![MitmExchangeSummary {
                     id: "ex-1".into(),

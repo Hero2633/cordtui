@@ -592,6 +592,76 @@ impl EffectExecutor {
                     let _ = tx.send(BackendEvent::MitmCaGenerated(result)).await;
                 });
             }
+            Effect::LoadMitmConfig => {
+                let backend = Arc::clone(&self.backend);
+                let tx = self.event_tx.clone();
+                tokio::spawn(async move {
+                    let _ = tx
+                        .send(BackendEvent::MitmConfigLoaded(backend.mitm_config().await))
+                        .await;
+                });
+            }
+            Effect::SaveMitmConfig(config) => {
+                let backend = Arc::clone(&self.backend);
+                let tx = self.event_tx.clone();
+                tokio::spawn(async move {
+                    let result = backend.update_mitm_config(config).await;
+                    let _ = tx.send(BackendEvent::MitmConfigSaved(result)).await;
+                });
+            }
+            Effect::ValidateMitmHostnames(hostnames) => {
+                let backend = Arc::clone(&self.backend);
+                let tx = self.event_tx.clone();
+                tokio::spawn(async move {
+                    let result = backend.mitm_validate_hostnames(hostnames).await;
+                    let _ = tx.send(BackendEvent::MitmValidationLoaded(result)).await;
+                });
+            }
+            Effect::CheckMitmTrust => {
+                let backend = Arc::clone(&self.backend);
+                let tx = self.event_tx.clone();
+                tokio::spawn(async move {
+                    let result = backend.mitm_trust_check().await;
+                    let _ = tx.send(BackendEvent::MitmTrustLoaded(result)).await;
+                });
+            }
+            Effect::ExportMitmCa { path } => {
+                let backend = Arc::clone(&self.backend);
+                let tx = self.event_tx.clone();
+                tokio::spawn(async move {
+                    let result = backend.mitm_export_ca(&path).await;
+                    let _ = tx.send(BackendEvent::MitmCaExported(result)).await;
+                });
+            }
+            Effect::LoadMitmModules => {
+                let backend = Arc::clone(&self.backend);
+                let tx = self.event_tx.clone();
+                tokio::spawn(async move {
+                    let _ = tx
+                        .send(BackendEvent::MitmModulesLoaded(
+                            backend.mitm_modules().await,
+                        ))
+                        .await;
+                });
+            }
+            Effect::FetchMitmModule(name) => {
+                let backend = Arc::clone(&self.backend);
+                let tx = self.event_tx.clone();
+                tokio::spawn(async move {
+                    let result = backend.mitm_fetch_module(name.as_deref()).await;
+                    let _ = tx
+                        .send(BackendEvent::MitmModuleFetched { name, result })
+                        .await;
+                });
+            }
+            Effect::RunMitmScript(name) => {
+                let backend = Arc::clone(&self.backend);
+                let tx = self.event_tx.clone();
+                tokio::spawn(async move {
+                    let result = backend.mitm_run_script(&name).await;
+                    let _ = tx.send(BackendEvent::MitmScriptExecuted(result)).await;
+                });
+            }
             Effect::LoadDaemonSettings => {
                 self.spawn_daemon_settings_load();
             }

@@ -9,7 +9,8 @@ use cordtui_domain::{
     BackendCapabilities, BackupExportRequest, BackupRestoreRequest, BackupScope, CaptureOverview,
     ConfigReloadSource, ConnectionItem, ConnectionSnapshot, ConnectionSortField, CoreRuntimeInfo,
     CoreVersion, DaemonSettings, DnsQueryRecord, ExitIpInfo, GeneralConfig, GeneralPatch, LogEntry,
-    LogLevel, MemorySample, MitmStatus, ProfileEntry, ProviderCatalog, ProviderItem, ProxyCatalog,
+    LogLevel, MemorySample, MitmConfig, MitmModuleStatus, MitmScriptRunResult, MitmStatus,
+    MitmTrustCheck, MitmValidationIssue, ProfileEntry, ProviderCatalog, ProviderItem, ProxyCatalog,
     ProxyMemberView, ProxySortOrder, RestoreStrategy, RuleItem, ServiceProbeResult, StreamEvent,
     SystemProxyStatus, TailnetStatus, TrafficRange, TrafficSample, TrafficStatsReport, TunPatch,
     TunnelMode, UiLanguage,
@@ -447,6 +448,12 @@ pub struct ToolsState {
     pub tailnet_scroll: usize,
     pub mitm_selected: usize,
     pub mitm_scroll: usize,
+    pub mitm_module_selected: usize,
+    pub mitm_module_scroll: usize,
+    pub mitm_hostname_selected: usize,
+    pub mitm_hostname_scroll: usize,
+    pub mitm_option_selected: usize,
+    pub mitm_config_dirty: bool,
     pub info_scroll: usize,
     pub last_backup_notice: Option<String>,
     pub last_backup_is_error: bool,
@@ -519,6 +526,11 @@ pub struct AppState {
     pub persisted_traffic_report: Option<TrafficStatsReport>,
     pub tailnet_status: Option<TailnetStatus>,
     pub mitm_status: Option<MitmStatus>,
+    pub mitm_config: MitmConfig,
+    pub mitm_trust: Option<MitmTrustCheck>,
+    pub mitm_modules: Vec<MitmModuleStatus>,
+    pub mitm_validation_issues: Vec<MitmValidationIssue>,
+    pub mitm_last_script_result: Option<MitmScriptRunResult>,
     pub daemon_settings: DaemonSettings,
     pub logs: LogsState,
     pub tools: ToolsState,
@@ -568,6 +580,11 @@ impl AppState {
             persisted_traffic_report: None,
             tailnet_status: None,
             mitm_status: None,
+            mitm_config: MitmConfig::default(),
+            mitm_trust: None,
+            mitm_modules: Vec::new(),
+            mitm_validation_issues: Vec::new(),
+            mitm_last_script_result: None,
             daemon_settings: DaemonSettings::default(),
             logs: LogsState::new(config.log_buffer_capacity),
             tools: ToolsState::default(),
@@ -652,6 +669,15 @@ impl AppState {
             .as_ref()
             .map_or(0, |status| status.recent_exchanges.len());
         clamp_index(&mut self.tools.mitm_selected, exchange_len);
+        clamp_index(
+            &mut self.tools.mitm_module_selected,
+            self.mitm_modules.len(),
+        );
+        clamp_index(
+            &mut self.tools.mitm_hostname_selected,
+            self.mitm_config.hostname.len(),
+        );
+        clamp_index(&mut self.tools.mitm_option_selected, 4);
     }
 
     pub fn filtered_dns_records(&self) -> Vec<&DnsQueryRecord> {
@@ -705,6 +731,9 @@ impl AppState {
                     | ModalState::ImportProfile { .. }
                     | ModalState::EditPort { .. }
                     | ModalState::EditUpdateInterval { .. }
+                    | ModalState::MitmExportCa { .. }
+                    | ModalState::MitmEditHostname { .. }
+                    | ModalState::MitmRunScript { .. }
                     | ModalState::DnsQuery { .. }
                     | ModalState::BackupExport { .. }
                     | ModalState::BackupRestore { .. }
@@ -1563,7 +1592,10 @@ impl AppState {
                     ResourcesTab::Providers => self.update_selected_provider(&mut effects),
                 },
                 ToolsSubpage::Tailscale => self.toggle_selected_tailnet_exit_node(&mut effects),
-                ToolsSubpage::Mitm => self.toggle_mitm_capture(&mut effects),
+                ToolsSubpage::MitmCapture => self.toggle_mitm_capture(&mut effects),
+                ToolsSubpage::MitmOptions => {
+                    self.toggle_mitm_option(self.tools.mitm_option_selected);
+                }
                 _ => {}
             },
             Action::UpdateSelectedProvider => {
@@ -1656,8 +1688,55 @@ impl AppState {
             Action::SetMitmCapture(enabled) => {
                 self.set_mitm_capture(enabled, &mut effects);
             }
+            Action::RequestToggleMitmEnable => {
+                if !self.capabilities.supports_mitm {
+                    self.status = Some(StatusMessage::warning(t(
+                        lang,
+                        "当前后端不支持 MITM 配置",
+                        "Active backend does not support MITM configuration",
+                    )));
+                } else if self.mitm_config.enable {
+                    self.mitm_config.enable = false;
+                    self.tools.mitm_config_dirty = true;
+                    effects.push(Effect::SaveMitmConfig(self.mitm_config.clone()));
+                } else {
+                    self.modal = Some(ModalState::Confirm {
+                        title: t(lang, "启用 HTTPS 解密", "Enable HTTPS Decryption").into(),
+                        message: t(
+                            lang,
+                            "启用后内核将使用本地 CA 对命中主机名的 HTTPS 流量进行解密，请确认已了解安全风险并生成根 CA 证书。",
+                            "The core will decrypt HTTPS traffic for matching hostnames using the local CA. Confirm to continue.",
+                        )
+                        .into(),
+                        action: ConfirmAction::EnableMitm,
+                        focus_confirm: false,
+                    });
+                }
+            }
             Action::GenerateMitmCa => {
                 self.generate_mitm_ca(&mut effects);
+            }
+            Action::RequestGenerateMitmCa => {
+                if self
+                    .mitm_status
+                    .as_ref()
+                    .and_then(|s| s.ca.as_ref())
+                    .is_some()
+                {
+                    self.modal = Some(ModalState::Confirm {
+                        title: t(lang, "重生成 MITM CA 证书", "Regenerate MITM CA").into(),
+                        message: t(
+                            lang,
+                            "重新生成根 CA 会使旧证书失效，您需重新导出并更新系统信任库。确认继续？",
+                            "Regenerating replaces the current root CA. You must re-export and reinstall it in OS trust stores. Continue?",
+                        )
+                        .into(),
+                        action: ConfirmAction::RegenerateMitmCa,
+                        focus_confirm: false,
+                    });
+                } else {
+                    self.generate_mitm_ca(&mut effects);
+                }
             }
             Action::SelectMitmExchange(index) => {
                 let len = self
@@ -1667,6 +1746,166 @@ impl AppState {
                 if index < len {
                     self.tools.mitm_selected = index;
                 }
+            }
+            Action::CheckMitmTrust => {
+                if !self.capabilities.supports_mitm {
+                    self.status = Some(StatusMessage::warning(t(
+                        lang,
+                        "当前后端不支持信任库检查",
+                        "Active backend does not support trust check",
+                    )));
+                } else {
+                    self.status = Some(StatusMessage::info(t(
+                        lang,
+                        "正在检查 Linux 系统信任库...",
+                        "Checking Linux system trust store...",
+                    )));
+                    effects.push(Effect::CheckMitmTrust);
+                }
+            }
+            Action::OpenMitmExportCaModal => {
+                if self
+                    .mitm_status
+                    .as_ref()
+                    .and_then(|s| s.ca.as_ref())
+                    .is_none()
+                {
+                    self.status = Some(StatusMessage::warning(t(
+                        lang,
+                        "尚未生成根 CA 证书",
+                        "No root CA generated yet",
+                    )));
+                } else {
+                    self.modal = Some(ModalState::MitmExportCa {
+                        path: "./cordtui-mitm-ca.pem".into(),
+                        error: None,
+                    });
+                }
+            }
+            Action::LoadMitmModules => {
+                if self.capabilities.supports_mitm {
+                    effects.push(Effect::LoadMitmModules);
+                }
+            }
+            Action::SelectMitmModule(index) => {
+                if index < self.mitm_modules.len() {
+                    self.tools.mitm_module_selected = index;
+                }
+            }
+            Action::FetchMitmModules(target) => {
+                if !self.capabilities.supports_mitm {
+                    self.status = Some(StatusMessage::warning(t(
+                        lang,
+                        "当前后端不支持模块拉取",
+                        "Active backend does not support module fetch",
+                    )));
+                } else {
+                    let resolved = match target {
+                        Some(ref s) if s.is_empty() => self
+                            .mitm_modules
+                            .get(self.tools.mitm_module_selected)
+                            .map(|m| m.name.clone()),
+                        other => other,
+                    };
+                    self.status = Some(StatusMessage::info(match (&resolved, lang) {
+                        (Some(name), UiLanguage::ZhCn) => format!("正在拉取模块 {name}..."),
+                        (Some(name), UiLanguage::EnUs) => format!("Fetching module {name}..."),
+                        (None, UiLanguage::ZhCn) => "正在拉取全部模块远程文件...".into(),
+                        (None, UiLanguage::EnUs) => "Fetching all module resources...".into(),
+                    }));
+                    effects.push(Effect::FetchMitmModule(resolved));
+                }
+            }
+            Action::OpenMitmRunScriptModal => {
+                if !self.capabilities.supports_mitm {
+                    self.status = Some(StatusMessage::warning(t(
+                        lang,
+                        "当前后端不支持运行 MITM 脚本",
+                        "Active backend does not support MITM script execution",
+                    )));
+                } else {
+                    self.modal = Some(ModalState::MitmRunScript {
+                        name: String::new(),
+                        error: None,
+                    });
+                }
+            }
+            Action::OpenMitmAddHostnameModal => {
+                self.modal = Some(ModalState::MitmEditHostname {
+                    index: None,
+                    value: String::new(),
+                    error: None,
+                });
+            }
+            Action::OpenMitmEditHostnameModal => {
+                if let Some(existing) = self
+                    .mitm_config
+                    .hostname
+                    .get(self.tools.mitm_hostname_selected)
+                    .cloned()
+                {
+                    self.modal = Some(ModalState::MitmEditHostname {
+                        index: Some(self.tools.mitm_hostname_selected),
+                        value: existing,
+                        error: None,
+                    });
+                }
+            }
+            Action::DeleteSelectedMitmHostname => {
+                let idx = self.tools.mitm_hostname_selected;
+                if idx < self.mitm_config.hostname.len() {
+                    self.mitm_config.hostname.remove(idx);
+                    self.tools.mitm_config_dirty = true;
+                    self.mitm_validation_issues.clear();
+                    self.clamp_daemon_selections();
+                }
+            }
+            Action::SelectMitmHostname(index) => {
+                if index < self.mitm_config.hostname.len() {
+                    self.tools.mitm_hostname_selected = index;
+                }
+            }
+            Action::MoveMitmHostname { delta } => {
+                let len = self.mitm_config.hostname.len();
+                let idx = self.tools.mitm_hostname_selected;
+                if len >= 2 && idx < len {
+                    let target = (idx as isize + delta).clamp(0, (len - 1) as isize) as usize;
+                    if target != idx {
+                        self.mitm_config.hostname.swap(idx, target);
+                        self.tools.mitm_hostname_selected = target;
+                        self.tools.mitm_config_dirty = true;
+                        self.mitm_validation_issues.clear();
+                    }
+                }
+            }
+            Action::ValidateMitmHostnames => {
+                if !self.capabilities.supports_mitm {
+                    self.status = Some(StatusMessage::warning(t(
+                        lang,
+                        "当前后端不支持主机名校验",
+                        "Active backend does not support hostname validation",
+                    )));
+                } else {
+                    self.status = Some(StatusMessage::info(t(
+                        lang,
+                        "正在校验主机名白名单...",
+                        "Validating hostnames...",
+                    )));
+                    effects.push(Effect::ValidateMitmHostnames(
+                        self.mitm_config.hostname.clone(),
+                    ));
+                }
+            }
+            Action::ToggleMitmOption(index) => {
+                self.toggle_mitm_option(index);
+            }
+            Action::ApplyMitmConfig => {
+                self.status = Some(StatusMessage::info(t(
+                    lang,
+                    "正在保存 MITM 配置到 overrides.yaml 并热重载...",
+                    "Saving MITM config to overrides.yaml and reloading...",
+                )));
+                effects.push(Effect::SaveMitmConfig(self.mitm_config.clone()));
             }
             Action::SetSubscriptionUpdateInterval(secs) => {
                 let settings = DaemonSettings {
@@ -1889,14 +2128,41 @@ impl AppState {
             ToolsSubpage::Tailscale if self.capabilities.supports_tailnet => {
                 effects.push(Effect::LoadTailnetStatus);
             }
-            ToolsSubpage::Mitm if self.capabilities.supports_mitm => {
+            ToolsSubpage::MitmCapture if self.capabilities.supports_mitm => {
                 effects.push(Effect::LoadMitmStatus);
+                effects.push(Effect::LoadMitmConfig);
+            }
+            ToolsSubpage::MitmCertificate if self.capabilities.supports_mitm => {
+                effects.push(Effect::LoadMitmStatus);
+                effects.push(Effect::CheckMitmTrust);
+            }
+            ToolsSubpage::MitmModules if self.capabilities.supports_mitm => {
+                effects.push(Effect::LoadMitmModules);
+            }
+            ToolsSubpage::MitmHostnames | ToolsSubpage::MitmOptions
+                if self.capabilities.supports_mitm =>
+            {
+                effects.push(Effect::LoadMitmConfig);
             }
             ToolsSubpage::Backup => {
                 effects.push(Effect::LoadDaemonSettings);
             }
             _ => {}
         }
+    }
+
+    fn toggle_mitm_option(&mut self, index: usize) {
+        match index {
+            0 => {
+                self.mitm_config.skip_server_cert_verify = !self.mitm_config.skip_server_cert_verify
+            }
+            1 => self.mitm_config.auto_quic_block = !self.mitm_config.auto_quic_block,
+            2 => self.mitm_config.h2 = !self.mitm_config.h2,
+            3 => self.mitm_config.decrypt_untrusted = !self.mitm_config.decrypt_untrusted,
+            _ => return,
+        }
+        self.tools.mitm_option_selected = index;
+        self.tools.mitm_config_dirty = true;
     }
 
     fn activate_tools_menu_row(&mut self, index: usize, effects: &mut Vec<Effect>) {
@@ -1908,18 +2174,19 @@ impl AppState {
             3 => self.set_tools_subpage(ToolsSubpage::Logs, effects),
             4 => self.set_tools_subpage(ToolsSubpage::Tailscale, effects),
             5 => {
-                if self.capabilities.supports_mitm {
-                    self.set_tools_subpage(ToolsSubpage::Mitm, effects);
-                } else {
+                if !self.capabilities.supports_mitm {
                     self.status = Some(StatusMessage::warning(t(
                         lang,
                         "当前内核未启用 HTTPS 解密功能",
                         "HTTPS Decrypt is not enabled in the current core",
                     )));
-                    self.set_tools_subpage(ToolsSubpage::Mitm, effects);
                 }
+                self.set_tools_subpage(ToolsSubpage::MitmCapture, effects);
             }
-            6..=9 => self.set_tools_subpage(ToolsSubpage::Mitm, effects),
+            6 => self.set_tools_subpage(ToolsSubpage::MitmCertificate, effects),
+            7 => self.set_tools_subpage(ToolsSubpage::MitmModules, effects),
+            8 => self.set_tools_subpage(ToolsSubpage::MitmHostnames, effects),
+            9 => self.set_tools_subpage(ToolsSubpage::MitmOptions, effects),
             10 => {
                 let next = self.language.toggle();
                 self.language = next;
@@ -2877,7 +3144,12 @@ impl AppState {
                     self.clamp_daemon_selections();
                 }
                 Err(err) => {
-                    if self.active_tab == Tab::Tools && self.tools.subpage == ToolsSubpage::Mitm {
+                    if self.active_tab == Tab::Tools
+                        && matches!(
+                            self.tools.subpage,
+                            ToolsSubpage::MitmCapture | ToolsSubpage::MitmCertificate
+                        )
+                    {
                         self.status = Some(StatusMessage::error(match lang {
                             UiLanguage::ZhCn => format!("加载 MITM 状态失败：{err}"),
                             UiLanguage::EnUs => format!("Failed to load MITM status: {err}"),
@@ -2919,11 +3191,157 @@ impl AppState {
                         "MITM CA certificate generated",
                     )));
                     effects.push(Effect::LoadMitmStatus);
+                    effects.push(Effect::CheckMitmTrust);
                 }
                 Err(err) => {
                     self.status = Some(StatusMessage::error(match lang {
                         UiLanguage::ZhCn => format!("生成 MITM CA 证书失败：{err}"),
                         UiLanguage::EnUs => format!("Failed to generate MITM CA: {err}"),
+                    }));
+                }
+            },
+            BackendEvent::MitmConfigLoaded(result) => match result {
+                Ok(cfg) => {
+                    self.mitm_config = cfg;
+                    self.tools.mitm_config_dirty = false;
+                    self.clamp_daemon_selections();
+                }
+                Err(err) => {
+                    if self.active_tab == Tab::Tools
+                        && matches!(
+                            self.tools.subpage,
+                            ToolsSubpage::MitmHostnames | ToolsSubpage::MitmOptions
+                        )
+                    {
+                        self.status = Some(StatusMessage::error(match lang {
+                            UiLanguage::ZhCn => format!("读取 MITM 配置失败：{err}"),
+                            UiLanguage::EnUs => format!("Failed to load MITM config: {err}"),
+                        }));
+                    }
+                }
+            },
+            BackendEvent::MitmConfigSaved(result) => match result {
+                Ok(cfg) => {
+                    self.mitm_config = cfg;
+                    self.tools.mitm_config_dirty = false;
+                    self.status = Some(StatusMessage::success(t(
+                        lang,
+                        "MITM 配置已保存至 overrides.yaml",
+                        "MITM config saved to overrides.yaml",
+                    )));
+                }
+                Err(err) => {
+                    self.status = Some(StatusMessage::error(match lang {
+                        UiLanguage::ZhCn => format!("保存 MITM 配置失败：{err}"),
+                        UiLanguage::EnUs => format!("Failed to save MITM config: {err}"),
+                    }));
+                }
+            },
+            BackendEvent::MitmValidationLoaded(result) => match result {
+                Ok(issues) => {
+                    let count = issues.len();
+                    self.mitm_validation_issues = issues;
+                    self.status = Some(if count == 0 {
+                        StatusMessage::success(t(
+                            lang,
+                            "主机名校验通过（0 个问题）",
+                            "Hostnames valid (0 issues)",
+                        ))
+                    } else {
+                        StatusMessage::warning(match lang {
+                            UiLanguage::ZhCn => format!("主机名校验发现 {count} 个问题"),
+                            UiLanguage::EnUs => {
+                                format!("Hostname validation found {count} issue(s)")
+                            }
+                        })
+                    });
+                }
+                Err(err) => {
+                    self.status = Some(StatusMessage::error(match lang {
+                        UiLanguage::ZhCn => format!("校验主机名失败：{err}"),
+                        UiLanguage::EnUs => format!("Failed to validate hostnames: {err}"),
+                    }));
+                }
+            },
+            BackendEvent::MitmTrustLoaded(result) => match result {
+                Ok(check) => {
+                    self.mitm_trust = Some(check);
+                }
+                Err(err) => {
+                    self.status = Some(StatusMessage::error(match lang {
+                        UiLanguage::ZhCn => format!("检查信任库失败：{err}"),
+                        UiLanguage::EnUs => format!("Failed to check trust store: {err}"),
+                    }));
+                }
+            },
+            BackendEvent::MitmCaExported(result) => match result {
+                Ok(path) => {
+                    self.status = Some(StatusMessage::success(match lang {
+                        UiLanguage::ZhCn => format!("CA PEM 已导出至 {path}"),
+                        UiLanguage::EnUs => format!("CA PEM exported to {path}"),
+                    }));
+                }
+                Err(err) => {
+                    self.status = Some(StatusMessage::error(match lang {
+                        UiLanguage::ZhCn => format!("导出 CA PEM 失败：{err}"),
+                        UiLanguage::EnUs => format!("Failed to export CA PEM: {err}"),
+                    }));
+                }
+            },
+            BackendEvent::MitmModulesLoaded(result) => match result {
+                Ok(modules) => {
+                    self.mitm_modules = modules;
+                    self.clamp_daemon_selections();
+                }
+                Err(err) => {
+                    if self.active_tab == Tab::Tools
+                        && self.tools.subpage == ToolsSubpage::MitmModules
+                    {
+                        self.status = Some(StatusMessage::error(match lang {
+                            UiLanguage::ZhCn => format!("加载 MITM 模块失败：{err}"),
+                            UiLanguage::EnUs => format!("Failed to load MITM modules: {err}"),
+                        }));
+                    }
+                }
+            },
+            BackendEvent::MitmModuleFetched { name, result } => match result {
+                Ok(()) => {
+                    self.status = Some(StatusMessage::success(match (name, lang) {
+                        (Some(n), UiLanguage::ZhCn) => format!("模块 {n} 已触发拉取"),
+                        (Some(n), UiLanguage::EnUs) => format!("Triggered fetch for module {n}"),
+                        (None, UiLanguage::ZhCn) => "已触发全部模块远程文件拉取".into(),
+                        (None, UiLanguage::EnUs) => "Triggered fetch for all modules".into(),
+                    }));
+                    effects.push(Effect::LoadMitmModules);
+                }
+                Err(err) => {
+                    self.status = Some(StatusMessage::error(match lang {
+                        UiLanguage::ZhCn => format!("拉取模块失败：{err}"),
+                        UiLanguage::EnUs => format!("Failed to fetch module: {err}"),
+                    }));
+                }
+            },
+            BackendEvent::MitmScriptExecuted(result) => match result {
+                Ok(output) => {
+                    let has_err = output.error.is_some();
+                    let name = output.name.clone();
+                    self.mitm_last_script_result = Some(output);
+                    self.status = Some(if has_err {
+                        StatusMessage::warning(match lang {
+                            UiLanguage::ZhCn => format!("脚本 {name} 执行返回错误，详见详情栏"),
+                            UiLanguage::EnUs => format!("Script {name} returned an error"),
+                        })
+                    } else {
+                        StatusMessage::success(match lang {
+                            UiLanguage::ZhCn => format!("脚本 {name} 执行完成"),
+                            UiLanguage::EnUs => format!("Script {name} completed"),
+                        })
+                    });
+                }
+                Err(err) => {
+                    self.status = Some(StatusMessage::error(match lang {
+                        UiLanguage::ZhCn => format!("运行脚本失败：{err}"),
+                        UiLanguage::EnUs => format!("Failed to run script: {err}"),
                     }));
                 }
             },
@@ -3324,6 +3742,16 @@ impl AppState {
                     *inspect = None;
                     *error = None;
                 }
+                ModalState::MitmExportCa { path: buf, error }
+                | ModalState::MitmEditHostname {
+                    value: buf, error, ..
+                }
+                | ModalState::MitmRunScript { name: buf, error }
+                    if buf.len() < 256 =>
+                {
+                    buf.push(ch);
+                    *error = None;
+                }
                 _ => {}
             }
             return;
@@ -3375,7 +3803,10 @@ impl AppState {
                     }
                 }
                 ModalState::EditPort { value, error }
-                | ModalState::EditUpdateInterval { value, error } => {
+                | ModalState::EditUpdateInterval { value, error }
+                | ModalState::MitmExportCa { path: value, error }
+                | ModalState::MitmEditHostname { value, error, .. }
+                | ModalState::MitmRunScript { name: value, error } => {
                     value.pop();
                     *error = None;
                 }
@@ -3442,7 +3873,10 @@ impl AppState {
                     }
                 }
                 ModalState::EditPort { value, error }
-                | ModalState::EditUpdateInterval { value, error } => {
+                | ModalState::EditUpdateInterval { value, error }
+                | ModalState::MitmExportCa { path: value, error }
+                | ModalState::MitmEditHostname { value, error, .. }
+                | ModalState::MitmRunScript { name: value, error } => {
                     value.clear();
                     *error = None;
                 }
@@ -3529,7 +3963,11 @@ impl AppState {
                 ModalState::Confirm { focus_confirm, .. } => {
                     *focus_confirm = !*focus_confirm;
                 }
-                ModalState::EditPort { .. } | ModalState::EditUpdateInterval { .. } => {}
+                ModalState::EditPort { .. }
+                | ModalState::EditUpdateInterval { .. }
+                | ModalState::MitmExportCa { .. }
+                | ModalState::MitmEditHostname { .. }
+                | ModalState::MitmRunScript { .. } => {}
                 ModalState::BackupExport { focus, .. } => {
                     *focus = if delta < 0 {
                         focus.prev()
@@ -3636,7 +4074,7 @@ impl AppState {
                         self.tools.info_scroll = shift_scroll(self.tools.info_scroll, 64, delta);
                     }
                 }
-                ToolsSubpage::Mitm => {
+                ToolsSubpage::MitmCapture => {
                     let len = self
                         .mitm_status
                         .as_ref()
@@ -3647,7 +4085,27 @@ impl AppState {
                         self.tools.info_scroll = shift_scroll(self.tools.info_scroll, 64, delta);
                     }
                 }
-                ToolsSubpage::Theme | ToolsSubpage::Keybindings | ToolsSubpage::Backup => {
+                ToolsSubpage::MitmModules => {
+                    shift_index(
+                        &mut self.tools.mitm_module_selected,
+                        self.mitm_modules.len(),
+                        delta,
+                    );
+                }
+                ToolsSubpage::MitmHostnames => {
+                    shift_index(
+                        &mut self.tools.mitm_hostname_selected,
+                        self.mitm_config.hostname.len(),
+                        delta,
+                    );
+                }
+                ToolsSubpage::MitmOptions => {
+                    shift_index(&mut self.tools.mitm_option_selected, 4, delta);
+                }
+                ToolsSubpage::MitmCertificate
+                | ToolsSubpage::Theme
+                | ToolsSubpage::Keybindings
+                | ToolsSubpage::Backup => {
                     self.tools.info_scroll = shift_scroll(self.tools.info_scroll, 64, delta);
                 }
             },
@@ -3898,6 +4356,20 @@ impl AppState {
                     .map_or(0, |status| status.recent_exchanges.len());
                 shift_index(&mut self.tools.mitm_selected, len, delta);
             }
+            ScrollRegion::ToolsMitmModules => {
+                shift_index(
+                    &mut self.tools.mitm_module_selected,
+                    self.mitm_modules.len(),
+                    delta,
+                );
+            }
+            ScrollRegion::ToolsMitmHostnames => {
+                shift_index(
+                    &mut self.tools.mitm_hostname_selected,
+                    self.mitm_config.hostname.len(),
+                    delta,
+                );
+            }
             ScrollRegion::ToolsInfo => {
                 self.tools.info_scroll = shift_scroll(self.tools.info_scroll, 64, delta);
             }
@@ -3926,7 +4398,10 @@ impl AppState {
                     ResourcesTab::Providers => self.update_selected_provider(effects),
                 },
                 ToolsSubpage::Tailscale => self.toggle_selected_tailnet_exit_node(effects),
-                ToolsSubpage::Mitm => self.toggle_mitm_capture(effects),
+                ToolsSubpage::MitmCapture => self.toggle_mitm_capture(effects),
+                ToolsSubpage::MitmHostnames | ToolsSubpage::MitmOptions => {
+                    effects.push(Effect::SaveMitmConfig(self.mitm_config.clone()));
+                }
                 ToolsSubpage::Backup => {
                     let current_secs = self.daemon_settings.subscription_update_interval_secs;
                     let value = if current_secs == 0 {
@@ -4261,6 +4736,19 @@ impl AppState {
                         )));
                         effects.push(Effect::CloseAllConnections);
                     }
+                    ConfirmAction::EnableMitm => {
+                        self.mitm_config.enable = true;
+                        self.tools.mitm_config_dirty = true;
+                        self.status = Some(StatusMessage::info(t(
+                            lang,
+                            "正在启用 HTTPS 解密并保存配置...",
+                            "Enabling HTTPS decryption...",
+                        )));
+                        effects.push(Effect::SaveMitmConfig(self.mitm_config.clone()));
+                    }
+                    ConfirmAction::RegenerateMitmCa => {
+                        self.generate_mitm_ca(effects);
+                    }
                 }
             }
             ModalState::ImportProfile { name, source, .. } => {
@@ -4476,6 +4964,70 @@ impl AppState {
                     scope,
                     strategy,
                 }));
+            }
+            ModalState::MitmExportCa { path, .. } => {
+                let trimmed = path.trim().to_owned();
+                if trimmed.is_empty() || trimmed.contains("..") {
+                    if let Some(ModalState::MitmExportCa { error, .. }) = &mut self.modal {
+                        *error = Some(
+                            t(
+                                lang,
+                                "路径不能为空且禁止包含 '..'",
+                                "Path must be non-empty and must not contain '..'",
+                            )
+                            .into(),
+                        );
+                    }
+                } else {
+                    self.modal = None;
+                    effects.push(Effect::ExportMitmCa { path: trimmed });
+                }
+            }
+            ModalState::MitmEditHostname { index, value, .. } => {
+                let trimmed = value.trim().to_owned();
+                if trimmed.is_empty() || trimmed.contains(' ') {
+                    if let Some(ModalState::MitmEditHostname { error, .. }) = &mut self.modal {
+                        *error = Some(
+                            t(
+                                lang,
+                                "主机名不能为空且不能包含空格",
+                                "Hostname must not be empty or contain spaces",
+                            )
+                            .into(),
+                        );
+                    }
+                } else {
+                    match index {
+                        Some(idx) if idx < self.mitm_config.hostname.len() => {
+                            self.mitm_config.hostname[idx] = trimmed;
+                        }
+                        _ => {
+                            self.mitm_config.hostname.push(trimmed);
+                            self.tools.mitm_hostname_selected =
+                                self.mitm_config.hostname.len().saturating_sub(1);
+                        }
+                    }
+                    self.tools.mitm_config_dirty = true;
+                    self.mitm_validation_issues.clear();
+                    self.modal = None;
+                }
+            }
+            ModalState::MitmRunScript { name, .. } => {
+                let trimmed = name.trim().to_owned();
+                if trimmed.is_empty() {
+                    if let Some(ModalState::MitmRunScript { error, .. }) = &mut self.modal {
+                        *error = Some(
+                            t(lang, "脚本名称不能为空", "Script name must not be empty").into(),
+                        );
+                    }
+                } else {
+                    self.modal = None;
+                    self.status = Some(StatusMessage::info(match lang {
+                        UiLanguage::ZhCn => format!("正在执行脚本 {trimmed}..."),
+                        UiLanguage::EnUs => format!("Running script {trimmed}..."),
+                    }));
+                    effects.push(Effect::RunMitmScript(trimmed));
+                }
             }
         }
     }

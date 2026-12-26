@@ -29,6 +29,8 @@ pub enum ScrollRegion {
     ToolsLogs,
     ToolsTailnetPeers,
     ToolsMitmExchanges,
+    ToolsMitmModules,
+    ToolsMitmHostnames,
     ToolsInfo,
     ModalList,
 }
@@ -163,8 +165,22 @@ pub enum MouseTarget {
 
     /// Tools -> MITM 交互目标。
     ToolsMitmToggleCaptureButton,
+    ToolsMitmToggleEnableButton,
     ToolsMitmGenerateCaButton,
+    ToolsMitmExportCaButton,
+    ToolsMitmCheckTrustButton,
     ToolsMitmExchangeRow(usize),
+    ToolsMitmModuleRow(usize),
+    ToolsMitmFetchAllModulesButton,
+    ToolsMitmFetchSelectedModuleButton,
+    ToolsMitmRunScriptButton,
+    ToolsMitmHostnameRow(usize),
+    ToolsMitmAddHostnameButton,
+    ToolsMitmEditHostnameButton,
+    ToolsMitmDeleteHostnameButton,
+    ToolsMitmValidateHostnamesButton,
+    ToolsMitmOptionRow(usize),
+    ToolsMitmApplyConfigButton,
 
     /// Tools -> 设置 -> 订阅自动更新间隔（秒数预设与自定义弹窗按钮）。
     ToolsUpdateIntervalPreset(u64),

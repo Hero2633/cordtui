@@ -5,6 +5,7 @@ pub mod convert;
 pub mod core_manager;
 pub mod hub;
 pub mod ledger;
+pub mod mitm;
 pub mod probe;
 pub mod server;
 pub mod settings;

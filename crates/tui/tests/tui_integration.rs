@@ -253,7 +253,11 @@ async fn zero_forbidden_chars_across_all_six_pages_tools_subpages_and_modals() {
             ToolsSubpage::Dns,
             ToolsSubpage::Logs,
             ToolsSubpage::Tailscale,
-            ToolsSubpage::Mitm,
+            ToolsSubpage::MitmCapture,
+            ToolsSubpage::MitmCertificate,
+            ToolsSubpage::MitmModules,
+            ToolsSubpage::MitmHostnames,
+            ToolsSubpage::MitmOptions,
             ToolsSubpage::Theme,
             ToolsSubpage::Keybindings,
             ToolsSubpage::Backup,
@@ -1284,7 +1288,7 @@ async fn tools_grouped_menu_subpages_on_demand_logs_zero_one_zero_and_disabled_c
     executor.dispatch_all(effects);
     assert_eq!(state.tools.subpage, ToolsSubpage::Menu);
 
-    let effects = state.reduce(Action::OpenToolsSubpage(ToolsSubpage::Mitm));
+    let effects = state.reduce(Action::OpenToolsSubpage(ToolsSubpage::MitmCapture));
     executor.dispatch_all(effects);
     let mitm_screen = render_test_frame(&mut terminal, &mut state, &mut hit_map);
     assert!(mitm_screen.contains("MITM") && mitm_screen.contains("当前内核未启用此功能"));
@@ -2469,7 +2473,7 @@ async fn route2_daemon_capabilities_unlock_all_six_views_and_on_demand_streams()
     );
 
     // 6) 切换至 Tools -> MITM：验证 Tailnet 流立即取消（0），MITM 视图渲染并支持开关抓包与生成 CA
-    let effects = state.reduce(Action::OpenToolsSubpage(ToolsSubpage::Mitm));
+    let effects = state.reduce(Action::OpenToolsSubpage(ToolsSubpage::MitmCapture));
     executor.dispatch_all(effects);
     drain_events(&mut state, &executor, &mut rx, 120).await;
     assert_eq!(backend.active_tailnet_subscriptions(), 0);
@@ -2503,24 +2507,32 @@ async fn route2_daemon_capabilities_unlock_all_six_views_and_on_demand_streams()
             .is_some_and(|m| m.capture_enabled)
     );
 
+    // 英文模式下再次校验 MITM Capture 无违禁字符
+    state.reduce(Action::SetLanguage(UiLanguage::EnUs));
+    let mitm_en = render_test_frame(&mut terminal, &mut state, &mut hit_map);
+    assert!(mitm_en.contains("MITM Capture"));
+    assert_buffer_has_zero_forbidden_chars(&terminal, "Route2/MitmEn");
+
+    // 切换至证书子页点击 [ Regenerate ] 并确认重生成 CA
+    let effects = state.reduce(Action::OpenToolsSubpage(ToolsSubpage::MitmCertificate));
+    executor.dispatch_all(effects);
+    drain_events(&mut state, &executor, &mut rx, 120).await;
+    let cert_en = render_test_frame(&mut terminal, &mut state, &mut hit_map);
+    assert!(cert_en.contains("MITM Certificate"));
+    assert_buffer_has_zero_forbidden_chars(&terminal, "Route2/MitmCertEn");
     let (ca_x, ca_y) = hit_map
         .center_of(&MouseTarget::ToolsMitmGenerateCaButton)
         .expect("ToolsMitmGenerateCaButton must be registered");
-    let effects = state.reduce(map_mouse_event(
+    state.reduce(map_mouse_event(
         &hit_map,
         &mut dbl,
         mouse_click(ca_x, ca_y),
         t0 + Duration::from_millis(1200),
     ));
+    let effects = state.reduce(Action::ModalConfirm);
     executor.dispatch_all(effects);
     drain_events(&mut state, &executor, &mut rx, 120).await;
     assert!(backend.recorded_calls().contains(&MockCall::MitmGenerateCa));
-
-    // 英文模式下再次校验 MITM 与 Tailscale 无违禁字符
-    state.reduce(Action::SetLanguage(UiLanguage::EnUs));
-    let mitm_en = render_test_frame(&mut terminal, &mut state, &mut hit_map);
-    assert!(mitm_en.contains("MITM Capture"));
-    assert_buffer_has_zero_forbidden_chars(&terminal, "Route2/MitmEn");
 
     executor.shutdown();
 }
@@ -3009,6 +3021,197 @@ async fn backup_and_restore_modals_export_inspect_and_restore_via_mouse_and_keyb
         en_frame.contains("Local Backup & Restore"),
         "en_frame=\n{en_frame}"
     );
+
+    executor.shutdown();
+}
+
+#[tokio::test]
+async fn fc1_mitm_five_subpages_route_independently_and_persist_ops() {
+    use cordtui_domain::{MitmModuleResourceStatus, MitmModuleStatus};
+
+    let mut snap = MockBackend::with_daemon_sample_data().snapshot();
+    snap.mitm_modules = vec![MitmModuleStatus {
+        name: "demo-rewrite".into(),
+        enabled: true,
+        in_force: true,
+        problem: None,
+        off_reason: None,
+        resources: vec![MitmModuleResourceStatus {
+            url: "https://example.com/rewrite.js".into(),
+            kind: "script".into(),
+            state: "ok".into(),
+            file: Some("rewrite.js".into()),
+            error: None,
+            lines: vec![5],
+        }],
+        refused_rules: vec!["L9: unknown policy".into()],
+    }];
+    let backend = MockBackend::from_snapshot(snap);
+
+    let profile_store = MockProfileStore::new();
+    let config = TuiConfig::default();
+    let (tx, mut rx) = mpsc::channel(128);
+    let mut state = AppState::new(&config, true, backend.capabilities());
+    state.active_tab = Tab::Tools;
+    let executor = EffectExecutor::new(
+        Arc::new(backend.clone()),
+        Some(Arc::new(profile_store)),
+        config,
+        tx,
+    );
+
+    let mut terminal = Terminal::new(TestBackend::new(110, 36)).expect("test terminal");
+    let mut hit_map = HitMap::default();
+    let mut dbl = DoubleClickTracker::default();
+    let t0 = Instant::now();
+
+    // 1) 核实菜单第 5..=9 项分别路由至 5 个独立 MITM 子页
+    let expected = [
+        (5, ToolsSubpage::MitmCapture),
+        (6, ToolsSubpage::MitmCertificate),
+        (7, ToolsSubpage::MitmModules),
+        (8, ToolsSubpage::MitmHostnames),
+        (9, ToolsSubpage::MitmOptions),
+    ];
+    for (idx, expected_subpage) in expected {
+        state.tools.subpage = ToolsSubpage::Menu;
+        state.tools.menu_selected = idx;
+        let effects = state.reduce(map_key_event(&state, key(KeyCode::Enter)));
+        executor.dispatch_all(effects);
+        drain_events(&mut state, &executor, &mut rx, 60).await;
+        assert_eq!(state.tools.subpage, expected_subpage);
+        let screen = render_test_frame(&mut terminal, &mut state, &mut hit_map);
+        assert_buffer_has_zero_forbidden_chars(&terminal, "FC1/MitmSubpage");
+        assert!(!screen.trim().is_empty());
+    }
+
+    // 2) Capture：点击启用解密 -> 弹风险确认 -> 确认后持久化
+    let effects = state.reduce(Action::OpenToolsSubpage(ToolsSubpage::MitmCapture));
+    executor.dispatch_all(effects);
+    drain_events(&mut state, &executor, &mut rx, 60).await;
+    render_test_frame(&mut terminal, &mut state, &mut hit_map);
+    let (ex, ey) = hit_map
+        .center_of(&MouseTarget::ToolsMitmToggleEnableButton)
+        .expect("ToolsMitmToggleEnableButton registered");
+    state.reduce(map_mouse_event(&hit_map, &mut dbl, mouse_click(ex, ey), t0));
+    assert!(matches!(
+        state.modal,
+        Some(ModalState::Confirm {
+            action: ConfirmAction::EnableMitm,
+            ..
+        })
+    ));
+    let effects = state.reduce(Action::ModalConfirm);
+    executor.dispatch_all(effects);
+    drain_events(&mut state, &executor, &mut rx, 60).await;
+    assert!(backend.snapshot().mitm_config.enable);
+
+    // 3) Certificate：展示信任状态，导出 PEM 校验拒绝 `..` 后接受合法路径
+    let effects = state.reduce(Action::OpenToolsSubpage(ToolsSubpage::MitmCertificate));
+    executor.dispatch_all(effects);
+    drain_events(&mut state, &executor, &mut rx, 60).await;
+    let cert_screen = render_test_frame(&mut terminal, &mut state, &mut hit_map);
+    assert!(cert_screen.contains("CN=cordtui-mitm"));
+    assert!(cert_screen.contains("未安装到系统信任库") || cert_screen.contains("系统已信任"));
+    let (px, py) = hit_map
+        .center_of(&MouseTarget::ToolsMitmExportCaButton)
+        .expect("ToolsMitmExportCaButton registered");
+    state.reduce(map_mouse_event(
+        &hit_map,
+        &mut dbl,
+        mouse_click(px, py),
+        t0 + Duration::from_millis(200),
+    ));
+    assert!(matches!(state.modal, Some(ModalState::MitmExportCa { .. })));
+    state.reduce(Action::InputClear);
+    for ch in "../bad.pem".chars() {
+        state.reduce(Action::InputChar(ch));
+    }
+    state.reduce(Action::ModalConfirm);
+    assert!(matches!(
+        state.modal,
+        Some(ModalState::MitmExportCa { error: Some(_), .. })
+    ));
+    state.reduce(Action::InputClear);
+    for ch in "./exported-ca.pem".chars() {
+        state.reduce(Action::InputChar(ch));
+    }
+    let effects = state.reduce(Action::ModalConfirm);
+    executor.dispatch_all(effects);
+    drain_events(&mut state, &executor, &mut rx, 60).await;
+    assert!(state.modal.is_none());
+
+    // 4) Modules：展示模块状态、拉取与运行脚本
+    let effects = state.reduce(Action::OpenToolsSubpage(ToolsSubpage::MitmModules));
+    executor.dispatch_all(effects);
+    drain_events(&mut state, &executor, &mut rx, 60).await;
+    let mod_screen = render_test_frame(&mut terminal, &mut state, &mut hit_map);
+    assert!(mod_screen.contains("demo-rewrite"));
+    assert!(mod_screen.contains("unknown policy"));
+    let (sx, sy) = hit_map
+        .center_of(&MouseTarget::ToolsMitmRunScriptButton)
+        .expect("ToolsMitmRunScriptButton registered");
+    state.reduce(map_mouse_event(
+        &hit_map,
+        &mut dbl,
+        mouse_click(sx, sy),
+        t0 + Duration::from_millis(400),
+    ));
+    for ch in "demo-hook".chars() {
+        state.reduce(Action::InputChar(ch));
+    }
+    let effects = state.reduce(Action::ModalConfirm);
+    executor.dispatch_all(effects);
+    drain_events(&mut state, &executor, &mut rx, 60).await;
+    let mod_screen_after = render_test_frame(&mut terminal, &mut state, &mut hit_map);
+    assert!(mod_screen_after.contains("mock executed demo-hook"));
+
+    // 5) Hostnames：添加、校验并应用重载
+    let effects = state.reduce(Action::OpenToolsSubpage(ToolsSubpage::MitmHostnames));
+    executor.dispatch_all(effects);
+    drain_events(&mut state, &executor, &mut rx, 60).await;
+    render_test_frame(&mut terminal, &mut state, &mut hit_map);
+    let (ax, ay) = hit_map
+        .center_of(&MouseTarget::ToolsMitmAddHostnameButton)
+        .expect("ToolsMitmAddHostnameButton registered");
+    state.reduce(map_mouse_event(
+        &hit_map,
+        &mut dbl,
+        mouse_click(ax, ay),
+        t0 + Duration::from_millis(600),
+    ));
+    for ch in "api.example.com".chars() {
+        state.reduce(Action::InputChar(ch));
+    }
+    state.reduce(Action::ModalConfirm);
+    let effects = state.reduce(Action::ValidateMitmHostnames);
+    executor.dispatch_all(effects);
+    drain_events(&mut state, &executor, &mut rx, 60).await;
+    let host_screen = render_test_frame(&mut terminal, &mut state, &mut hit_map);
+    assert!(host_screen.contains("api.example.com"));
+    let effects = state.reduce(Action::ApplyMitmConfig);
+    executor.dispatch_all(effects);
+    drain_events(&mut state, &executor, &mut rx, 60).await;
+    assert_eq!(
+        backend.snapshot().mitm_config.hostname,
+        vec!["api.example.com".to_owned()]
+    );
+
+    // 6) Options：切换 4 项高级开关并应用重载
+    let effects = state.reduce(Action::OpenToolsSubpage(ToolsSubpage::MitmOptions));
+    executor.dispatch_all(effects);
+    drain_events(&mut state, &executor, &mut rx, 60).await;
+    for idx in 0..4 {
+        state.reduce(Action::ToggleMitmOption(idx));
+    }
+    let effects = state.reduce(Action::ApplyMitmConfig);
+    executor.dispatch_all(effects);
+    drain_events(&mut state, &executor, &mut rx, 60).await;
+    let saved = backend.snapshot().mitm_config;
+    assert!(saved.skip_server_cert_verify);
+    assert!(!saved.auto_quic_block);
+    assert!(saved.h2);
+    assert!(saved.decrypt_untrusted);
 
     executor.shutdown();
 }

@@ -529,7 +529,9 @@ pub fn mitm_cert_to_ca_info(cert: &ipc::MitmCertificate) -> Option<MitmCaInfo> {
         installed: !info.pem.is_empty(),
         subject: (!info.subject.is_empty()).then(|| info.subject.clone()),
         fingerprint: (!info.fingerprint.is_empty()).then(|| info.fingerprint.clone()),
+        not_before: (!info.not_before.is_empty()).then(|| info.not_before.clone()),
         not_after: (!info.not_after.is_empty()).then(|| info.not_after.clone()),
+        pem: (!info.pem.is_empty()).then(|| info.pem.clone()),
     })
 }
 

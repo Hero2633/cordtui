@@ -19,8 +19,10 @@ use cordtui_domain::{
     ConfigReloadSource, ConnectionSnapshot, CoreBackend, CoreRuntimeInfo, CoreVersion, CtlRequest,
     CtlResponse, CtlStreamFrame, CtlStreamKind, DaemonSettings, DnsQueryRecord, DnsQueryResult,
     ExitIpInfo, GeneralConfig, GeneralPatch, LogEntry, LogLevel, MemorySample, MitmCaInfo,
-    MitmStatus, ProviderCatalog, ProxyCatalog, RuleItem, ServiceProbeResult, ServiceProbeTarget,
-    StreamSubscription, TailnetStatus, TrafficRange, TrafficSample, TrafficStatsReport,
+    MitmConfig, MitmModuleStatus, MitmScriptRunResult, MitmStatus, MitmTrustCheck,
+    MitmValidationIssue, ProviderCatalog, ProxyCatalog, RuleItem, ServiceProbeResult,
+    ServiceProbeTarget, StreamSubscription, TailnetStatus, TrafficRange, TrafficSample,
+    TrafficStatsReport,
 };
 use tracing::warn;
 
@@ -548,6 +550,78 @@ impl CoreBackend for DaemonBackend {
         match self.call(CtlRequest::MitmGenerateCa).await? {
             CtlResponse::MitmCa(ca) => Ok(ca),
             other => Err(frame::unexpected_response("MitmCa", &other)),
+        }
+    }
+
+    async fn mitm_config(&self) -> Result<MitmConfig, BackendError> {
+        match self.call(CtlRequest::MitmConfig).await? {
+            CtlResponse::MitmConfig(cfg) => Ok(cfg),
+            other => Err(frame::unexpected_response("MitmConfig", &other)),
+        }
+    }
+
+    async fn update_mitm_config(&self, config: MitmConfig) -> Result<MitmConfig, BackendError> {
+        match self.call(CtlRequest::UpdateMitmConfig { config }).await? {
+            CtlResponse::MitmConfig(cfg) => Ok(cfg),
+            other => Err(frame::unexpected_response("MitmConfig", &other)),
+        }
+    }
+
+    async fn mitm_validate_hostnames(
+        &self,
+        hostnames: Vec<String>,
+    ) -> Result<Vec<MitmValidationIssue>, BackendError> {
+        match self
+            .call(CtlRequest::MitmValidateHostnames { hostnames })
+            .await?
+        {
+            CtlResponse::MitmValidationIssues(issues) => Ok(issues),
+            other => Err(frame::unexpected_response("MitmValidationIssues", &other)),
+        }
+    }
+
+    async fn mitm_trust_check(&self) -> Result<MitmTrustCheck, BackendError> {
+        match self.call(CtlRequest::MitmTrustCheck).await? {
+            CtlResponse::MitmTrustCheck(check) => Ok(check),
+            other => Err(frame::unexpected_response("MitmTrustCheck", &other)),
+        }
+    }
+
+    async fn mitm_export_ca(&self, path: &str) -> Result<String, BackendError> {
+        match self
+            .call(CtlRequest::MitmExportCa {
+                path: path.to_owned(),
+            })
+            .await?
+        {
+            CtlResponse::MitmExportedCa { path } => Ok(path),
+            other => Err(frame::unexpected_response("MitmExportedCa", &other)),
+        }
+    }
+
+    async fn mitm_modules(&self) -> Result<Vec<MitmModuleStatus>, BackendError> {
+        match self.call(CtlRequest::MitmModules).await? {
+            CtlResponse::MitmModules(modules) => Ok(modules),
+            other => Err(frame::unexpected_response("MitmModules", &other)),
+        }
+    }
+
+    async fn mitm_fetch_module(&self, name: Option<&str>) -> Result<(), BackendError> {
+        self.call_ack(CtlRequest::MitmFetchModule {
+            name: name.map(ToOwned::to_owned),
+        })
+        .await
+    }
+
+    async fn mitm_run_script(&self, name: &str) -> Result<MitmScriptRunResult, BackendError> {
+        match self
+            .call(CtlRequest::MitmRunScript {
+                name: name.to_owned(),
+            })
+            .await?
+        {
+            CtlResponse::MitmScriptOutput(output) => Ok(output),
+            other => Err(frame::unexpected_response("MitmScriptOutput", &other)),
         }
     }
 

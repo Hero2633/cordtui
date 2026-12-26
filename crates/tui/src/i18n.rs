@@ -68,7 +68,11 @@ pub fn tools_subpage_title(subpage: ToolsSubpage, lang: UiLanguage) -> &'static 
         (ToolsSubpage::Dns, UiLanguage::ZhCn) => "DNS 工具",
         (ToolsSubpage::Logs, UiLanguage::ZhCn) => "运行日志",
         (ToolsSubpage::Tailscale, UiLanguage::ZhCn) => "Tailscale 组网",
-        (ToolsSubpage::Mitm, UiLanguage::ZhCn) => "MITM 抓包",
+        (ToolsSubpage::MitmCapture, UiLanguage::ZhCn) => "MITM 抓包",
+        (ToolsSubpage::MitmCertificate, UiLanguage::ZhCn) => "MITM 证书",
+        (ToolsSubpage::MitmModules, UiLanguage::ZhCn) => "MITM 模块",
+        (ToolsSubpage::MitmHostnames, UiLanguage::ZhCn) => "MITM 主机名",
+        (ToolsSubpage::MitmOptions, UiLanguage::ZhCn) => "MITM 选项",
         (ToolsSubpage::Theme, UiLanguage::ZhCn) => "外观主题",
         (ToolsSubpage::Keybindings, UiLanguage::ZhCn) => "快捷键管理",
         (ToolsSubpage::Backup, UiLanguage::ZhCn) => "备份与恢复",
@@ -79,7 +83,11 @@ pub fn tools_subpage_title(subpage: ToolsSubpage, lang: UiLanguage) -> &'static 
         (ToolsSubpage::Dns, UiLanguage::EnUs) => "DNS Tools",
         (ToolsSubpage::Logs, UiLanguage::EnUs) => "Logs",
         (ToolsSubpage::Tailscale, UiLanguage::EnUs) => "Tailscale",
-        (ToolsSubpage::Mitm, UiLanguage::EnUs) => "MITM Capture",
+        (ToolsSubpage::MitmCapture, UiLanguage::EnUs) => "MITM Capture",
+        (ToolsSubpage::MitmCertificate, UiLanguage::EnUs) => "MITM Certificate",
+        (ToolsSubpage::MitmModules, UiLanguage::EnUs) => "MITM Modules",
+        (ToolsSubpage::MitmHostnames, UiLanguage::EnUs) => "MITM Hostnames",
+        (ToolsSubpage::MitmOptions, UiLanguage::EnUs) => "MITM Options",
         (ToolsSubpage::Theme, UiLanguage::EnUs) => "Theme",
         (ToolsSubpage::Keybindings, UiLanguage::EnUs) => "Keybindings",
         (ToolsSubpage::Backup, UiLanguage::EnUs) => "Backup & Restore",
@@ -265,8 +273,20 @@ pub fn bottom_hint(tab: Tab, tools_subpage: ToolsSubpage, lang: UiLanguage) -> &
         (Tab::Tools, ToolsSubpage::Tailscale, UiLanguage::ZhCn) => {
             "Esc 返回工具  j/k 选节点  Enter/Space 切换 Exit Node  c 清除出口  r 刷新"
         }
-        (Tab::Tools, ToolsSubpage::Mitm, UiLanguage::ZhCn) => {
-            "Esc 返回工具  Enter/Space 开关抓包  g 生成 CA 证书  j/k 滚动会话  r 刷新"
+        (Tab::Tools, ToolsSubpage::MitmCapture, UiLanguage::ZhCn) => {
+            "Esc 返回工具  Enter/Space 开关抓包  e 解密开关  j/k 滚动会话  r 刷新"
+        }
+        (Tab::Tools, ToolsSubpage::MitmCertificate, UiLanguage::ZhCn) => {
+            "Esc 返回工具  g 生成/重生成 CA  x 导出 PEM  c 复检信任  r 刷新"
+        }
+        (Tab::Tools, ToolsSubpage::MitmModules, UiLanguage::ZhCn) => {
+            "Esc 返回工具  j/k 选择  u 拉取选中  U 拉取全部  s 运行脚本  r 刷新"
+        }
+        (Tab::Tools, ToolsSubpage::MitmHostnames, UiLanguage::ZhCn) => {
+            "Esc 返回工具  a 添加  e 编辑  d 删除  v 校验  Enter 应用重载"
+        }
+        (Tab::Tools, ToolsSubpage::MitmOptions, UiLanguage::ZhCn) => {
+            "Esc 返回工具  j/k 选择  Space 切换  Enter 应用并重载"
         }
         (Tab::Tools, ToolsSubpage::Backup, UiLanguage::ZhCn) => {
             "Esc 返回工具  h/l 切换更新间隔  e 导出备份  i 恢复备份  Enter 自定义间隔"
@@ -297,8 +317,20 @@ pub fn bottom_hint(tab: Tab, tools_subpage: ToolsSubpage, lang: UiLanguage) -> &
         (Tab::Tools, ToolsSubpage::Tailscale, UiLanguage::EnUs) => {
             "Esc Back  j/k Select Peer  Enter/Space Toggle Exit Node  c Clear Exit  r Refresh"
         }
-        (Tab::Tools, ToolsSubpage::Mitm, UiLanguage::EnUs) => {
-            "Esc Back  Enter/Space Toggle Capture  g Generate CA  j/k Scroll  r Refresh"
+        (Tab::Tools, ToolsSubpage::MitmCapture, UiLanguage::EnUs) => {
+            "Esc Back  Enter/Space Capture  e Decrypt  j/k Scroll  r Refresh"
+        }
+        (Tab::Tools, ToolsSubpage::MitmCertificate, UiLanguage::EnUs) => {
+            "Esc Back  g Generate/Regen CA  x Export PEM  c Check Trust  r Refresh"
+        }
+        (Tab::Tools, ToolsSubpage::MitmModules, UiLanguage::EnUs) => {
+            "Esc Back  j/k Select  u Fetch  U Fetch All  s Run Script  r Refresh"
+        }
+        (Tab::Tools, ToolsSubpage::MitmHostnames, UiLanguage::EnUs) => {
+            "Esc Back  a Add  e Edit  d Delete  v Validate  Enter Apply"
+        }
+        (Tab::Tools, ToolsSubpage::MitmOptions, UiLanguage::EnUs) => {
+            "Esc Back  j/k Select  Space Toggle  Enter Apply & Reload"
         }
         (Tab::Tools, ToolsSubpage::Backup, UiLanguage::EnUs) => {
             "Esc Back  h/l Interval  e Export Backup  i Restore Backup  Enter Custom"

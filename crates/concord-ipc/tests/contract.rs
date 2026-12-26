@@ -10,8 +10,10 @@ use cordtui_concord_ipc::types::{
     ApplyFallbackSource, ApplySource, ApplyWholeSource, ClientInfo, ConfigApplyParams,
     ConfigApplyResult, ConfigPatchParams, ConnectionDelta, CoreEvent, EngineStartParams,
     EngineState, EngineStatus, HelloParams, HelloResult, MeshLogin, MeshNetwork, MeshState,
-    MeshStatus, MitmCertificateInfo, MitmExchangeSummary, MitmQueryAnswer, MitmRateBucket, Options,
-    ProtocolRange, ProxyDelta, ReplaySource, StateChangeKind, TunPatch, TunnelMode,
+    MeshStatus, MitmCertificateInfo, MitmExchangeSummary, MitmFetchModuleParams, MitmIssue,
+    MitmIssueKind, MitmModuleStatus, MitmModuleStatusList, MitmQueryAnswer, MitmRateBucket,
+    MitmScriptOutput, MitmScriptParams, MitmScriptResult, MitmValidateParams, MitmValidateResult,
+    Options, ProtocolRange, ProxyDelta, ReplaySource, StateChangeKind, TunPatch, TunnelMode,
 };
 use cordtui_concord_ipc::{
     DEFAULT_BATCH_MS, DEFAULT_CREDIT, MAX_BATCH_BYTES, MAX_MESSAGE, MAX_REPLY, PROTOCOL_VERSION,
@@ -389,4 +391,101 @@ fn core_dto_fields_align_with_schema_defs_and_support_dual_versions() {
         "faults": [{ "service": "tun", "reason": "permission_denied", "message": "denied" }]
     }))
     .expect("decode EngineStatus");
+}
+
+#[test]
+fn mitm_extended_dtos_match_upstream_schema() {
+    let schema = load_schema();
+    let defs = schema["$defs"].as_object().expect("$defs object");
+
+    let validate_params = serde_json::to_value(MitmValidateParams {
+        config: serde_json::json!({ "hostname": ["example.com"] }),
+    })
+    .unwrap();
+    for key in validate_params.as_object().unwrap().keys() {
+        assert!(
+            defs["MitmValidateParams"]["properties"]
+                .as_object()
+                .unwrap()
+                .contains_key(key),
+            "MitmValidateParams key `{key}` not in schema"
+        );
+    }
+
+    let validate_result: MitmValidateResult = serde_json::from_value(serde_json::json!({
+        "issues": {
+            "hostname": [{ "index": 1, "kind": "invalid", "message": "bad host" }]
+        },
+        "views": {}
+    }))
+    .expect("decode MitmValidateResult");
+    assert_eq!(
+        validate_result.issues["hostname"],
+        vec![MitmIssue {
+            index: 1,
+            kind: MitmIssueKind::Invalid,
+            message: "bad host".into(),
+        }]
+    );
+
+    let mod_status_props = defs["MitmModuleStatus"]["properties"].as_object().unwrap();
+    let mod_status_json = serde_json::to_value(MitmModuleStatus::default()).unwrap();
+    for key in mod_status_json.as_object().unwrap().keys() {
+        assert!(
+            mod_status_props.contains_key(key),
+            "MitmModuleStatus key `{key}` not in schema"
+        );
+    }
+
+    let mod_list: MitmModuleStatusList = serde_json::from_value(serde_json::json!({
+        "modules": [{
+            "name": "sample-mod",
+            "enabled": true,
+            "inForce": false,
+            "problem": { "reason": "unreadable", "detail": "missing file" },
+            "off": null,
+            "resources": [{
+                "url": "https://example.com/mod.js",
+                "kind": "script",
+                "lines": [3],
+                "file": null,
+                "state": "failed",
+                "error": { "reason": "http", "status": 404, "detail": "not found" }
+            }],
+            "refusedRules": [{ "line": 7, "detail": "unknown policy" }],
+            "hostNetwork": { "nameserver": null, "routeAddress": [] }
+        }]
+    }))
+    .expect("decode MitmModuleStatusList");
+    assert_eq!(mod_list.modules.len(), 1);
+    assert_eq!(mod_list.modules[0].name, "sample-mod");
+    assert!(!mod_list.modules[0].in_force);
+
+    let fetch_json = serde_json::to_value(MitmFetchModuleParams {
+        name: Some("sample-mod".into()),
+    })
+    .unwrap();
+    assert_eq!(fetch_json, serde_json::json!({ "name": "sample-mod" }));
+
+    let script_params = serde_json::to_value(MitmScriptParams {
+        name: "demo".into(),
+    })
+    .unwrap();
+    assert_eq!(script_params, serde_json::json!({ "name": "demo" }));
+
+    let script_result: MitmScriptResult = serde_json::from_value(serde_json::json!({
+        "result": {
+            "logs": ["ok"],
+            "result": "{\"done\":true}"
+        }
+    }))
+    .expect("decode MitmScriptResult");
+    assert_eq!(
+        script_result.result,
+        MitmScriptOutput {
+            logs: vec!["ok".into()],
+            result: Some("{\"done\":true}".into()),
+            error: None,
+        }
+    );
 }

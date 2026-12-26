@@ -1008,7 +1008,136 @@ pub struct MitmCaInfo {
     #[serde(default)]
     pub fingerprint: Option<String>,
     #[serde(default)]
+    pub not_before: Option<String>,
+    #[serde(default)]
     pub not_after: Option<String>,
+    #[serde(default)]
+    pub pem: Option<String>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// MITM 可持久化配置项（对应上游 `mitm` YAML 配置段与 FlClash `Mitm` 选项）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MitmConfig {
+    #[serde(default)]
+    pub enable: bool,
+    #[serde(default)]
+    pub hostname: Vec<String>,
+    #[serde(default)]
+    pub skip_server_cert_verify: bool,
+    #[serde(default = "default_true")]
+    pub auto_quic_block: bool,
+    #[serde(default)]
+    pub h2: bool,
+    #[serde(default)]
+    pub decrypt_untrusted: bool,
+}
+
+impl Default for MitmConfig {
+    fn default() -> Self {
+        Self {
+            enable: false,
+            hostname: Vec::new(),
+            skip_server_cert_verify: false,
+            auto_quic_block: true,
+            h2: false,
+            decrypt_untrusted: false,
+        }
+    }
+}
+
+/// 本机系统信任库对当前 MITM CA 的信任检查状态。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MitmTrustState {
+    NotGenerated,
+    NotInstalled,
+    Untrusted,
+    Trusted,
+    #[default]
+    Unknown,
+}
+
+/// Linux 系统信任库只读检查结果与手动安装/移除引导。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MitmTrustCheck {
+    #[serde(default)]
+    pub state: MitmTrustState,
+    #[serde(default)]
+    pub checked_bundles: Vec<String>,
+    #[serde(default)]
+    pub matched_bundle: Option<String>,
+    #[serde(default)]
+    pub install_hint: String,
+    #[serde(default)]
+    pub remove_hint: String,
+    #[serde(default)]
+    pub detail: Option<String>,
+}
+
+/// `mitm.validate` 单条校验问题。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MitmValidationIssue {
+    #[serde(default)]
+    pub list: String,
+    #[serde(default)]
+    pub index: u32,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub message: String,
+}
+
+/// MITM 模块关联远程资源状态。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MitmModuleResourceStatus {
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub file: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub lines: Vec<u32>,
+}
+
+/// MITM 模块运行态状态（来自 `mitm.moduleStatus`）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MitmModuleStatus {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub in_force: bool,
+    #[serde(default)]
+    pub problem: Option<String>,
+    #[serde(default)]
+    pub off_reason: Option<String>,
+    #[serde(default)]
+    pub resources: Vec<MitmModuleResourceStatus>,
+    #[serde(default)]
+    pub refused_rules: Vec<String>,
+}
+
+/// `mitm.runScript` 脚本运行输出。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MitmScriptRunResult {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub logs: Vec<String>,
+    #[serde(default)]
+    pub result: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
 }
 
 /// 单条 MITM HTTPS 抓包请求/响应摘要。

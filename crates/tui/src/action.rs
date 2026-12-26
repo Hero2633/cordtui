@@ -7,7 +7,8 @@ use cordtui_domain::{
     BackupRestoreReport, BackupRestoreRequest, BackupScope, CaptureOverview, ConfigReloadSource,
     ConnectionSnapshot, CoreRuntimeInfo, CoreVersion, DaemonSettings, DnsQueryRecord,
     DnsQueryResult, ExitIpInfo, GeneralConfig, GeneralPatch, LogEntry, LogLevel, MemorySample,
-    MitmCaInfo, MitmStatus, ProfileEntry, ProfileValidationReport, ProviderCatalog, ProxyCatalog,
+    MitmCaInfo, MitmConfig, MitmModuleStatus, MitmScriptRunResult, MitmStatus, MitmTrustCheck,
+    MitmValidationIssue, ProfileEntry, ProfileValidationReport, ProviderCatalog, ProxyCatalog,
     RestoreStrategy, RuleItem, ServiceProbeResult, StreamEvent, SystemProxyStatus, TailnetStatus,
     TrafficRange, TrafficSample, TrafficStatsReport, TunnelMode, UiLanguage, ValidationWarning,
 };
@@ -115,7 +116,11 @@ pub enum ToolsSubpage {
     Dns,
     Logs,
     Tailscale,
-    Mitm,
+    MitmCapture,
+    MitmCertificate,
+    MitmModules,
+    MitmHostnames,
+    MitmOptions,
     Theme,
     Keybindings,
     Backup,
@@ -143,6 +148,8 @@ impl ResourcesTab {
 pub enum ConfirmAction {
     DeleteProfile { id: String, name: String },
     CloseAllConnections,
+    EnableMitm,
+    RegenerateMitmCa,
 }
 
 /// 导入订阅弹窗焦点字段。
@@ -332,6 +339,19 @@ pub enum ModalState {
         focus: BackupRestoreField,
         inspect: Option<BackupInspectReport>,
         inspecting: bool,
+        error: Option<String>,
+    },
+    MitmExportCa {
+        path: String,
+        error: Option<String>,
+    },
+    MitmEditHostname {
+        index: Option<usize>,
+        value: String,
+        error: Option<String>,
+    },
+    MitmRunScript {
+        name: String,
         error: Option<String>,
     },
     DnsQuery {
@@ -740,8 +760,26 @@ pub enum Action {
     // Tools -> MITM 专属
     ToggleMitmCapture,
     SetMitmCapture(bool),
+    RequestToggleMitmEnable,
     GenerateMitmCa,
+    RequestGenerateMitmCa,
     SelectMitmExchange(usize),
+    CheckMitmTrust,
+    OpenMitmExportCaModal,
+    LoadMitmModules,
+    SelectMitmModule(usize),
+    FetchMitmModules(Option<String>),
+    OpenMitmRunScriptModal,
+    OpenMitmAddHostnameModal,
+    OpenMitmEditHostnameModal,
+    DeleteSelectedMitmHostname,
+    SelectMitmHostname(usize),
+    MoveMitmHostname {
+        delta: isize,
+    },
+    ValidateMitmHostnames,
+    ToggleMitmOption(usize),
+    ApplyMitmConfig,
 
     // Tools -> 设置 -> 订阅自动更新间隔与本地备份/恢复
     SetSubscriptionUpdateInterval(u64),
@@ -886,6 +924,17 @@ pub enum BackendEvent {
         result: Result<(), BackendError>,
     },
     MitmCaGenerated(Result<MitmCaInfo, BackendError>),
+    MitmConfigLoaded(Result<MitmConfig, BackendError>),
+    MitmConfigSaved(Result<MitmConfig, BackendError>),
+    MitmValidationLoaded(Result<Vec<MitmValidationIssue>, BackendError>),
+    MitmTrustLoaded(Result<MitmTrustCheck, BackendError>),
+    MitmCaExported(Result<String, BackendError>),
+    MitmModulesLoaded(Result<Vec<MitmModuleStatus>, BackendError>),
+    MitmModuleFetched {
+        name: Option<String>,
+        result: Result<(), BackendError>,
+    },
+    MitmScriptExecuted(Result<MitmScriptRunResult, BackendError>),
     DaemonSettingsLoaded(Result<DaemonSettings, BackendError>),
     DaemonSettingsSaved {
         settings: DaemonSettings,
@@ -993,6 +1042,16 @@ pub enum Effect {
     LoadMitmStatus,
     SetMitmCapture(bool),
     GenerateMitmCa,
+    LoadMitmConfig,
+    SaveMitmConfig(MitmConfig),
+    ValidateMitmHostnames(Vec<String>),
+    CheckMitmTrust,
+    ExportMitmCa {
+        path: String,
+    },
+    LoadMitmModules,
+    FetchMitmModule(Option<String>),
+    RunMitmScript(String),
     LoadDaemonSettings,
     SetDaemonSettings(DaemonSettings),
     ExportBackup(BackupExportRequest),

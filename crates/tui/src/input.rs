@@ -128,7 +128,11 @@ fn map_modal_key(modal: &ModalState, key: KeyEvent) -> Action {
                 _ => Action::Noop,
             }
         }
-        ModalState::EditPort { .. } | ModalState::EditUpdateInterval { .. } => {
+        ModalState::EditPort { .. }
+        | ModalState::EditUpdateInterval { .. }
+        | ModalState::MitmExportCa { .. }
+        | ModalState::MitmEditHostname { .. }
+        | ModalState::MitmRunScript { .. } => {
             if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('u') {
                 return Action::InputClear;
             }
@@ -357,9 +361,35 @@ fn map_page_specific_key(state: &AppState, key: KeyEvent) -> Action {
                 KeyCode::Char('c') => Action::ClearTailnetExitNode,
                 _ => Action::Noop,
             },
-            ToolsSubpage::Mitm => match key.code {
+            ToolsSubpage::MitmCapture => match key.code {
                 KeyCode::Char(' ') => Action::ToggleMitmCapture,
-                KeyCode::Char('g') => Action::GenerateMitmCa,
+                KeyCode::Char('e') => Action::RequestToggleMitmEnable,
+                _ => Action::Noop,
+            },
+            ToolsSubpage::MitmCertificate => match key.code {
+                KeyCode::Char('g') => Action::RequestGenerateMitmCa,
+                KeyCode::Char('x') => Action::OpenMitmExportCaModal,
+                KeyCode::Char('c') => Action::CheckMitmTrust,
+                _ => Action::Noop,
+            },
+            ToolsSubpage::MitmModules => match key.code {
+                KeyCode::Char('u') => Action::FetchMitmModules(None),
+                KeyCode::Char('U') => Action::FetchMitmModules(None),
+                KeyCode::Char('s') => Action::OpenMitmRunScriptModal,
+                KeyCode::Char('r') => Action::LoadMitmModules,
+                _ => Action::Noop,
+            },
+            ToolsSubpage::MitmHostnames => match key.code {
+                KeyCode::Char('a') => Action::OpenMitmAddHostnameModal,
+                KeyCode::Char('e') => Action::OpenMitmEditHostnameModal,
+                KeyCode::Char('d') => Action::DeleteSelectedMitmHostname,
+                KeyCode::Char('v') => Action::ValidateMitmHostnames,
+                KeyCode::Char('K') => Action::MoveMitmHostname { delta: -1 },
+                KeyCode::Char('J') => Action::MoveMitmHostname { delta: 1 },
+                _ => Action::Noop,
+            },
+            ToolsSubpage::MitmOptions => match key.code {
+                KeyCode::Char(' ') => Action::ToggleCurrentToolItem,
                 _ => Action::Noop,
             },
             ToolsSubpage::Backup => match key.code {
@@ -558,8 +588,24 @@ pub fn map_mouse_event(
                 },
                 MouseTarget::ToolsTailnetClearExitButton => Action::ClearTailnetExitNode,
                 MouseTarget::ToolsMitmToggleCaptureButton => Action::ToggleMitmCapture,
-                MouseTarget::ToolsMitmGenerateCaButton => Action::GenerateMitmCa,
+                MouseTarget::ToolsMitmToggleEnableButton => Action::RequestToggleMitmEnable,
+                MouseTarget::ToolsMitmGenerateCaButton => Action::RequestGenerateMitmCa,
+                MouseTarget::ToolsMitmExportCaButton => Action::OpenMitmExportCaModal,
+                MouseTarget::ToolsMitmCheckTrustButton => Action::CheckMitmTrust,
                 MouseTarget::ToolsMitmExchangeRow(index) => Action::SelectMitmExchange(*index),
+                MouseTarget::ToolsMitmModuleRow(index) => Action::SelectMitmModule(*index),
+                MouseTarget::ToolsMitmFetchAllModulesButton => Action::FetchMitmModules(None),
+                MouseTarget::ToolsMitmFetchSelectedModuleButton => {
+                    Action::FetchMitmModules(Some(String::new()))
+                }
+                MouseTarget::ToolsMitmRunScriptButton => Action::OpenMitmRunScriptModal,
+                MouseTarget::ToolsMitmHostnameRow(index) => Action::SelectMitmHostname(*index),
+                MouseTarget::ToolsMitmAddHostnameButton => Action::OpenMitmAddHostnameModal,
+                MouseTarget::ToolsMitmEditHostnameButton => Action::OpenMitmEditHostnameModal,
+                MouseTarget::ToolsMitmDeleteHostnameButton => Action::DeleteSelectedMitmHostname,
+                MouseTarget::ToolsMitmValidateHostnamesButton => Action::ValidateMitmHostnames,
+                MouseTarget::ToolsMitmOptionRow(index) => Action::ToggleMitmOption(*index),
+                MouseTarget::ToolsMitmApplyConfigButton => Action::ApplyMitmConfig,
                 MouseTarget::ToolsUpdateIntervalPreset(secs) => {
                     Action::SetSubscriptionUpdateInterval(*secs)
                 }

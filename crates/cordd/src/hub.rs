@@ -2459,6 +2459,178 @@ impl DaemonHub {
                 });
                 Ok(CtlResponse::MitmCa(ca))
             }
+            CtlRequest::MitmConfig => {
+                let config_dir = self.paths.store.config_dir.clone();
+                let cfg = tokio::task::spawn_blocking(move || {
+                    cordtui_profile_store::read_mitm_override_file(&config_dir)
+                })
+                .await
+                .map_err(|err| BackendError::Internal {
+                    message: format!("read mitm config task panicked: {err}"),
+                })?
+                .map_err(BackendError::from)?;
+                Ok(CtlResponse::MitmConfig(cfg))
+            }
+            CtlRequest::UpdateMitmConfig { config } => {
+                let trusted_fp = {
+                    let m = self.mirror.read().await;
+                    m.options
+                        .mitm_trusted_ca
+                        .clone()
+                        .filter(|s| !s.trim().is_empty())
+                };
+                let config_dir = self.paths.store.config_dir.clone();
+                let cfg_for_write = config.clone();
+                let fp_for_write = trusted_fp.clone();
+                tokio::task::spawn_blocking(move || {
+                    cordtui_profile_store::write_mitm_override_file(
+                        &config_dir,
+                        &cfg_for_write,
+                        fp_for_write.as_deref(),
+                    )
+                })
+                .await
+                .map_err(|err| BackendError::Internal {
+                    message: format!("write mitm config task panicked: {err}"),
+                })?
+                .map_err(BackendError::from)?;
+
+                // 若当前已有激活订阅，自动重建 active.yaml 并热重载使其立即生效。
+                if let Ok(profiles) = self.profile_store.list_profiles().await
+                    && let Some(active) = profiles.into_iter().find(|p| p.active)
+                    && let Ok((cordtui_domain::ConfigReloadSource::Path(path), _)) =
+                        self.profile_store.build_active_config(&active.id).await
+                    && self.mirror.read().await.engine_state != "stopped"
+                    && let Err(err) = self.apply_active_config_path(&path, None).await
+                {
+                    tracing::warn!(
+                        error = %err,
+                        "mitm config saved to overrides.yaml, but live reload failed"
+                    );
+                }
+                Ok(CtlResponse::MitmConfig(config))
+            }
+            CtlRequest::MitmValidateHostnames { hostnames } => {
+                if !self.mirror.read().await.capabilities.supports_mitm {
+                    return Err(BackendError::Unsupported("mitm validate"));
+                }
+                let client = self.require_client().await?;
+                let res = client
+                    .mitm_validate(&ipc::MitmValidateParams {
+                        config: serde_json::json!({ "hostname": hostnames }),
+                    })
+                    .await
+                    .map_err(ipc_error_to_backend)?;
+                Ok(CtlResponse::MitmValidationIssues(
+                    crate::mitm::validate_result_to_domain(&res),
+                ))
+            }
+            CtlRequest::MitmTrustCheck => {
+                if !self.mirror.read().await.capabilities.supports_mitm {
+                    return Err(BackendError::Unsupported("mitm trust check"));
+                }
+                let client = self.require_client().await?;
+                let cert = client
+                    .mitm_certificate()
+                    .await
+                    .map_err(ipc_error_to_backend)?;
+                let ca = mitm_cert_to_ca_info(&cert);
+                let ca_clone = ca.clone();
+                let check = tokio::task::spawn_blocking(move || {
+                    crate::mitm::check_linux_ca_trust(ca_clone.as_ref())
+                })
+                .await
+                .map_err(|err| BackendError::Internal {
+                    message: format!("mitm trust check task panicked: {err}"),
+                })?;
+                // 若检测为已信任，同步回写 `options.mitmTrustedCa` 供内核放行固定指纹的 TLS 解密。
+                if let (cordtui_domain::MitmTrustState::Trusted, Some(fp)) = (
+                    check.state,
+                    ca.as_ref().and_then(|c| c.fingerprint.as_deref()),
+                ) {
+                    let mut next_options = self.mirror.read().await.options.clone();
+                    if next_options.mitm_trusted_ca.as_deref() != Some(fp) {
+                        next_options.mitm_trusted_ca = Some(fp.to_owned());
+                        if let Ok(seq) = client
+                            .config_patch(&ipc::ConfigPatchParams {
+                                options: Some(next_options.clone()),
+                                ..ipc::ConfigPatchParams::default()
+                            })
+                            .await
+                        {
+                            let mut m = self.mirror.write().await;
+                            m.config_seq = m.config_seq.max(seq.seq);
+                            m.options = next_options;
+                        }
+                    }
+                }
+                Ok(CtlResponse::MitmTrustCheck(check))
+            }
+            CtlRequest::MitmExportCa { path } => {
+                if !self.mirror.read().await.capabilities.supports_mitm {
+                    return Err(BackendError::Unsupported("mitm export ca"));
+                }
+                let client = self.require_client().await?;
+                let cert = client
+                    .mitm_certificate()
+                    .await
+                    .map_err(ipc_error_to_backend)?;
+                let pem = cert
+                    .certificate
+                    .map(|c| c.pem)
+                    .filter(|p| !p.trim().is_empty())
+                    .ok_or_else(|| BackendError::Rejected {
+                        status: Some(400),
+                        code: None,
+                        message: "no MITM CA certificate generated".into(),
+                    })?;
+                let exported =
+                    tokio::task::spawn_blocking(move || crate::mitm::export_ca_pem(&path, &pem))
+                        .await
+                        .map_err(|err| BackendError::Internal {
+                            message: format!("mitm export ca task panicked: {err}"),
+                        })??;
+                Ok(CtlResponse::MitmExportedCa {
+                    path: exported.to_string_lossy().to_string(),
+                })
+            }
+            CtlRequest::MitmModules => {
+                if !self.mirror.read().await.capabilities.supports_mitm {
+                    return Err(BackendError::Unsupported("mitm modules"));
+                }
+                let client = self.require_client().await?;
+                let list = client
+                    .mitm_module_status()
+                    .await
+                    .map_err(ipc_error_to_backend)?;
+                Ok(CtlResponse::MitmModules(
+                    crate::mitm::module_status_from_ipc(&list),
+                ))
+            }
+            CtlRequest::MitmFetchModule { name } => {
+                if !self.mirror.read().await.capabilities.supports_mitm {
+                    return Err(BackendError::Unsupported("mitm fetch module"));
+                }
+                let client = self.require_client().await?;
+                client
+                    .mitm_fetch_module(&ipc::MitmFetchModuleParams { name })
+                    .await
+                    .map_err(ipc_error_to_backend)?;
+                Ok(CtlResponse::Ack)
+            }
+            CtlRequest::MitmRunScript { name } => {
+                if !self.mirror.read().await.capabilities.supports_mitm {
+                    return Err(BackendError::Unsupported("mitm run script"));
+                }
+                let client = self.require_client().await?;
+                let res = client
+                    .mitm_run_script(&ipc::MitmScriptParams { name: name.clone() })
+                    .await
+                    .map_err(ipc_error_to_backend)?;
+                Ok(CtlResponse::MitmScriptOutput(
+                    crate::mitm::script_result_from_ipc(&name, &res),
+                ))
+            }
 
             // ProfileStore 远程串行代理
             CtlRequest::ProfileList => Ok(CtlResponse::Profiles(

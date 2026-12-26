@@ -8,11 +8,12 @@ use crate::types::{
     DnsQueryParams, DnsQueryResult, DnsWatchParams, Empty, EngineStartParams, EngineStateParams,
     EngineStatus, EventsWatchParams, GeneralState, GeoUpdateParams, HelloParams, HelloResult,
     LogEntry, LogWatchParams, MeshExitNodeParams, MeshParams, MeshStatus, MeshWatchParams,
-    MitmCertificate, MitmExchangesParams, MitmExchangesResult, MitmQueryAnswer, MitmQueryParams,
-    OutboundIp, OutboundIpParams, ProviderList, ProviderNameParams, ProxyDelta, ProxyGroups,
-    ProxySelectParams, ProxySelectResult, ProxyStates, ProxyStatesParams, ProxyWatchParams,
-    RuleList, ServiceList, ServicesParams, Traffic, TrafficWatchParams, TunStartParams,
-    WarningList,
+    MitmCertificate, MitmExchangesParams, MitmExchangesResult, MitmFetchModuleParams,
+    MitmModuleStatusList, MitmQueryAnswer, MitmQueryParams, MitmScriptParams, MitmScriptResult,
+    MitmValidateParams, MitmValidateResult, OutboundIp, OutboundIpParams, ProviderList,
+    ProviderNameParams, ProxyDelta, ProxyGroups, ProxySelectParams, ProxySelectResult, ProxyStates,
+    ProxyStatesParams, ProxyWatchParams, RuleList, ServiceList, ServicesParams, Traffic,
+    TrafficWatchParams, TunStartParams, WarningList,
 };
 
 /// 供契约测试自动核对的方法元数据描述。
@@ -249,6 +250,26 @@ pub const SUPPORTED_METHODS: &[MethodDescriptor] = &[
     },
     MethodDescriptor {
         name: "mitm.query",
+        kind: "unary",
+        policy: None,
+    },
+    MethodDescriptor {
+        name: "mitm.validate",
+        kind: "unary",
+        policy: None,
+    },
+    MethodDescriptor {
+        name: "mitm.moduleStatus",
+        kind: "unary",
+        policy: None,
+    },
+    MethodDescriptor {
+        name: "mitm.fetchModule",
+        kind: "unary",
+        policy: None,
+    },
+    MethodDescriptor {
+        name: "mitm.runScript",
         kind: "unary",
         policy: None,
     },
@@ -540,5 +561,28 @@ impl IpcClient {
 
     pub async fn mitm_query(&self, params: &MitmQueryParams) -> Result<MitmQueryAnswer, IpcError> {
         self.call("mitm.query", params).await
+    }
+
+    pub async fn mitm_validate(
+        &self,
+        params: &MitmValidateParams,
+    ) -> Result<MitmValidateResult, IpcError> {
+        self.call("mitm.validate", params).await
+    }
+
+    pub async fn mitm_module_status(&self) -> Result<MitmModuleStatusList, IpcError> {
+        self.call("mitm.moduleStatus", &Empty {}).await
+    }
+
+    pub async fn mitm_fetch_module(&self, params: &MitmFetchModuleParams) -> Result<(), IpcError> {
+        let _: Empty = self.call("mitm.fetchModule", params).await?;
+        Ok(())
+    }
+
+    pub async fn mitm_run_script(
+        &self,
+        params: &MitmScriptParams,
+    ) -> Result<MitmScriptResult, IpcError> {
+        self.call("mitm.runScript", params).await
     }
 }

@@ -420,6 +420,33 @@ async fn handle_unary(
             to_ack(backend.set_tailnet_exit_node(node.as_deref()).await)
         }
         CtlRequest::MitmStatus => to_resp(backend.mitm_status().await, CtlResponse::MitmStatus),
+        CtlRequest::MitmConfig => to_resp(backend.mitm_config().await, CtlResponse::MitmConfig),
+        CtlRequest::UpdateMitmConfig { config } => to_resp(
+            backend.update_mitm_config(config).await,
+            CtlResponse::MitmConfig,
+        ),
+        CtlRequest::MitmValidateHostnames { hostnames } => to_resp(
+            backend.mitm_validate_hostnames(hostnames).await,
+            CtlResponse::MitmValidationIssues,
+        ),
+        CtlRequest::MitmTrustCheck => to_resp(
+            backend.mitm_trust_check().await,
+            CtlResponse::MitmTrustCheck,
+        ),
+        CtlRequest::MitmExportCa { path } => to_resp(backend.mitm_export_ca(&path).await, |path| {
+            CtlResponse::MitmExportedCa { path }
+        }),
+        CtlRequest::MitmModules => to_resp(backend.mitm_modules().await, CtlResponse::MitmModules),
+        CtlRequest::MitmFetchModule { name } => {
+            match backend.mitm_fetch_module(name.as_deref()).await {
+                Ok(()) => CtlResponse::Ack,
+                Err(err) => CtlResponse::Error(err.into()),
+            }
+        }
+        CtlRequest::MitmRunScript { name } => to_resp(
+            backend.mitm_run_script(&name).await,
+            CtlResponse::MitmScriptOutput,
+        ),
         CtlRequest::SetMitmCapture { enabled } => to_ack(backend.set_mitm_capture(enabled).await),
         CtlRequest::MitmGenerateCa => {
             to_resp(backend.mitm_generate_ca().await, CtlResponse::MitmCa)

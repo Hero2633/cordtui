@@ -1596,6 +1596,168 @@ pub struct MitmQueryAnswer {
     pub median_duration: Option<i64>,
 }
 
+/// `mitm.validate` 参数（对应上游 `MitmValidateParams`）。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MitmValidateParams {
+    pub config: serde_json::Value,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MitmIssueKind {
+    #[default]
+    Syntax,
+    Missing,
+    Unknown,
+    Unsupported,
+    Invalid,
+    Pattern,
+    Jq,
+    Resource,
+    Script,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MitmIssue {
+    pub index: u32,
+    pub kind: MitmIssueKind,
+    pub message: String,
+}
+
+/// `mitm.validate` 返回值（对应上游 `MitmValidateResult`）。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MitmValidateResult {
+    pub issues: BTreeMap<String, Vec<MitmIssue>>,
+    pub views: BTreeMap<String, Vec<serde_json::Value>>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum MitmResourceKind {
+    #[default]
+    Script,
+    MapLocal,
+    Jq,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MitmResourceState {
+    Ok,
+    Fetching,
+    Failed,
+    #[default]
+    Missing,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MitmFetchFailureReason {
+    Dns,
+    Tls,
+    Timeout,
+    Connection,
+    Http,
+    #[default]
+    Other,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MitmFetchFailure {
+    pub reason: MitmFetchFailureReason,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<u16>,
+    pub detail: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MitmModuleResourceStatus {
+    pub url: String,
+    pub kind: MitmResourceKind,
+    pub lines: Vec<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    pub state: MitmResourceState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<MitmFetchFailure>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "reason", rename_all = "camelCase")]
+pub enum MitmModuleProblem {
+    Unreadable { detail: String },
+    Duplicate,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "reason", rename_all = "camelCase")]
+pub enum MitmModuleOff {
+    Requirement,
+    RequirementUnreadable,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MitmRefusedRule {
+    pub line: u32,
+    pub detail: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct MitmModuleStatus {
+    pub name: String,
+    pub enabled: bool,
+    pub in_force: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub problem: Option<MitmModuleProblem>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub off: Option<MitmModuleOff>,
+    pub resources: Vec<MitmModuleResourceStatus>,
+    pub refused_rules: Vec<MitmRefusedRule>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host_network: Option<serde_json::Value>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MitmModuleStatusList {
+    pub modules: Vec<MitmModuleStatus>,
+}
+
+/// `mitm.fetchModule` 参数（`name` 为空时拉取全部模块远程文件）。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MitmFetchModuleParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+/// `mitm.runScript` 参数。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MitmScriptParams {
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MitmScriptOutput {
+    pub logs: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MitmScriptResult {
+    pub result: MitmScriptOutput,
+}
+
 fn is_false(value: &bool) -> bool {
     !*value
 }

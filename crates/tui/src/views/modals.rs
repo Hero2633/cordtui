@@ -118,6 +118,63 @@ pub fn render(frame: &mut Frame<'_>, full_area: Rect, state: &AppState, hit_map:
                 hit_map,
             );
         }
+        ModalState::MitmExportCa { path, error } => {
+            render_simple_input_modal(
+                frame,
+                full_area,
+                t(lang, "导出 MITM CA 证书 (PEM)", "Export MITM CA (PEM)"),
+                t(
+                    lang,
+                    "目标文件路径（如 ./cordtui-mitm-ca.pem，禁止 '..' 穿越）",
+                    "Target file path (e.g. ./cordtui-mitm-ca.pem, no '..' traversal)",
+                ),
+                path,
+                error.as_deref(),
+                lang,
+                hit_map,
+            );
+        }
+        ModalState::MitmEditHostname {
+            index,
+            value,
+            error,
+        } => {
+            let title = if index.is_some() {
+                t(lang, "编辑 MITM 主机名", "Edit MITM Hostname")
+            } else {
+                t(lang, "添加 MITM 主机名", "Add MITM Hostname")
+            };
+            render_simple_input_modal(
+                frame,
+                full_area,
+                title,
+                t(
+                    lang,
+                    "支持 *.example.com 通配符或 -skip.example.com 排除前缀",
+                    "Supports *.example.com wildcard or -skip.example.com exclude prefix",
+                ),
+                value,
+                error.as_deref(),
+                lang,
+                hit_map,
+            );
+        }
+        ModalState::MitmRunScript { name, error } => {
+            render_simple_input_modal(
+                frame,
+                full_area,
+                t(lang, "运行 MITM 脚本", "Run MITM Script"),
+                t(
+                    lang,
+                    "输入当前生效配置中声明的脚本名称",
+                    "Enter script name declared in active profile",
+                ),
+                name,
+                error.as_deref(),
+                lang,
+                hit_map,
+            );
+        }
         ModalState::DnsQuery {
             domain,
             record_type,
@@ -1281,4 +1338,61 @@ pub(crate) fn render_cancel_confirm_buttons(
             hit_map.register(cancel_rect, MouseTarget::ModalCancel);
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_simple_input_modal(
+    frame: &mut Frame<'_>,
+    full_area: Rect,
+    title: &str,
+    hint: &str,
+    value: &str,
+    error: Option<&str>,
+    lang: UiLanguage,
+    hit_map: &mut HitMap,
+) {
+    let popup = centered_rect(full_area, 64, 11);
+    let inner = render_modal_shell(frame, popup, title, theme::ACCENT, hit_map);
+    if inner.height < 4 || inner.width < 14 {
+        return;
+    }
+
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Min(1),
+            Constraint::Length(1),
+        ])
+        .split(inner);
+
+    frame.render_widget(
+        Paragraph::new(Span::styled(hint, theme::secondary_text_style()))
+            .style(theme::modal_style()),
+        chunks[0],
+    );
+    render_input_box(
+        frame,
+        chunks[1],
+        value,
+        true,
+        MouseTarget::ModalBody,
+        hit_map,
+    );
+    if let Some(err) = error {
+        frame.render_widget(
+            Paragraph::new(Span::styled(format!(" {err}"), theme::status_error_style()))
+                .style(theme::modal_style()),
+            chunks[2],
+        );
+    }
+    render_cancel_confirm_buttons(
+        frame,
+        chunks[3],
+        &format!("[ {} (Esc) ]", t(lang, "取消", "Cancel")),
+        &format!("[ {} (Enter) ]", t(lang, "确定", "Confirm")),
+        true,
+        hit_map,
+    );
 }

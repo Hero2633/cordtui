@@ -230,6 +230,41 @@ pub trait CoreBackend: Send + Sync {
         Err(BackendError::Unsupported("mitm ca generation"))
     }
 
+    async fn mitm_config(&self) -> Result<MitmConfig, BackendError> {
+        Err(BackendError::Unsupported("mitm config"))
+    }
+
+    async fn update_mitm_config(&self, _config: MitmConfig) -> Result<MitmConfig, BackendError> {
+        Err(BackendError::Unsupported("mitm config"))
+    }
+
+    async fn mitm_validate_hostnames(
+        &self,
+        _hostnames: Vec<String>,
+    ) -> Result<Vec<MitmValidationIssue>, BackendError> {
+        Err(BackendError::Unsupported("mitm validate"))
+    }
+
+    async fn mitm_trust_check(&self) -> Result<MitmTrustCheck, BackendError> {
+        Err(BackendError::Unsupported("mitm trust check"))
+    }
+
+    async fn mitm_export_ca(&self, _path: &str) -> Result<String, BackendError> {
+        Err(BackendError::Unsupported("mitm export ca"))
+    }
+
+    async fn mitm_modules(&self) -> Result<Vec<MitmModuleStatus>, BackendError> {
+        Err(BackendError::Unsupported("mitm modules"))
+    }
+
+    async fn mitm_fetch_module(&self, _name: Option<&str>) -> Result<(), BackendError> {
+        Err(BackendError::Unsupported("mitm fetch module"))
+    }
+
+    async fn mitm_run_script(&self, _name: &str) -> Result<MitmScriptRunResult, BackendError> {
+        Err(BackendError::Unsupported("mitm run script"))
+    }
+
     async fn start_engine(&self) -> Result<(), BackendError> {
         Err(BackendError::Unsupported("engine control"))
     }
