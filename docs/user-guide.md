@@ -119,6 +119,8 @@ cargo build --release -p cordtui-app -p cordtui-cordd --target x86_64-unknown-li
 | **`5` 流量统计（Traffic）** | 日/周/月维度切换、上下行总量占比、堆叠柱图以及「应用 / 域名 / 节点」三榜明细（`24h 持久化` 账本，跨重启恢复） | `v` 切换周期；`[`/`]` 前后翻页；点击明细按钮查看完整榜单 |
 | **`6` 工具（Tools）** | 分组主菜单 + 二级子页：**资源**（规则与 Providers）、**核心 → 网络 / DNS / 日志 / Tailscale**、**MITM**、**设置**（中英双语、订阅自动更新间隔、主题、快捷键、路径） | `Enter`/`Space` 进入子页或开关项；日志页 `Space` 暂停、`f` 切级别、`c` 清屏；Tailscale 页切换/清除 Exit Node；MITM 页开关抓包/生成 CA |
 
+代理页会自动记住排序（`s`）、分组或列表（`v`）、密度（`d`）、卡片大小（`c`）、隐藏超时（`H`），以及上次浏览的策略组和折叠的组。鼠标和键盘操作都会保存。重新打开后按 `2` 即可继续浏览。订阅更新后按组名匹配，找不到时显示第一组。恢复界面不会切换生效节点或重新测速。搜索词只在本次会话中使用。
+
 选中节点时 `▸` 标示焦点，`✓` 标示已生效的节点。单击延迟数字只测速，单击卡片主体切换节点。
 
 [延迟高亮示例](design/proxy-delay.png)中，1～99 ms 为绿色，100～149 ms 为蓝色，150～400 ms 为琥珀色，超过 400 ms 或超时为红色。灰色 `--` 表示暂无结果。
@@ -341,7 +343,7 @@ Geo 自动更新默认关闭，启用后每 10 分钟检查各文件是否到期
 
 按 `6` 打开工具，选中「设置」分组里的「常规」，或在命令面板输入 `general`。用方向键选择字段，Enter 编辑，`r` 清除单项覆写，`s` 保存并尝试重载。修改混合端口后，请同步调整使用该端口的应用。关掉证书校验会影响订阅下载的安全性，建议保留默认校验。暂停流量统计会停止记账，恢复后仅记录新增字节。
 
-「主题」提供 Obsidian、Aurora、Ember、Amber、Ocean、Jade、OLED、Light 八套色板。旧配置保留原主题名。新版保存新色板时将名称写到 `modern_theme`，为旧客户端在 `theme` 写入兼容色板（Aurora 对应 Ocean，Obsidian 和 Ember 对应 Amber）。旧版重存偏好后按旧版选择显示。切换色板沿用同一套正式布局。按 `d` 可在仪表盘的内网地址与今日流量（UTC）之间切换。「快捷键管理」支持给页面和常用命令绑定 F1 至 F12 或 Alt 加小写字母。选择操作后按 Enter，再按新键或 Delete 清除，Esc 取消。用户偏好保存在 `$XDG_CONFIG_HOME/cordtui/preferences.toml`（默认 `$HOME/.config/cordtui/preferences.toml`），优先于 `app.toml` 的 `[ui.preferences]`。
+「主题」提供 Obsidian、Aurora、Ember、Amber、Ocean、Jade、OLED、Light 八套色板。旧配置保留原主题名。新版保存新色板时将名称写到 `modern_theme`，为旧客户端在 `theme` 写入兼容色板（Aurora 对应 Ocean，Obsidian 和 Ember 对应 Amber）。旧版重存偏好后按旧版选择显示。切换色板沿用同一套正式布局。按 `d` 可在仪表盘的内网地址与今日流量（UTC）之间切换。「快捷键管理」支持给页面和常用命令绑定 F1 至 F12 或 Alt 加小写字母。选择操作后按 Enter，再按新键或 Delete 清除，Esc 取消。用户偏好保存在 `$XDG_CONFIG_HOME/cordtui/preferences.toml`（默认 `$HOME/.config/cordtui/preferences.toml`），优先于 `app.toml` 的 `[ui.preferences]`。代理视图的 `[proxies]` 段包含策略组名称，分享文件前请脱敏。退出客户端后只删除该段即可重置代理视图。
 
 「关于」显示客户端及内核版本。按 `u` 使用 curl 查询 GitHub 最新正式版，仓库或发布页不可见时会提示查询失败。按 `e` 或执行命令面板的 `copyEnv` 显示当前混合端口对应的 shell 命令，供终端选取复制。不会修改父进程环境或覆盖剪贴板。
 

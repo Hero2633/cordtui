@@ -830,7 +830,10 @@ async fn proxies_fc8_list_collapse_density_hide_timeout_picker_delay_click_and_q
         .expect("ProxiesLayoutButton registered");
     let act = map_mouse_event(&hit_map, &mut dbl, mouse_click(layout_x, layout_y), t0);
     assert_eq!(act, Action::CycleProxiesLayout);
-    state.reduce(act);
+    let effects = state.reduce(act);
+    assert!(
+        matches!(effects.as_slice(), [Effect::Persist(p)] if p.proxies.layout == ProxiesLayout::Loose)
+    );
     assert_eq!(state.proxies.layout, ProxiesLayout::Loose);
     render_test_frame(&mut term, &mut state, &mut hit_map);
     assert!(state.proxies.grid_columns < std_cols);
@@ -3747,4 +3750,127 @@ async fn fc5_requests_http_tab_detail_pane_body_preview_and_hot_host_filter() {
     assert!(!state.requests.detail_open);
 
     executor.shutdown();
+}
+
+#[tokio::test]
+async fn proxy_view_survives_a_burst_of_keys_and_immediate_quit() {
+    use cordtui_tui::{ProxiesLayout, ProxiesViewMode, ProxyCardSize, preferences::Preferences};
+    static SAVED: std::sync::Mutex<Option<Preferences>> = std::sync::Mutex::new(None);
+    let config = TuiConfig {
+        persist: Some(|prefs| {
+            SAVED.lock().unwrap().replace(prefs.clone());
+            Ok(())
+        }),
+        ..Default::default()
+    };
+    let mut term = Terminal::new(TestBackend::new(120, 36)).unwrap();
+    let events = futures_util::stream::iter(
+        "2svdccHq"
+            .chars()
+            .map(|c| Ok(Event::Key(key(KeyCode::Char(c))))),
+    );
+    let backend = Arc::new(MockBackend::with_sample_data());
+    let state = run_with_events(&mut term, backend.clone(), None, None, config, events)
+        .await
+        .unwrap();
+    let prefs = SAVED.lock().unwrap().take().unwrap();
+    assert_eq!(prefs, state.preferences);
+    let restored = AppState::new(
+        &TuiConfig {
+            preferences: prefs,
+            ..Default::default()
+        },
+        false,
+        backend.capabilities(),
+    );
+    assert_eq!(restored.proxies.sort, ProxySortOrder::DelayAsc);
+    assert_eq!(restored.proxies.layout, ProxiesLayout::Loose);
+    assert_eq!(restored.proxies.view_mode, ProxiesViewMode::List);
+    assert_eq!(restored.proxies.card_size, ProxyCardSize::Compact);
+    assert!(restored.proxies.hide_timeout_proxies);
+}
+
+#[test]
+fn proxy_view_restores_group_by_name_without_selecting_a_node() {
+    let backend = MockBackend::with_sample_data();
+    let mut catalog = backend.snapshot().proxies;
+    let mut app = AppState::new(&TuiConfig::default(), false, backend.capabilities());
+    app.apply_backend_event(BackendEvent::ProxiesLoaded(Ok(catalog.clone())));
+    app.reduce(Action::SwitchTab(Tab::Proxies));
+    app.reduce(Action::ToggleProxiesViewMode);
+    app.reduce(Action::ToggleProxyGroupCollapsed { index: 0 });
+    let effects = app.reduce(Action::PickProxyGroup(1));
+    let [Effect::Persist(prefs)] = effects.as_slice() else {
+        panic!("expected a single preference write")
+    };
+    let mut restored = AppState::new(
+        &TuiConfig {
+            preferences: prefs.clone(),
+            ..Default::default()
+        },
+        false,
+        backend.capabilities(),
+    );
+    assert!(restored.proxies.collapsed_groups.contains("PROXY"));
+    assert!(
+        restored
+            .apply_backend_event(BackendEvent::ProxiesLoaded(Ok(ProxyCatalog::default())))
+            .is_empty()
+    );
+    assert!(
+        restored
+            .apply_backend_event(BackendEvent::ProxiesLoaded(Ok(catalog.clone())))
+            .is_empty()
+    );
+    assert_eq!(restored.proxies.current_group_name(), Some("AUTO"));
+    catalog.groups.swap(0, 1);
+    assert!(
+        restored
+            .apply_backend_event(BackendEvent::ProxiesStream(
+                cordtui_domain::StreamEvent::Data(catalog.clone())
+            ))
+            .is_empty()
+    );
+    assert_eq!(restored.proxies.selected_group, 0);
+    assert_eq!(restored.proxies.current_group_name(), Some("AUTO"));
+    catalog.groups.remove(0);
+    restored.apply_backend_event(BackendEvent::ProxiesLoaded(Ok(catalog)));
+    assert_eq!(restored.proxies.current_group_name(), Some("PROXY"));
+}
+
+#[test]
+fn restored_list_reveals_the_group_once_and_respects_scrolling_after_refresh() {
+    let backend = MockBackend::with_sample_data();
+    let mut catalog = backend.snapshot().proxies;
+    for n in 0..10 {
+        let mut group = catalog.groups[0].clone();
+        group.name = format!("Sample {n}");
+        catalog.groups.push(group);
+    }
+    let mut config = TuiConfig::default();
+    config.preferences.proxies.view_mode = cordtui_tui::ProxiesViewMode::List;
+    config.preferences.proxies.selected_group = Some("Sample 6".into());
+    let mut state = AppState::new(&config, false, backend.capabilities());
+    state.reduce(Action::SwitchTab(Tab::Proxies));
+    state.apply_backend_event(BackendEvent::ProxiesLoaded(Ok(catalog.clone())));
+    let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    let mut hits = HitMap::new();
+    render_test_frame(&mut term, &mut state, &mut hits);
+    assert!(
+        hits.center_of(&MouseTarget::ProxyGroupHeaderToggle(8))
+            .is_some()
+    );
+    let offset = state.proxies.list_scroll;
+    assert!(offset > 0);
+    assert!(
+        state
+            .reduce(Action::Scroll {
+                region: ScrollRegion::ProxyNodes,
+                delta: -1
+            })
+            .is_empty()
+    );
+    state.apply_backend_event(BackendEvent::ProxiesLoaded(Ok(catalog)));
+    render_test_frame(&mut term, &mut state, &mut hits);
+    assert_eq!(state.proxies.list_scroll, offset - 1);
 }

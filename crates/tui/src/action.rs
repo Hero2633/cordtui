@@ -489,7 +489,7 @@ impl TrafficRankDimension {
 
 /// 弹窗覆盖层状态（任一时刻最多激活一个弹窗）。
 /// Proxies 页面视图模式（对齐 FlClash `ProxiesType`）。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ProxiesViewMode {
     #[default]
     Tab,
@@ -506,7 +506,7 @@ impl ProxiesViewMode {
 }
 
 /// Proxies 网格布局密度（对齐 FlClash `ProxiesLayout`）。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ProxiesLayout {
     Tight,
     #[default]
@@ -525,7 +525,7 @@ impl ProxiesLayout {
 }
 
 /// Proxies 节点卡片高度尺寸（对齐 FlClash `ProxyCardType`）。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ProxyCardSize {
     Compact,
     #[default]

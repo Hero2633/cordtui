@@ -490,6 +490,10 @@ fn render_list_view(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit
     let mut layouts = Vec::with_capacity(state.proxies.catalog.groups.len());
     let mut total_lines: usize = 0;
     for (idx, g) in state.proxies.catalog.groups.iter().enumerate() {
+        if state.proxies.reveal_group && idx == state.proxies.selected_group {
+            state.proxies.list_scroll = total_lines;
+            state.proxies.reveal_group = false;
+        }
         let collapsed = state.proxies.collapsed_groups.contains(&g.name);
         let members = state.proxies.members_for_group(&g.name);
         total_lines += 1; // 组头行

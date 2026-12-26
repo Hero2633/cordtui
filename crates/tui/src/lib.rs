@@ -335,6 +335,9 @@ where
     }
 
     executor.shutdown();
+    // 停止接收后释放可能正在等待有界通道空间的写入任务。
+    drop(event_rx);
+    executor.finish_preferences().await?;
     Ok(state)
 }
 

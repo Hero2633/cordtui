@@ -1,5 +1,6 @@
 //! 用户级外观和快捷键。持久化与版本检查由应用入口提供。
-use crate::action::{Action, Tab};
+use crate::action::{Action, ProxiesLayout, ProxiesViewMode, ProxyCardSize, Tab};
+use cordtui_domain::ProxySortOrder;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -51,8 +52,21 @@ pub const SHORTCUTS: [&str; 10] = [
     "copyEnv",
     "help",
 ];
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct ProxyPreferences {
+    pub sort: ProxySortOrder,
+    pub view_mode: ProxiesViewMode,
+    pub layout: ProxiesLayout,
+    pub card_size: ProxyCardSize,
+    pub hide_timeout_proxies: bool,
+    pub selected_group: Option<String>,
+    pub collapsed_groups: std::collections::BTreeSet<String>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Preferences {
+    pub proxies: ProxyPreferences,
     pub palette: Palette,
     pub today: bool,
     pub shortcuts: std::collections::BTreeMap<String, String>,

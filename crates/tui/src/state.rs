@@ -1,7 +1,7 @@
 //! TEA 状态机（`AppState`）与纯归约函数（`reduce` / `apply_backend_event`）。
 //! 本模块不做任何网络或终端 I/O，所有异步操作均以 `Vec<Effect>` 返回。
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -31,6 +31,7 @@ use crate::action::{
 };
 use crate::hit_map::ScrollRegion;
 use crate::i18n::{self, t};
+use crate::preferences::ProxyPreferences;
 use crate::theme;
 
 /// Dashboard 速率波形历史采样窗口长度。
@@ -198,7 +199,8 @@ pub struct ProxiesState {
     pub layout: ProxiesLayout,
     pub card_size: ProxyCardSize,
     pub hide_timeout_proxies: bool,
-    pub collapsed_groups: HashSet<String>,
+    pub collapsed_groups: BTreeSet<String>,
+    pub(crate) reveal_group: bool,
     pub list_scroll: usize,
     pub testing_proxies: HashSet<String>,
     pub queued_proxies: HashSet<String>,
@@ -207,6 +209,12 @@ pub struct ProxiesState {
 
 impl Default for ProxiesState {
     fn default() -> Self {
+        Self::from(&ProxyPreferences::default())
+    }
+}
+
+impl From<&ProxyPreferences> for ProxiesState {
+    fn from(p: &ProxyPreferences) -> Self {
         Self {
             catalog: ProxyCatalog::default(),
             focus: ProxyPaneFocus::Nodes,
@@ -215,14 +223,15 @@ impl Default for ProxiesState {
             selected_node: 0,
             node_scroll: 0,
             grid_columns: 1,
-            sort: ProxySortOrder::Default,
+            sort: p.sort,
             search_query: String::new(),
             searching: false,
-            view_mode: ProxiesViewMode::Tab,
-            layout: ProxiesLayout::Standard,
-            card_size: ProxyCardSize::Standard,
-            hide_timeout_proxies: false,
-            collapsed_groups: HashSet::new(),
+            view_mode: p.view_mode,
+            layout: p.layout,
+            card_size: p.card_size,
+            hide_timeout_proxies: p.hide_timeout_proxies,
+            collapsed_groups: p.collapsed_groups.clone(),
+            reveal_group: false,
             list_scroll: 0,
             testing_proxies: HashSet::new(),
             queued_proxies: HashSet::new(),
@@ -232,6 +241,29 @@ impl Default for ProxiesState {
 }
 
 impl ProxiesState {
+    fn replace_catalog(&mut self, catalog: ProxyCatalog, preferred: Option<&str>) {
+        // 订阅更新可能改变分组顺序，恢复浏览位置时不能按旧下标选择。
+        if let Some(name) = preferred {
+            let selected = self.selected_group;
+            if catalog.groups.get(selected).is_none_or(|g| g.name != name) {
+                let next = catalog
+                    .groups
+                    .iter()
+                    .position(|g| g.name == name)
+                    .unwrap_or(0);
+                if selected != next {
+                    self.selected_group = next;
+                    self.selected_node = 0;
+                    self.node_scroll = 0;
+                    self.list_scroll = 0;
+                    self.reveal_group = next != 0;
+                }
+            }
+        }
+        self.catalog = catalog;
+        self.clamp_selection();
+    }
+
     pub fn current_group_name(&self) -> Option<&str> {
         self.catalog
             .groups
@@ -632,7 +664,7 @@ impl AppState {
             ))),
             terminal_size: (120, 36),
             overview: OverviewState::new(config),
-            proxies: ProxiesState::default(),
+            proxies: ProxiesState::from(&config.preferences.proxies),
             profiles: ProfilesState {
                 store_available: has_profile_store,
                 grid_columns: 3,
@@ -1003,6 +1035,8 @@ impl AppState {
 
     /// 纯状态归约：消费 `Action` 更新状态并产出异步 `Effect`。
     pub fn reduce(&mut self, action: Action) -> Vec<Effect> {
+        let group_before = self.proxies.selected_group;
+        let folds_before = self.proxies.collapsed_groups.len();
         let mut effects = Vec::new();
         let lang = self.language;
         match action {
@@ -2969,6 +3003,27 @@ impl AppState {
                 self.apply_scroll(region, delta);
             }
         }
+        let p = &mut self.preferences.proxies;
+        let view = &self.proxies;
+        if group_before != view.selected_group
+            || folds_before != view.collapsed_groups.len()
+            || p.sort != view.sort
+            || p.view_mode != view.view_mode
+            || p.layout != view.layout
+            || p.card_size != view.card_size
+            || p.hide_timeout_proxies != view.hide_timeout_proxies
+        {
+            p.sort = view.sort;
+            p.view_mode = view.view_mode;
+            p.layout = view.layout;
+            p.card_size = view.card_size;
+            p.hide_timeout_proxies = view.hide_timeout_proxies;
+            if let Some(group) = view.current_group_name() {
+                p.selected_group = Some(group.to_owned());
+            }
+            p.collapsed_groups.clone_from(&view.collapsed_groups);
+            effects.push(Effect::Persist(self.preferences.clone()));
+        }
         effects
     }
 
@@ -3730,8 +3785,8 @@ impl AppState {
                 }
             },
             BackendEvent::ProxiesLoaded(Ok(catalog)) => {
-                self.proxies.catalog = catalog;
-                self.proxies.clamp_selection();
+                self.proxies
+                    .replace_catalog(catalog, self.preferences.proxies.selected_group.as_deref());
                 self.mark_connected();
             }
             BackendEvent::ProxiesLoaded(Err(err)) => {
@@ -4515,8 +4570,10 @@ impl AppState {
             BackendEvent::ProxiesStream(stream_event) => match stream_event {
                 StreamEvent::Data(catalog) => {
                     self.mark_connected();
-                    self.proxies.catalog = catalog;
-                    self.proxies.clamp_selection();
+                    self.proxies.replace_catalog(
+                        catalog,
+                        self.preferences.proxies.selected_group.as_deref(),
+                    );
                 }
                 StreamEvent::Reconnecting { .. } => {}
                 StreamEvent::ResyncRequired => {

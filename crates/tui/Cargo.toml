@@ -12,6 +12,7 @@ cordtui-domain = { workspace = true }
 crossterm = { workspace = true }
 futures-util = { workspace = true }
 ratatui = { workspace = true, features = ["unstable-rendered-line-info"] }
+serde = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }

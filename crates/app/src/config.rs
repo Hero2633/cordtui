@@ -125,7 +125,7 @@ impl AppConfig {
     }
 
     /// 序列化为 `app.toml` 文本内容（保留清晰分节结构）。
-    pub fn to_toml_string(&self) -> String {
+    pub fn to_toml_string(&self) -> Result<String> {
         let mut root = toml::Table::new();
 
         let mut backend = toml::Table::new();
@@ -146,7 +146,10 @@ impl AppConfig {
         root.insert("backend".to_owned(), toml::Value::Table(backend));
 
         let mut ui = toml::Table::new();
-        ui.insert("preferences".into(), preference_value(&self.ui.preferences));
+        ui.insert(
+            "preferences".into(),
+            preference_value(&self.ui.preferences)?,
+        );
         if let Some(url) = self.ui.delay_test_url.as_deref() {
             ui.insert(
                 "delay_test_url".to_owned(),
@@ -204,7 +207,7 @@ impl AppConfig {
         );
         root.insert("logging".to_owned(), toml::Value::Table(logging));
 
-        root.to_string()
+        Ok(root.to_string())
     }
 }
 
@@ -396,6 +399,12 @@ fn parse_preferences(table: &toml::Table) -> Result<cordtui_tui::preferences::Pr
         today: optional_bool(table, "preferences", "today")?.unwrap_or(false),
         ..Default::default()
     };
+    if let Some(proxies) = table.get("proxies") {
+        prefs.proxies = proxies
+            .clone()
+            .try_into()
+            .context("invalid [preferences.proxies]")?;
+    }
     if let Some(keys) = optional_table(table, "shortcuts")? {
         for (cmd, value) in keys {
             prefs
@@ -405,7 +414,7 @@ fn parse_preferences(table: &toml::Table) -> Result<cordtui_tui::preferences::Pr
     }
     Ok(prefs)
 }
-fn preference_value(p: &cordtui_tui::preferences::Preferences) -> toml::Value {
+fn preference_value(p: &cordtui_tui::preferences::Preferences) -> Result<toml::Value> {
     let mut table = toml::Table::new();
     let fallback = legacy_theme(p.palette);
     table.insert("theme".into(), fallback.label().into());
@@ -422,18 +431,20 @@ fn preference_value(p: &cordtui_tui::preferences::Preferences) -> toml::Value {
                 .collect(),
         ),
     );
-    toml::Value::Table(table)
+    table.insert("proxies".into(), toml::Value::try_from(&p.proxies)?);
+    Ok(toml::Value::Table(table))
 }
 fn save_preferences(p: &cordtui_tui::preferences::Preferences) -> Result<(), String> {
     let path =
         default_user_config_path(&EnvVars::from_process()).with_file_name("preferences.toml");
-    let content = toml::to_string(&preference_value(p)).map_err(|e| e.to_string())?;
+    let value = preference_value(p).map_err(|e| e.to_string())?;
+    let content = toml::to_string(&value).map_err(|e| e.to_string())?;
     save_private_toml(&path, &content).map_err(|e| e.to_string())
 }
 
 /// 将 `AppConfig` 原子写入磁盘并限制权限为 `0600`。
 pub fn save_app_config(path: &Path, config: &AppConfig) -> Result<()> {
-    save_private_toml(path, &config.to_toml_string())
+    save_private_toml(path, &config.to_toml_string()?)
 }
 fn save_private_toml(path: &Path, content: &str) -> Result<()> {
     let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
@@ -836,6 +847,30 @@ mod tests {
     use clap::Parser;
 
     #[test]
+    fn proxy_preferences_round_trip_alongside_legacy_settings() {
+        use cordtui_domain::ProxySortOrder;
+        use cordtui_tui::{ProxiesLayout, ProxiesViewMode, ProxyCardSize};
+        let old = "theme='Jade'\ntoday=true\n[shortcuts]\nproxies='F7'";
+        let mut prefs = parse_preferences(&old.parse().unwrap()).unwrap();
+        assert_eq!(prefs.proxies, Default::default());
+        let view = &mut prefs.proxies;
+        view.sort = ProxySortOrder::DelayAsc;
+        view.view_mode = ProxiesViewMode::List;
+        view.layout = ProxiesLayout::Loose;
+        view.card_size = ProxyCardSize::Compact;
+        view.hide_timeout_proxies = true;
+        view.selected_group = Some("示例 / Sample".into());
+        view.collapsed_groups.insert("Other".into());
+        let encoded = toml::to_string(&preference_value(&prefs).unwrap()).unwrap();
+        assert_eq!(parse_preferences(&encoded.parse().unwrap()).unwrap(), prefs);
+        let partial =
+            parse_app_toml("[ui.preferences.proxies]\nhide_timeout_proxies=true").unwrap();
+        let view = partial.preferences.unwrap().proxies;
+        assert!(view.hide_timeout_proxies);
+        assert_eq!(view.layout, ProxiesLayout::Standard);
+    }
+
+    #[test]
     fn palettes_round_trip_including_legacy_names() {
         use cordtui_tui::preferences::Palette;
         assert_eq!(
@@ -847,7 +882,7 @@ mod tests {
             table.insert("theme".into(), palette.label().to_ascii_lowercase().into());
             let prefs = parse_preferences(&table).unwrap();
             assert_eq!(prefs.palette, palette);
-            let saved = preference_value(&prefs);
+            let saved = preference_value(&prefs).unwrap();
             let saved = saved.as_table().unwrap();
             assert!(matches!(
                 saved["theme"].as_str(),
@@ -961,7 +996,7 @@ url = "https://example.com/generate_204"
         assert_eq!(merged.ui.language, UiLanguage::EnUs);
         assert!(!merged.ui.probe_exit_ip);
 
-        let serialized = merged.to_toml_string();
+        let serialized = merged.to_toml_string().unwrap();
         let reparsed = parse_app_toml(&serialized).unwrap();
         let roundtrip = merge_config(&cli, &EnvVars::default(), &reparsed, None).unwrap();
         assert_eq!(roundtrip.ui.language, UiLanguage::EnUs);

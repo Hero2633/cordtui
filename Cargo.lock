@@ -338,6 +338,7 @@ dependencies = [
  "crossterm",
  "futures-util",
  "ratatui",
+ "serde",
  "thiserror",
  "tokio",
  "tokio-util",

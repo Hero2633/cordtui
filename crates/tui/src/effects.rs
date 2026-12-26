@@ -46,6 +46,11 @@ struct StreamRegistry {
     group_delay_cancel: Option<CancellationToken>,
 }
 
+struct PreferenceWriter {
+    send: tokio::sync::watch::Sender<Option<crate::preferences::Preferences>>,
+    task: JoinHandle<Result<(), String>>,
+}
+
 /// 驱动 `CoreBackend`、可选 `ProfileStore` 与可选 `SystemProxyController` 执行副作用并通过有界通道回流 `BackendEvent`。
 pub struct EffectExecutor {
     backend: Arc<dyn CoreBackend>,
@@ -56,8 +61,7 @@ pub struct EffectExecutor {
     event_tx: mpsc::Sender<BackendEvent>,
     root_cancel: CancellationToken,
     streams: Arc<Mutex<StreamRegistry>>,
-    preference_writer:
-        std::sync::OnceLock<tokio::sync::watch::Sender<Option<crate::preferences::Preferences>>>,
+    preference_writer: std::sync::OnceLock<PreferenceWriter>,
 }
 
 impl EffectExecutor {
@@ -127,6 +131,17 @@ impl EffectExecutor {
         }
     }
 
+    // 关闭最后一个发送端后，watch 仍会交付未处理的最终快照。
+    pub(crate) async fn finish_preferences(mut self) -> std::io::Result<()> {
+        if let Some(PreferenceWriter { send, task }) = self.preference_writer.take() {
+            drop(send);
+            task.await
+                .map_err(std::io::Error::other)?
+                .map_err(std::io::Error::other)?;
+        }
+        Ok(())
+    }
+
     /// 非阻塞派发一批副作用指令。
     pub fn dispatch_all(&self, effects: Vec<Effect>) {
         for effect in effects {
@@ -154,7 +169,8 @@ impl EffectExecutor {
                     let writer = self.preference_writer.get_or_init(|| {
                         let tx = self.event_tx.clone();
                         let (send, mut recv) = tokio::sync::watch::channel(None);
-                        tokio::spawn(async move {
+                        let task = tokio::spawn(async move {
+                            let mut last = Ok(());
                             while recv.changed().await.is_ok() {
                                 let Some(snapshot) = recv.borrow_and_update().clone() else {
                                     continue;
@@ -163,12 +179,14 @@ impl EffectExecutor {
                                     tokio::task::spawn_blocking(move || handler(&snapshot))
                                         .await
                                         .unwrap_or_else(|_| Err("Cannot save preferences".into()));
-                                let _ = tx.send(BackendEvent::PreferencesSaved(result)).await;
+                                last = result;
+                                let _ = tx.send(BackendEvent::PreferencesSaved(last.clone())).await;
                             }
+                            last
                         });
-                        send
+                        PreferenceWriter { send, task }
                     });
-                    writer.send_replace(Some(prefs));
+                    writer.send.send_replace(Some(prefs));
                 }
             }
             Effect::LoadInitialData => {
