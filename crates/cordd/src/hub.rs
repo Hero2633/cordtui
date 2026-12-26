@@ -17,7 +17,9 @@ use cordtui_domain::{
     CtlStreamKind, DnsQueryRecord, GeneralConfig, LogEntry, LogLevel, MemorySample, MitmCaInfo,
     MitmStatus, ProfileStore, ProxyCatalog, TailnetStatus, TrafficSample,
 };
-use cordtui_profile_store::{FileProfileStore, ProfileStoreConfig, compute_file_sha256_async};
+use cordtui_profile_store::{
+    FileProfileStore, ProfileStoreConfig, apply_tailscale_overlay, compute_file_sha256_async,
+};
 use tokio::sync::{RwLock, broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
@@ -27,12 +29,13 @@ use crate::convert::{
     apply_proxy_delta, catalog_from_ipc, connection_from_ipc, derive_capabilities,
     dns_entry_to_record, dns_query_result_from_ipc, engine_state_label, format_fault,
     general_from_ipc, ipc_error_to_backend, log_entry_from_ipc, log_level_to_ipc,
-    mesh_status_to_tailnet, mitm_cert_to_ca_info, mitm_summary_from_ipc, patch_to_ipc,
-    providers_from_ipc, rules_from_ipc, unix_now_secs,
+    mesh_ping_from_ipc, mesh_status_to_tailnet, mitm_cert_to_ca_info, mitm_summary_from_ipc,
+    patch_to_ipc, providers_from_ipc, rules_from_ipc, unix_now_secs,
 };
 use crate::ledger::{PersistentLedger, atomic_write_private_file};
 use crate::probe::{ProbeService, detect_local_intranet_ip};
 use crate::settings::PersistentSettings;
+use crate::tailnet::{PersistentTailnetStore, redact_backend_error, redact_secret};
 
 const RECENT_DNS_CAPACITY: usize = 500;
 const BROADCAST_CAPACITY: usize = 128;
@@ -276,6 +279,7 @@ pub struct DaemonHub {
     profile_store: FileProfileStore,
     ledger: PersistentLedger,
     settings: PersistentSettings,
+    tailnet_store: PersistentTailnetStore,
     probes: ProbeService,
     active_client: RwLock<Option<IpcClient>>,
     session_token: StdMutex<CancellationToken>,
@@ -314,6 +318,8 @@ impl DaemonHub {
             paths.settings_path.clone(),
             default_update_interval_secs,
         );
+        let tailnet_store =
+            PersistentTailnetStore::load_or_default(paths.store.state_dir.join("tailnet.json"));
         let (traffic_tx, _) = broadcast::channel(BROADCAST_CAPACITY);
         let (connections_tx, _) = broadcast::channel(BROADCAST_CAPACITY);
         let (dns_tx, _) = broadcast::channel(BROADCAST_CAPACITY);
@@ -323,6 +329,7 @@ impl DaemonHub {
             profile_store,
             ledger,
             settings,
+            tailnet_store,
             probes: ProbeService::new(),
             active_client: RwLock::new(None),
             session_token: StdMutex::new(CancellationToken::new()),
@@ -559,6 +566,8 @@ impl DaemonHub {
             }
         }
 
+        let tailnet_cfg = self.tailnet_store.snapshot();
+        let tailnet_inbound = tailnet_cfg.to_ipc_inbound();
         if let Some((path, digest)) = active_opt {
             let (staged_path, staged_digest) = self
                 .stage_config_into_state_dir(&path, Some(digest.clone()))
@@ -567,6 +576,7 @@ impl DaemonHub {
                 path: staged_path.to_string_lossy().to_string(),
                 // 仅当内核声明 checksProfileSha256 时才携带 sha256，完全兼容远端 v0.1.1+3。
                 sha256: checks_sha256.then(|| staged_digest.clone()).flatten(),
+                tailscale_inbound: tailnet_inbound.clone(),
                 ..ipc::ApplyWholeSource::default()
             };
             match run_config_apply(
@@ -593,12 +603,14 @@ impl DaemonHub {
                     return Err(BackendError::Timeout { timeout_ms });
                 }
                 Err(err) => {
+                    let safe_err = redact_secret(&err.to_string(), &tailnet_cfg.auth_key);
                     warn!(
-                        error = %err,
+                        error = %safe_err,
                         "config.apply whole rejected; falling back to built-in default"
                     );
                     let fallback = ipc::ApplyFallbackSource {
-                        reason: format!("active profile apply failed: {err}"),
+                        reason: format!("active profile apply failed: {safe_err}"),
+                        tailscale_inbound: tailnet_inbound,
                         ..ipc::ApplyFallbackSource::default()
                     };
                     run_config_apply(
@@ -608,7 +620,8 @@ impl DaemonHub {
                         },
                         CONFIG_APPLY_TIMEOUT,
                     )
-                    .await?;
+                    .await
+                    .map_err(|e| redact_backend_error(e, &tailnet_cfg.auth_key))?;
                     return Ok(None);
                 }
             }
@@ -617,6 +630,7 @@ impl DaemonHub {
         // 无 active.yaml 时使用内置 fallback，保证守护进程健康启动并可接受后续导入激活。
         let fallback = ipc::ApplyFallbackSource {
             reason: "no active profile yet".to_string(),
+            tailscale_inbound: tailnet_inbound,
             ..ipc::ApplyFallbackSource::default()
         };
         run_config_apply(
@@ -626,7 +640,8 @@ impl DaemonHub {
             },
             CONFIG_APPLY_TIMEOUT,
         )
-        .await?;
+        .await
+        .map_err(|e| redact_backend_error(e, &tailnet_cfg.auth_key))?;
         Ok(None)
     }
 
@@ -1723,7 +1738,8 @@ impl DaemonHub {
     }
 
     /// 确保传给 `config.apply(whole)` 的配置文件严格位于 `core.init` 的 `home`（即 `state_dir`）内：
-    /// 若源路径在 `state_dir` 外部，防符号链接读取并原子同步至 `<state_dir>/runtime/active.yaml`（权限 `0640`）。
+    /// 若已持久化 Tailscale 覆写，始终合入 `mesh.tailscale` 并写入 `<state_dir>/runtime/active.yaml`
+    /// （包含 `auth-key` 时收紧权限为 `0600`）；否则在源路径位于外部时原子同步至运行目录。
     async fn stage_config_into_state_dir(
         &self,
         source: &Path,
@@ -1731,42 +1747,66 @@ impl DaemonHub {
     ) -> Result<(PathBuf, Option<String>), BackendError> {
         let source_buf = source.to_path_buf();
         let state_dir = self.paths.store.state_dir.clone();
+        let tailnet_cfg = self.tailnet_store.snapshot();
+        let overlay_active = tailnet_cfg.configured;
+        let secret = tailnet_cfg.auth_key.clone();
+        let overlay_json = overlay_active.then(|| tailnet_cfg.to_yaml_section_json());
 
-        let staged_path = tokio::task::spawn_blocking(move || -> std::io::Result<PathBuf> {
-            let meta = std::fs::symlink_metadata(&source_buf)?;
-            if meta.file_type().is_symlink() || !meta.is_file() {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::PermissionDenied,
-                    format!(
-                        "refusing symlink or non-regular config source {}",
-                        source_buf.display()
-                    ),
-                ));
-            }
-            if !state_dir.exists() {
-                std::fs::create_dir_all(&state_dir)?;
-            }
-            let canon_source = std::fs::canonicalize(&source_buf)?;
-            let canon_state = std::fs::canonicalize(&state_dir)?;
-            if canon_source.starts_with(&canon_state) {
-                return Ok(canon_source);
-            }
-            let payload = std::fs::read(&canon_source)?;
-            let staged = canon_state.join("runtime").join("active.yaml");
-            atomic_write_private_file(&staged, &payload, 0o640)?;
-            Ok(staged)
-        })
-        .await
-        .map_err(|err| BackendError::Internal {
-            message: format!("stage active config task panicked: {err}"),
-        })?
-        .map_err(|err| BackendError::Internal {
-            message: format!("failed to stage active config into state_dir: {err}"),
-        })?;
+        let (staged_path, overlaid) =
+            tokio::task::spawn_blocking(move || -> std::io::Result<(PathBuf, bool)> {
+                let meta = std::fs::symlink_metadata(&source_buf)?;
+                if meta.file_type().is_symlink() || !meta.is_file() {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        format!(
+                            "refusing symlink or non-regular config source {}",
+                            source_buf.display()
+                        ),
+                    ));
+                }
+                if !state_dir.exists() {
+                    std::fs::create_dir_all(&state_dir)?;
+                }
+                let canon_source = std::fs::canonicalize(&source_buf)?;
+                let canon_state = std::fs::canonicalize(&state_dir)?;
 
-        let digest = match provided_sha256 {
-            Some(d) => Some(d),
-            None => compute_file_sha256_async(&staged_path).await.ok(),
+                if let Some(ts_json) = overlay_json {
+                    let raw = std::fs::read_to_string(&canon_source)?;
+                    let merged = apply_tailscale_overlay(&raw, &ts_json).map_err(|err| {
+                        std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            redact_secret(&err.to_string(), &secret),
+                        )
+                    })?;
+                    let mode = if secret.is_empty() { 0o640 } else { 0o600 };
+                    let staged = canon_state.join("runtime").join("active.yaml");
+                    atomic_write_private_file(&staged, merged.as_bytes(), mode)?;
+                    return Ok((staged, true));
+                }
+
+                if canon_source.starts_with(&canon_state) {
+                    return Ok((canon_source, false));
+                }
+                let payload = std::fs::read(&canon_source)?;
+                let staged = canon_state.join("runtime").join("active.yaml");
+                atomic_write_private_file(&staged, &payload, 0o640)?;
+                Ok((staged, false))
+            })
+            .await
+            .map_err(|err| BackendError::Internal {
+                message: format!("stage active config task panicked: {err}"),
+            })?
+            .map_err(|err| BackendError::Internal {
+                message: format!("failed to stage active config into state_dir: {err}"),
+            })?;
+
+        let digest = if overlaid {
+            compute_file_sha256_async(&staged_path).await.ok()
+        } else {
+            match provided_sha256 {
+                Some(d) => Some(d),
+                None => compute_file_sha256_async(&staged_path).await.ok(),
+            }
         };
         Ok((staged_path, digest))
     }
@@ -1779,10 +1819,12 @@ impl DaemonHub {
     ) -> Result<(), BackendError> {
         let client = self.require_client().await?;
         let checks_sha = self.mirror.read().await.checks_profile_sha256;
+        let tailnet_cfg = self.tailnet_store.snapshot();
         let (staged_path, digest) = self.stage_config_into_state_dir(path, sha256).await?;
         let whole = ipc::ApplyWholeSource {
             path: staged_path.to_string_lossy().to_string(),
             sha256: if checks_sha { digest.clone() } else { None },
+            tailscale_inbound: tailnet_cfg.to_ipc_inbound(),
             ..ipc::ApplyWholeSource::default()
         };
         let res = run_config_apply(
@@ -1792,7 +1834,8 @@ impl DaemonHub {
             },
             CONFIG_APPLY_TIMEOUT,
         )
-        .await?;
+        .await
+        .map_err(|e| redact_backend_error(e, &tailnet_cfg.auth_key))?;
         self.mirror.write().await.last_applied_sha256 = res.digest.or(digest);
         self.probes.invalidate().await;
         Ok(())
@@ -2360,13 +2403,14 @@ impl DaemonHub {
                 if !self.mirror.read().await.capabilities.supports_tailnet {
                     return Err(BackendError::Unsupported("tailnet"));
                 }
+                let secret = self.tailnet_store.snapshot().auth_key;
                 let client = self.require_client().await?;
                 let raw = client
                     .mesh_status(&ipc::MeshParams {
                         network: ipc::MeshNetwork::Tailscale,
                     })
                     .await
-                    .map_err(ipc_error_to_backend)?;
+                    .map_err(|e| redact_backend_error(ipc_error_to_backend(e), &secret))?;
                 let status = mesh_status_to_tailnet(&raw);
                 self.mirror.write().await.tailnet = Some(status.clone());
                 Ok(CtlResponse::TailnetStatus(status))
@@ -2375,15 +2419,169 @@ impl DaemonHub {
                 if !self.mirror.read().await.capabilities.supports_tailnet {
                     return Err(BackendError::Unsupported("tailnet exit node"));
                 }
+                let target = node.unwrap_or_default();
                 let client = self.require_client().await?;
-                client
+                let secret = self.tailnet_store.snapshot().auth_key;
+                match client
                     .mesh_set_exit_node(&ipc::MeshExitNodeParams {
                         network: ipc::MeshNetwork::Tailscale,
-                        exit_node: node.unwrap_or_default(),
+                        exit_node: target.clone(),
                     })
                     .await
-                    .map_err(ipc_error_to_backend)?;
+                {
+                    Ok(()) => Ok(CtlResponse::Ack),
+                    // 宿主托管模式下上游 `mesh.setExitNode` 返回 unsupported(exit_node_live)，
+                    // 需通过更新 `mesh.tailscale.exit-node` 并重应用配置生效。
+                    Err(IpcError::Rpc(rpc))
+                        if matches!(
+                            &rpc.data,
+                            Some(RpcErrorData::Unsupported { capability, .. })
+                                if capability.as_deref() == Some("exit_node_live")
+                        ) =>
+                    {
+                        let prev = self.tailnet_store.snapshot();
+                        let mut next = prev.clone();
+                        next.configured = true;
+                        next.exit_node = target;
+                        self.tailnet_store.save(next.clone()).await.map_err(|err| {
+                            BackendError::Internal {
+                                message: format!("failed to persist tailnet exit node: {err}"),
+                            }
+                        })?;
+                        if let Ok((active_path, digest)) =
+                            self.profile_store.active_config_with_sha256().await
+                            && let Err(err) = self
+                                .apply_active_config_path(&active_path, Some(digest))
+                                .await
+                        {
+                            let _ = self.tailnet_store.save(prev).await;
+                            return Err(redact_backend_error(err, &next.auth_key));
+                        }
+                        Ok(CtlResponse::Ack)
+                    }
+                    Err(err) => Err(redact_backend_error(ipc_error_to_backend(err), &secret)),
+                }
+            }
+            CtlRequest::TailnetConfig => {
+                if !self.mirror.read().await.capabilities.supports_tailnet {
+                    return Err(BackendError::Unsupported("tailnet config"));
+                }
+                Ok(CtlResponse::TailnetConfig(
+                    self.tailnet_store.public_config(),
+                ))
+            }
+            CtlRequest::UpdateTailnetConfig { update } => {
+                if !self.mirror.read().await.capabilities.supports_tailnet {
+                    return Err(BackendError::Unsupported("tailnet config"));
+                }
+                let prev = self.tailnet_store.snapshot();
+                let mut next = prev.clone();
+                next.apply_update(update)?;
+                let active_secret = if next.auth_key.is_empty() {
+                    prev.auth_key.clone()
+                } else {
+                    next.auth_key.clone()
+                };
+                self.tailnet_store.save(next.clone()).await.map_err(|err| {
+                    BackendError::Internal {
+                        message: redact_secret(
+                            &format!("failed to persist tailnet config: {err}"),
+                            &active_secret,
+                        ),
+                    }
+                })?;
+
+                // 若当前已存在激活配置且内核会话在线，立即重应用配置；失败则回滚持久化状态。
+                if self.active_client.read().await.is_some()
+                    && let Ok((active_path, digest)) =
+                        self.profile_store.active_config_with_sha256().await
+                    && let Err(err) = self
+                        .apply_active_config_path(&active_path, Some(digest))
+                        .await
+                {
+                    let _ = self.tailnet_store.save(prev).await;
+                    return Err(redact_backend_error(err, &active_secret));
+                }
+
+                Ok(CtlResponse::TailnetConfig(next.to_public()))
+            }
+            CtlRequest::TailnetLogin => {
+                if !self.mirror.read().await.capabilities.supports_tailnet {
+                    return Err(BackendError::Unsupported("tailnet login"));
+                }
+                let secret = self.tailnet_store.snapshot().auth_key;
+                let client = self.require_client().await?;
+                client
+                    .mesh_login(&ipc::MeshParams {
+                        network: ipc::MeshNetwork::Tailscale,
+                    })
+                    .await
+                    .map_err(|e| redact_backend_error(ipc_error_to_backend(e), &secret))?;
+                if let Ok(raw) = client
+                    .mesh_status(&ipc::MeshParams {
+                        network: ipc::MeshNetwork::Tailscale,
+                    })
+                    .await
+                {
+                    let status = mesh_status_to_tailnet(&raw);
+                    self.mirror.write().await.tailnet = Some(status);
+                }
                 Ok(CtlResponse::Ack)
+            }
+            CtlRequest::TailnetLogout => {
+                if !self.mirror.read().await.capabilities.supports_tailnet {
+                    return Err(BackendError::Unsupported("tailnet logout"));
+                }
+                let secret = self.tailnet_store.snapshot().auth_key;
+                let client = self.require_client().await?;
+                client
+                    .mesh_logout(&ipc::MeshParams {
+                        network: ipc::MeshNetwork::Tailscale,
+                    })
+                    .await
+                    .map_err(|e| redact_backend_error(ipc_error_to_backend(e), &secret))?;
+                if let Ok(raw) = client
+                    .mesh_status(&ipc::MeshParams {
+                        network: ipc::MeshNetwork::Tailscale,
+                    })
+                    .await
+                {
+                    let status = mesh_status_to_tailnet(&raw);
+                    self.mirror.write().await.tailnet = Some(status);
+                }
+                Ok(CtlResponse::Ack)
+            }
+            CtlRequest::TailnetPing { addr, timeout_ms } => {
+                if !self.mirror.read().await.capabilities.supports_tailnet {
+                    return Err(BackendError::Unsupported("tailnet ping"));
+                }
+                let trimmed = addr.trim();
+                if trimmed.parse::<std::net::IpAddr>().is_err() {
+                    return Err(BackendError::Rejected {
+                        status: None,
+                        code: Some("invalid_params".to_owned()),
+                        message: "peer address must be a valid IP address".to_owned(),
+                    });
+                }
+                let clamped_timeout = if timeout_ms == 0 {
+                    5_000
+                } else {
+                    timeout_ms.min(30_000)
+                };
+                let secret = self.tailnet_store.snapshot().auth_key;
+                let client = self.require_client().await?;
+                let res = client
+                    .mesh_ping(&ipc::MeshPingParams {
+                        network: ipc::MeshNetwork::Tailscale,
+                        addr: trimmed.to_owned(),
+                        timeout_ms: clamped_timeout,
+                    })
+                    .await
+                    .map_err(|e| redact_backend_error(ipc_error_to_backend(e), &secret))?;
+                Ok(CtlResponse::TailnetPing(mesh_ping_from_ipc(
+                    trimmed.to_owned(),
+                    &res,
+                )))
             }
             CtlRequest::MitmStatus => {
                 if !self.mirror.read().await.capabilities.supports_mitm {

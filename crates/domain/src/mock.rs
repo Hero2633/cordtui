@@ -62,6 +62,11 @@ pub enum MockCall {
     TailnetStatus,
     SubscribeTailnet,
     SetTailnetExitNode(Option<String>),
+    TailnetConfig,
+    UpdateTailnetConfig(TailnetConfigUpdate),
+    TailnetLogin,
+    TailnetLogout,
+    TailnetPing(String, u32),
     MitmStatus,
     SetMitmCapture(bool),
     MitmGenerateCa,
@@ -99,6 +104,9 @@ pub struct MockSnapshot {
     pub recent_dns: Vec<DnsQueryRecord>,
     pub traffic_report: Option<TrafficStatsReport>,
     pub tailnet: Option<TailnetStatus>,
+    pub tailnet_config: TailnetConfig,
+    pub tailnet_has_auth_key: bool,
+    pub tailnet_ping_result: Option<TailnetPingResult>,
     pub mitm: Option<MitmStatus>,
     pub mitm_config: MitmConfig,
     pub mitm_trust: Option<MitmTrustCheck>,
@@ -303,7 +311,9 @@ impl MockBackend {
             state.snapshot.tailnet = Some(TailnetStatus {
                 network: "tailscale".into(),
                 state: TailnetState::Running,
+                login_state: TailnetLoginState::Idle,
                 login_url: None,
+                login_error: None,
                 error: None,
                 name: Some("cordtui-node".into()),
                 own_ips: vec!["100.64.0.10".into()],
@@ -313,16 +323,26 @@ impl MockBackend {
                     name: "exit-sg".into(),
                     dns_name: "exit-sg.example.ts.net".into(),
                     ips: vec!["100.64.0.20".into()],
+                    os: "linux".into(),
                     online: true,
                     active: true,
                     direct: true,
                     relay: None,
                     exit_node: false,
                     exit_node_option: true,
+                    last_seen: 0,
+                    key_expiry: 0,
+                    routes: vec!["10.0.0.0/24".into()],
                     rx_bytes: 4096,
                     tx_bytes: 2048,
                 }],
             });
+            state.snapshot.tailnet_config = TailnetConfig {
+                enable: true,
+                hostname: "cordtui-node".into(),
+                configured: true,
+                ..TailnetConfig::default()
+            };
             state.snapshot.mitm = Some(MitmStatus {
                 capture_enabled: false,
                 total_exchanges: 12,
@@ -993,7 +1013,150 @@ impl CoreBackend for MockBackend {
         for peer in &mut status.peers {
             peer.exit_node = node.is_some_and(|target| peer.id == target || peer.name == target);
         }
+        state.snapshot.tailnet_config.exit_node = node.unwrap_or_default().to_owned();
         Ok(())
+    }
+
+    async fn tailnet_config(&self) -> Result<TailnetConfig, BackendError> {
+        let state = self.begin(MockCall::TailnetConfig)?;
+        if !state.capabilities.supports_tailnet {
+            return Err(BackendError::Unsupported("tailnet config"));
+        }
+        let mut cfg = state.snapshot.tailnet_config.clone();
+        cfg.has_auth_key = state.snapshot.tailnet_has_auth_key;
+        Ok(cfg)
+    }
+
+    async fn update_tailnet_config(
+        &self,
+        update: TailnetConfigUpdate,
+    ) -> Result<TailnetConfig, BackendError> {
+        let mut state = self.begin(MockCall::UpdateTailnetConfig(update.clone()))?;
+        if !state.capabilities.supports_tailnet {
+            return Err(BackendError::Unsupported("tailnet config"));
+        }
+        if let Some(url) = &update.control_url {
+            validate_tailnet_control_url(url).map_err(|msg| BackendError::Rejected {
+                status: None,
+                code: Some("invalid_params".into()),
+                message: msg.into(),
+            })?;
+        }
+        if let Some(dp) = &update.dialer_proxy {
+            validate_tailnet_dialer_proxy(dp).map_err(|msg| BackendError::Rejected {
+                status: None,
+                code: Some("invalid_params".into()),
+                message: msg.into(),
+            })?;
+        }
+        if let Some(inbound) = &update.inbound {
+            validate_tailnet_inbound(inbound).map_err(|message| BackendError::Rejected {
+                status: None,
+                code: Some("invalid_params".into()),
+                message,
+            })?;
+        }
+        let mut has_auth_key = state.snapshot.tailnet_has_auth_key;
+        match update.auth_key {
+            AuthKeyUpdate::Keep => {}
+            AuthKeyUpdate::Set(v) => {
+                has_auth_key = !v.trim().is_empty();
+            }
+            AuthKeyUpdate::Clear => {
+                has_auth_key = false;
+            }
+        }
+        state.snapshot.tailnet_has_auth_key = has_auth_key;
+
+        let cfg = &mut state.snapshot.tailnet_config;
+        cfg.configured = true;
+        if let Some(v) = update.enable {
+            cfg.enable = v;
+        }
+        if let Some(v) = update.hostname {
+            cfg.hostname = v;
+        }
+        if let Some(v) = update.ephemeral {
+            cfg.ephemeral = v;
+        }
+        if let Some(v) = update.accept_routes {
+            cfg.accept_routes = v;
+        }
+        if let Some(v) = update.exit_node {
+            cfg.exit_node = v;
+        }
+        if let Some(v) = update.exit_node_allow_lan_access {
+            cfg.exit_node_allow_lan_access = v;
+        }
+        if let Some(v) = update.control_url {
+            cfg.control_url = v;
+        }
+        if let Some(v) = update.dialer_proxy {
+            cfg.dialer_proxy = v;
+        }
+        if let Some(v) = update.interface_name {
+            cfg.interface_name = v;
+        }
+        if let Some(v) = update.routing_mark {
+            cfg.routing_mark = v;
+        }
+        if let Some(v) = update.inbound {
+            cfg.inbound = v;
+        }
+        cfg.has_auth_key = has_auth_key;
+        Ok(cfg.clone())
+    }
+
+    async fn tailnet_login(&self) -> Result<(), BackendError> {
+        let mut state = self.begin(MockCall::TailnetLogin)?;
+        if !state.capabilities.supports_tailnet {
+            return Err(BackendError::Unsupported("tailnet login"));
+        }
+        let status = state
+            .snapshot
+            .tailnet
+            .get_or_insert_with(TailnetStatus::default);
+        status.state = TailnetState::NeedsLogin;
+        status.login_state = TailnetLoginState::Ready;
+        status.login_url = Some("https://login.example.com/auth/mock".into());
+        status.login_error = None;
+        Ok(())
+    }
+
+    async fn tailnet_logout(&self) -> Result<(), BackendError> {
+        let mut state = self.begin(MockCall::TailnetLogout)?;
+        if !state.capabilities.supports_tailnet {
+            return Err(BackendError::Unsupported("tailnet logout"));
+        }
+        let status = state
+            .snapshot
+            .tailnet
+            .get_or_insert_with(TailnetStatus::default);
+        status.state = TailnetState::NeedsLogin;
+        status.exit_node = None;
+        status.own_ips.clear();
+        status.peers.clear();
+        Ok(())
+    }
+
+    async fn tailnet_ping(
+        &self,
+        addr: &str,
+        timeout_ms: u32,
+    ) -> Result<TailnetPingResult, BackendError> {
+        let state = self.begin(MockCall::TailnetPing(addr.to_owned(), timeout_ms))?;
+        if !state.capabilities.supports_tailnet {
+            return Err(BackendError::Unsupported("tailnet ping"));
+        }
+        if let Some(res) = state.snapshot.tailnet_ping_result.clone() {
+            return Ok(res);
+        }
+        Ok(TailnetPingResult {
+            addr: addr.to_owned(),
+            latency_us: 12_400,
+            path: TailnetPingPath::Direct,
+            via: "203.0.113.10:41641".into(),
+        })
     }
 
     async fn mitm_status(&self) -> Result<MitmStatus, BackendError> {

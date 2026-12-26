@@ -9,7 +9,8 @@ use cordtui_domain::{
     BackendCapabilities, BackendError, ConnectionItem, DnsAnswer, DnsQueryRecord, DnsQueryResult,
     GeneralConfig, GeneralPatch, LogEntry, LogLevel, MitmCaInfo, MitmExchangeSummary,
     ProviderCatalog, ProviderItem, ProxyCatalog, ProxyGroup, ProxyGroupType, ProxyNode, RuleItem,
-    SubscriptionUserInfo, TailnetPeer, TailnetState, TailnetStatus, TunConfig, TunnelMode,
+    SubscriptionUserInfo, TailnetLoginState, TailnetPeer, TailnetPingPath, TailnetPingResult,
+    TailnetState, TailnetStatus, TunConfig, TunnelMode,
 };
 
 /// 获取当前 Unix 秒级时间戳。
@@ -469,15 +470,25 @@ pub fn mesh_status_to_tailnet(mesh: &ipc::MeshStatus) -> TailnetStatus {
         ipc::MeshState::Failed => TailnetState::Failed,
     };
 
-    let (login_url, login_err) = match &mesh.login {
-        ipc::MeshLogin::Ready { url } if !url.is_empty() => (Some(url.clone()), None),
-        ipc::MeshLogin::Failed { error } if !error.is_empty() => (None, Some(error.clone())),
-        _ => (None, None),
+    let (login_state, login_url, login_error) = match &mesh.login {
+        ipc::MeshLogin::Idle => (TailnetLoginState::Idle, None, None),
+        ipc::MeshLogin::Fetching => (TailnetLoginState::Fetching, None, None),
+        ipc::MeshLogin::Ready { url } => (
+            TailnetLoginState::Ready,
+            (!url.is_empty()).then(|| url.clone()),
+            None,
+        ),
+        ipc::MeshLogin::Failed { error } => (
+            TailnetLoginState::Failed,
+            None,
+            (!error.is_empty()).then(|| error.clone()),
+        ),
+        ipc::MeshLogin::Unknown => (TailnetLoginState::Unknown, None, None),
     };
 
     let error = (!mesh.error.is_empty())
         .then(|| mesh.error.clone())
-        .or(login_err);
+        .or_else(|| login_error.clone());
 
     let own_ips = mesh
         .own
@@ -498,12 +509,16 @@ pub fn mesh_status_to_tailnet(mesh: &ipc::MeshStatus) -> TailnetStatus {
                 name: p.name.clone(),
                 dns_name: p.dns_name.clone(),
                 ips: p.addrs.clone(),
+                os: p.os.clone(),
                 online: p.online,
                 active: p.online && (p.rx > 0 || p.tx > 0),
                 direct: p.online,
                 relay: None,
                 exit_node: is_selected_exit,
                 exit_node_option: p.exit_option,
+                last_seen: p.last_seen,
+                key_expiry: p.key_expiry,
+                routes: p.routes.clone(),
                 rx_bytes: p.rx,
                 tx_bytes: p.tx,
             }
@@ -515,12 +530,28 @@ pub fn mesh_status_to_tailnet(mesh: &ipc::MeshStatus) -> TailnetStatus {
             ipc::MeshNetwork::Tailscale => "tailscale".to_string(),
         },
         state,
+        login_state,
         login_url,
+        login_error,
         error,
         name: (!mesh.name.is_empty()).then(|| mesh.name.clone()),
         own_ips,
         exit_node: active_exit,
         peers,
+    }
+}
+
+pub fn mesh_ping_from_ipc(addr: String, res: &ipc::MeshPingResult) -> TailnetPingResult {
+    let path = match res.path {
+        ipc::MeshPath::Direct => TailnetPingPath::Direct,
+        ipc::MeshPath::Relay => TailnetPingPath::Relay,
+        ipc::MeshPath::Peer => TailnetPingPath::Peer,
+    };
+    TailnetPingResult {
+        addr,
+        latency_us: res.latency_us,
+        path,
+        via: res.via.clone(),
     }
 }
 
@@ -549,5 +580,82 @@ pub fn mitm_summary_from_ipc(summary: &ipc::MitmExchangeSummary) -> MitmExchange
             .flatten(),
         timestamp: (!summary.start.is_empty()).then(|| summary.start.clone()),
         error: (!summary.error.is_empty()).then(|| summary.error.clone()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mesh_status_and_ping_convert_all_fields() {
+        let raw = ipc::MeshStatus {
+            network: ipc::MeshNetwork::Tailscale,
+            state: ipc::MeshState::NeedsLogin,
+            login: ipc::MeshLogin::Ready {
+                url: "https://login.example.com/123".into(),
+            },
+            error: String::new(),
+            name: "my-tailnet".into(),
+            own: Some(ipc::MeshPeer {
+                id: "self".into(),
+                addrs: vec!["100.64.0.1".into()],
+                ..ipc::MeshPeer::default()
+            }),
+            exit_node: "peer-1".into(),
+            peers: vec![ipc::MeshPeer {
+                id: "peer-1".into(),
+                name: "router".into(),
+                dns_name: "router.example.ts.net.".into(),
+                addrs: vec!["100.64.0.2".into()],
+                os: "linux".into(),
+                online: true,
+                exit_option: true,
+                last_seen: 1_700_000_000_000,
+                key_expiry: 1_800_000_000_000,
+                routes: vec!["10.0.0.0/24".into()],
+                rx: 512,
+                tx: 1024,
+            }],
+        };
+
+        let converted = mesh_status_to_tailnet(&raw);
+        assert_eq!(converted.state, TailnetState::NeedsLogin);
+        assert_eq!(converted.login_state, TailnetLoginState::Ready);
+        assert_eq!(
+            converted.login_url.as_deref(),
+            Some("https://login.example.com/123")
+        );
+        assert_eq!(converted.own_ips, vec!["100.64.0.1"]);
+        assert_eq!(converted.peers.len(), 1);
+        let peer = &converted.peers[0];
+        assert_eq!(peer.os, "linux");
+        assert_eq!(peer.last_seen, 1_700_000_000_000);
+        assert_eq!(peer.key_expiry, 1_800_000_000_000);
+        assert_eq!(peer.routes, vec!["10.0.0.0/24"]);
+        assert!(peer.exit_node);
+
+        let failed_login = ipc::MeshStatus {
+            login: ipc::MeshLogin::Failed {
+                error: "rate limited".into(),
+            },
+            ..ipc::MeshStatus::default()
+        };
+        let failed = mesh_status_to_tailnet(&failed_login);
+        assert_eq!(failed.login_state, TailnetLoginState::Failed);
+        assert_eq!(failed.login_error.as_deref(), Some("rate limited"));
+
+        let ping = mesh_ping_from_ipc(
+            "100.64.0.2".into(),
+            &ipc::MeshPingResult {
+                latency_us: 2_350,
+                path: ipc::MeshPath::Relay,
+                via: "tok".into(),
+            },
+        );
+        assert_eq!(ping.addr, "100.64.0.2");
+        assert_eq!(ping.latency_us, 2_350);
+        assert_eq!(ping.path, TailnetPingPath::Relay);
+        assert_eq!(ping.via, "tok");
     }
 }

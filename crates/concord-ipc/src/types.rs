@@ -1352,6 +1352,31 @@ pub struct MeshExitNodeParams {
     pub exit_node: String,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MeshPath {
+    #[default]
+    Direct,
+    Relay,
+    Peer,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct MeshPingParams {
+    pub network: MeshNetwork,
+    pub addr: String,
+    pub timeout_ms: u32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct MeshPingResult {
+    pub latency_us: u64,
+    pub path: MeshPath,
+    pub via: String,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OutboundIpParams {

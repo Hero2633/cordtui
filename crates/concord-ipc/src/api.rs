@@ -7,13 +7,13 @@ use crate::types::{
     CoreStatsParams, DelayResult, DelayRunEvent, DelayRunParams, DelayTestParams, DnsEntry,
     DnsQueryParams, DnsQueryResult, DnsWatchParams, Empty, EngineStartParams, EngineStateParams,
     EngineStatus, EventsWatchParams, GeneralState, GeoUpdateParams, HelloParams, HelloResult,
-    LogEntry, LogWatchParams, MeshExitNodeParams, MeshParams, MeshStatus, MeshWatchParams,
-    MitmCertificate, MitmExchangesParams, MitmExchangesResult, MitmFetchModuleParams,
-    MitmModuleStatusList, MitmQueryAnswer, MitmQueryParams, MitmScriptParams, MitmScriptResult,
-    MitmValidateParams, MitmValidateResult, OutboundIp, OutboundIpParams, ProviderList,
-    ProviderNameParams, ProxyDelta, ProxyGroups, ProxySelectParams, ProxySelectResult, ProxyStates,
-    ProxyStatesParams, ProxyWatchParams, RuleList, ServiceList, ServicesParams, Traffic,
-    TrafficWatchParams, TunStartParams, WarningList,
+    LogEntry, LogWatchParams, MeshExitNodeParams, MeshParams, MeshPingParams, MeshPingResult,
+    MeshStatus, MeshWatchParams, MitmCertificate, MitmExchangesParams, MitmExchangesResult,
+    MitmFetchModuleParams, MitmModuleStatusList, MitmQueryAnswer, MitmQueryParams,
+    MitmScriptParams, MitmScriptResult, MitmValidateParams, MitmValidateResult, OutboundIp,
+    OutboundIpParams, ProviderList, ProviderNameParams, ProxyDelta, ProxyGroups, ProxySelectParams,
+    ProxySelectResult, ProxyStates, ProxyStatesParams, ProxyWatchParams, RuleList, ServiceList,
+    ServicesParams, Traffic, TrafficWatchParams, TunStartParams, WarningList,
 };
 
 /// 供契约测试自动核对的方法元数据描述。
@@ -220,6 +220,21 @@ pub const SUPPORTED_METHODS: &[MethodDescriptor] = &[
     },
     MethodDescriptor {
         name: "mesh.setExitNode",
+        kind: "unary",
+        policy: None,
+    },
+    MethodDescriptor {
+        name: "mesh.login",
+        kind: "unary",
+        policy: None,
+    },
+    MethodDescriptor {
+        name: "mesh.logout",
+        kind: "unary",
+        policy: None,
+    },
+    MethodDescriptor {
+        name: "mesh.ping",
         kind: "unary",
         policy: None,
     },
@@ -531,6 +546,20 @@ impl IpcClient {
     pub async fn mesh_set_exit_node(&self, params: &MeshExitNodeParams) -> Result<(), IpcError> {
         let _: Empty = self.call("mesh.setExitNode", params).await?;
         Ok(())
+    }
+
+    pub async fn mesh_login(&self, params: &MeshParams) -> Result<(), IpcError> {
+        let _: Empty = self.call("mesh.login", params).await?;
+        Ok(())
+    }
+
+    pub async fn mesh_logout(&self, params: &MeshParams) -> Result<(), IpcError> {
+        let _: Empty = self.call("mesh.logout", params).await?;
+        Ok(())
+    }
+
+    pub async fn mesh_ping(&self, params: &MeshPingParams) -> Result<MeshPingResult, IpcError> {
+        self.call("mesh.ping", params).await
     }
 
     pub async fn probe_outbound_ip(

@@ -10,8 +10,9 @@ use cordtui_domain::{
     MitmCaInfo, MitmConfig, MitmModuleStatus, MitmScriptRunResult, MitmStatus, MitmTrustCheck,
     MitmValidationIssue, ProfileEntry, ProfileExportResult, ProfilePatch, ProfilePreview,
     ProfileValidationReport, ProviderCatalog, ProxyCatalog, RestoreStrategy, RuleItem,
-    ServiceProbeResult, StreamEvent, SystemProxyStatus, TailnetStatus, TrafficRange, TrafficSample,
-    TrafficStatsReport, TunnelMode, UiLanguage, ValidationWarning,
+    ServiceProbeResult, StreamEvent, SystemProxyStatus, TailnetConfig, TailnetConfigUpdate,
+    TailnetPingResult, TailnetStatus, TrafficRange, TrafficSample, TrafficStatsReport, TunnelMode,
+    UiLanguage, ValidationWarning,
 };
 
 use crate::hit_map::ScrollRegion;
@@ -144,6 +145,36 @@ impl ResourcesTab {
     }
 }
 
+/// Tools -> Tailscale 页面内双子页签。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum TailnetTab {
+    #[default]
+    Peers,
+    Settings,
+}
+
+impl TailnetTab {
+    pub fn toggle(self) -> Self {
+        match self {
+            Self::Peers => Self::Settings,
+            Self::Settings => Self::Peers,
+        }
+    }
+}
+
+/// Tools -> Tailscale 可编辑文本配置字段（严格对齐上游 `mesh.tailscale` 与 `tailscaleInbound`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TailnetSettingField {
+    Hostname,
+    ControlUrl,
+    AuthKey,
+    DialerProxy,
+    InterfaceName,
+    RoutingMark,
+    InboundTcp,
+    InboundUdp,
+}
+
 /// 需要二次确认的高风险操作。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConfirmAction {
@@ -151,6 +182,8 @@ pub enum ConfirmAction {
     CloseAllConnections,
     EnableMitm,
     RegenerateMitmCa,
+    TailnetLogout,
+    TailnetDisable,
 }
 
 /// 导入订阅弹窗焦点字段。
@@ -407,6 +440,17 @@ pub enum ModalState {
         name: String,
         path: String,
         error: Option<String>,
+    },
+    TailnetPeerDetail {
+        peer_id: String,
+    },
+    TailnetEditField {
+        field: TailnetSettingField,
+        value: String,
+        error: Option<String>,
+    },
+    TailnetLoginUrl {
+        url: String,
     },
     DnsQuery {
         domain: String,
@@ -816,7 +860,22 @@ pub enum Action {
         index: usize,
         toggle_exit_node: bool,
     },
+    OpenTailnetPeerDetail(usize),
     ClearTailnetExitNode,
+    SwitchTailnetTab(TailnetTab),
+    ToggleTailnetTab,
+    ToggleTailnetEnable,
+    SelectTailnetSetting {
+        index: usize,
+        activate: bool,
+    },
+    RequestTailnetLogin,
+    OpenTailnetLoginUrlModal,
+    RequestTailnetLogout,
+    PingSelectedTailnetPeer,
+    PingTailnetPeerById(String),
+    ToggleTailnetExitNodeById(String),
+    ClearTailnetAuthKey,
 
     // Tools -> MITM 专属
     ToggleMitmCapture,
@@ -979,6 +1038,15 @@ pub enum BackendEvent {
         node: Option<String>,
         result: Result<(), BackendError>,
     },
+    TailnetConfigLoaded(Result<TailnetConfig, BackendError>),
+    TailnetConfigUpdated(Result<TailnetConfig, BackendError>),
+    TailnetLoginRequested(Result<(), BackendError>),
+    TailnetLogoutCompleted(Result<(), BackendError>),
+    TailnetPingCompleted {
+        peer_id: String,
+        addr: String,
+        result: Result<TailnetPingResult, BackendError>,
+    },
     MitmStatusLoaded(Result<MitmStatus, BackendError>),
     MitmCaptureUpdated {
         enabled: bool,
@@ -1104,6 +1172,15 @@ pub enum Effect {
     },
     LoadTailnetStatus,
     SetTailnetExitNode(Option<String>),
+    LoadTailnetConfig,
+    UpdateTailnetConfig(TailnetConfigUpdate),
+    TailnetLogin,
+    TailnetLogout,
+    TailnetPing {
+        peer_id: String,
+        addr: String,
+        timeout_ms: u32,
+    },
     LoadMitmStatus,
     SetMitmCapture(bool),
     GenerateMitmCa,

@@ -2427,7 +2427,7 @@ async fn route2_daemon_capabilities_unlock_all_six_views_and_on_demand_streams()
     );
     assert_buffer_has_zero_forbidden_chars(&terminal, "Route2/TailscaleZh");
 
-    // 鼠标单击 Peer 行切换为 Exit Node
+    // 鼠标单击 Peer 行打开详情弹窗，再点击 [ 设为出口 ] 切换为 Exit Node
     let (peer_x, peer_y) = hit_map
         .center_of(&MouseTarget::ToolsTailnetPeerRow(0))
         .expect("ToolsTailnetPeerRow(0) must be registered");
@@ -2439,6 +2439,45 @@ async fn route2_daemon_capabilities_unlock_all_six_views_and_on_demand_streams()
     ));
     executor.dispatch_all(effects);
     drain_events(&mut state, &executor, &mut rx, 120).await;
+
+    let detail_zh = render_test_frame(&mut terminal, &mut state, &mut hit_map);
+    assert!(
+        detail_zh.contains("exit-sg.example.ts.net"),
+        "Peer detail modal should show DNS name:\n{detail_zh}"
+    );
+    assert_buffer_has_zero_forbidden_chars(&terminal, "Route2/TailscalePeerDetailZh");
+
+    let (ping_x, ping_y) = hit_map
+        .center_of(&MouseTarget::ToolsTailnetPeerPingButton("peer-1".into()))
+        .expect("Ping button must be registered in peer detail modal");
+    let effects = state.reduce(map_mouse_event(
+        &hit_map,
+        &mut dbl,
+        mouse_click(ping_x, ping_y),
+        t0 + Duration::from_millis(100),
+    ));
+    executor.dispatch_all(effects);
+    drain_events(&mut state, &executor, &mut rx, 120).await;
+
+    let detail_ping = render_test_frame(&mut terminal, &mut state, &mut hit_map);
+    assert!(
+        detail_ping.contains("12 ms"),
+        "Peer detail modal should display ping latency:\n{detail_ping}"
+    );
+
+    let (exit_x, exit_y) = hit_map
+        .center_of(&MouseTarget::ToolsTailnetPeerToggleExitButton(
+            "peer-1".into(),
+        ))
+        .expect("Exit toggle button must be registered in peer detail modal");
+    let effects = state.reduce(map_mouse_event(
+        &hit_map,
+        &mut dbl,
+        mouse_click(exit_x, exit_y),
+        t0 + Duration::from_millis(200),
+    ));
+    executor.dispatch_all(effects);
+    drain_events(&mut state, &executor, &mut rx, 120).await;
     assert_eq!(
         state
             .tailnet_status
@@ -2446,6 +2485,9 @@ async fn route2_daemon_capabilities_unlock_all_six_views_and_on_demand_streams()
             .and_then(|s| s.exit_node.as_deref()),
         Some("peer-1")
     );
+
+    // 关闭弹窗后点击 [ 清除出口 ] 清除 Exit Node
+    let _ = state.reduce(Action::ModalCancel);
 
     // 重新渲染后点击 [ 清除出口 ] 清除 Exit Node
     let ts_active = render_test_frame(&mut terminal, &mut state, &mut hit_map);

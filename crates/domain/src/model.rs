@@ -948,6 +948,18 @@ impl fmt::Display for TailnetState {
     }
 }
 
+/// Tailnet 交互式登录链接状态。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TailnetLoginState {
+    #[default]
+    Idle,
+    Fetching,
+    Ready,
+    Failed,
+    Unknown,
+}
+
 /// Tailnet 对端节点详情。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TailnetPeer {
@@ -960,6 +972,8 @@ pub struct TailnetPeer {
     #[serde(default)]
     pub ips: Vec<String>,
     #[serde(default)]
+    pub os: String,
+    #[serde(default)]
     pub online: bool,
     #[serde(default)]
     pub active: bool,
@@ -971,6 +985,12 @@ pub struct TailnetPeer {
     pub exit_node: bool,
     #[serde(default)]
     pub exit_node_option: bool,
+    #[serde(default)]
+    pub last_seen: i64,
+    #[serde(default)]
+    pub key_expiry: i64,
+    #[serde(default)]
+    pub routes: Vec<String>,
     #[serde(default)]
     pub rx_bytes: u64,
     #[serde(default)]
@@ -985,7 +1005,11 @@ pub struct TailnetStatus {
     #[serde(default)]
     pub state: TailnetState,
     #[serde(default)]
+    pub login_state: TailnetLoginState,
+    #[serde(default)]
     pub login_url: Option<String>,
+    #[serde(default)]
+    pub login_error: Option<String>,
     #[serde(default)]
     pub error: Option<String>,
     #[serde(default)]
@@ -996,6 +1020,254 @@ pub struct TailnetStatus {
     pub exit_node: Option<String>,
     #[serde(default)]
     pub peers: Vec<TailnetPeer>,
+}
+
+/// Tailnet `mesh.ping` 探测路径分类（与上游 `MeshPath` 对齐）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TailnetPingPath {
+    #[default]
+    Direct,
+    Relay,
+    Peer,
+}
+
+/// Tailnet `mesh.ping` 单次对端连通性与延迟结果。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TailnetPingResult {
+    #[serde(default)]
+    pub addr: String,
+    #[serde(default)]
+    pub latency_us: u64,
+    #[serde(default)]
+    pub path: TailnetPingPath,
+    #[serde(default)]
+    pub via: String,
+}
+
+/// Tailnet 允许对端访问本机回环的入站端口表（对应上游 `tailscaleInbound`）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TailnetInboundPorts {
+    #[serde(default)]
+    pub tcp: Vec<u16>,
+    #[serde(default)]
+    pub udp: Vec<u16>,
+}
+
+/// 对外暴露的 Tailscale 安全配置视图（严禁包含原始 `auth_key` 明文）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TailnetConfig {
+    #[serde(default)]
+    pub enable: bool,
+    #[serde(default)]
+    pub hostname: String,
+    #[serde(default)]
+    pub ephemeral: bool,
+    #[serde(default)]
+    pub accept_routes: bool,
+    #[serde(default)]
+    pub exit_node: String,
+    #[serde(default)]
+    pub exit_node_allow_lan_access: bool,
+    #[serde(default)]
+    pub control_url: String,
+    #[serde(default)]
+    pub has_auth_key: bool,
+    #[serde(default)]
+    pub dialer_proxy: String,
+    #[serde(default)]
+    pub interface_name: String,
+    #[serde(default)]
+    pub routing_mark: u32,
+    #[serde(default)]
+    pub inbound: TailnetInboundPorts,
+    /// 是否已由 `cordd` 持久化管理（为 `false` 时保留订阅 YAML 原有 `mesh.tailscale`）。
+    #[serde(default)]
+    pub configured: bool,
+}
+
+/// Tailscale 授权密钥增量更新操作；自定义 `Debug` 始终脱敏防止日志泄露。
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", content = "value", rename_all = "snake_case")]
+pub enum AuthKeyUpdate {
+    #[default]
+    Keep,
+    Set(String),
+    Clear,
+}
+
+impl fmt::Debug for AuthKeyUpdate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Keep => f.write_str("Keep"),
+            Self::Set(_) => f.write_str("Set(\"<redacted>\")"),
+            Self::Clear => f.write_str("Clear"),
+        }
+    }
+}
+
+/// Tailscale 配置增量补丁（仅提交用户本次修改的字段，`auth_key` 默认 `Keep`）。
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TailnetConfigUpdate {
+    #[serde(default)]
+    pub enable: Option<bool>,
+    #[serde(default)]
+    pub hostname: Option<String>,
+    #[serde(default)]
+    pub ephemeral: Option<bool>,
+    #[serde(default)]
+    pub accept_routes: Option<bool>,
+    #[serde(default)]
+    pub exit_node: Option<String>,
+    #[serde(default)]
+    pub exit_node_allow_lan_access: Option<bool>,
+    #[serde(default)]
+    pub control_url: Option<String>,
+    #[serde(default)]
+    pub auth_key: AuthKeyUpdate,
+    #[serde(default)]
+    pub dialer_proxy: Option<String>,
+    #[serde(default)]
+    pub interface_name: Option<String>,
+    #[serde(default)]
+    pub routing_mark: Option<u32>,
+    #[serde(default)]
+    pub inbound: Option<TailnetInboundPorts>,
+}
+
+impl fmt::Debug for TailnetConfigUpdate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TailnetConfigUpdate")
+            .field("enable", &self.enable)
+            .field("hostname", &self.hostname)
+            .field("ephemeral", &self.ephemeral)
+            .field("accept_routes", &self.accept_routes)
+            .field("exit_node", &self.exit_node)
+            .field(
+                "exit_node_allow_lan_access",
+                &self.exit_node_allow_lan_access,
+            )
+            .field("control_url", &self.control_url)
+            .field("auth_key", &self.auth_key)
+            .field("dialer_proxy", &self.dialer_proxy)
+            .field("interface_name", &self.interface_name)
+            .field("routing_mark", &self.routing_mark)
+            .field("inbound", &self.inbound)
+            .finish()
+    }
+}
+
+/// Tailscale 保留的节点 PeerAPI TCP 端口（上游 `concord` 禁止将其加入 `inbound.tcp`）。
+pub const TAILNET_PEERAPI_TCP_PORT: u16 = 1;
+
+/// 校验 Tailscale `control-url`（留空合法；非空必须为仅含主机与可选端口的 http/https URL）。
+pub fn validate_tailnet_control_url(raw: &str) -> Result<(), &'static str> {
+    let url = raw.trim();
+    if url.is_empty() {
+        return Ok(());
+    }
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return Err("missing http:// or https:// prefix");
+    };
+    if !matches!(scheme, "http" | "https") {
+        return Err("control URL scheme must be http or https");
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if authority.is_empty() || authority.contains('@') || authority.chars().any(char::is_whitespace)
+    {
+        return Err("invalid control server address");
+    }
+    let (host, port_part) = if let Some(after_open) = authority.strip_prefix('[') {
+        let Some((ipv6, tail)) = after_open.split_once(']') else {
+            return Err("invalid IPv6 control server address");
+        };
+        if ipv6.parse::<std::net::Ipv6Addr>().is_err() {
+            return Err("invalid IPv6 control server address");
+        }
+        if tail.is_empty() {
+            (ipv6, None)
+        } else if let Some(port) = tail.strip_prefix(':') {
+            (ipv6, Some(port))
+        } else {
+            return Err("invalid control server address");
+        }
+    } else if let Some((h, p)) = authority.rsplit_once(':') {
+        if h.contains(':') {
+            return Err("IPv6 control server address must be bracketed");
+        }
+        (h, Some(p))
+    } else {
+        (authority, None)
+    };
+    if host.is_empty() || host.contains(['[', ']']) {
+        return Err("invalid control server host");
+    }
+    if let Some(port_str) = port_part {
+        if port_str.is_empty()
+            || !port_str.bytes().all(|b| b.is_ascii_digit())
+            || port_str.parse::<u16>().ok().is_none_or(|p| p == 0)
+        {
+            return Err("invalid control server port");
+        }
+    }
+    Ok(())
+}
+
+/// 校验 Tailscale `dialer-proxy`：禁止填写 `TAILSCALE` 避免回环自拨号。
+pub fn validate_tailnet_dialer_proxy(raw: &str) -> Result<(), &'static str> {
+    if raw.trim().eq_ignore_ascii_case("TAILSCALE") {
+        return Err("dialer-proxy cannot be TAILSCALE");
+    }
+    Ok(())
+}
+
+/// 校验 Tailscale 入站端口表（范围 1..=65535、无重复、TCP 禁止保留端口 1）。
+pub fn validate_tailnet_inbound(inbound: &TailnetInboundPorts) -> Result<(), String> {
+    let mut seen_tcp = std::collections::BTreeSet::new();
+    for &port in &inbound.tcp {
+        if port == 0 {
+            return Err("TCP port must be in 1..=65535".to_owned());
+        }
+        if port == TAILNET_PEERAPI_TCP_PORT {
+            return Err("TCP port 1 is reserved for Tailscale PeerAPI".to_owned());
+        }
+        if !seen_tcp.insert(port) {
+            return Err(format!("duplicate TCP port {port}"));
+        }
+    }
+    let mut seen_udp = std::collections::BTreeSet::new();
+    for &port in &inbound.udp {
+        if port == 0 {
+            return Err("UDP port must be in 1..=65535".to_owned());
+        }
+        if !seen_udp.insert(port) {
+            return Err(format!("duplicate UDP port {port}"));
+        }
+    }
+    Ok(())
+}
+
+/// 解析逗号/空白分隔的端口列表（支持全角逗号/顿号，自动去重排序前保持输入顺序）。
+pub fn parse_tailnet_port_list(raw: &str) -> Result<Vec<u16>, String> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for token in raw.split(|c: char| c.is_whitespace() || matches!(c, ',' | '，' | '、')) {
+        if token.is_empty() {
+            continue;
+        }
+        if !token.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(format!("invalid port: {token}"));
+        }
+        let port = token
+            .parse::<u16>()
+            .ok()
+            .filter(|&p| p > 0)
+            .ok_or_else(|| format!("port out of range (1..=65535): {token}"))?;
+        if seen.insert(port) {
+            out.push(port);
+        }
+    }
+    Ok(out)
 }
 
 /// MITM CA 证书元信息。

@@ -218,6 +218,33 @@ pub trait CoreBackend: Send + Sync {
         Err(BackendError::Unsupported("tailnet exit node"))
     }
 
+    async fn tailnet_config(&self) -> Result<TailnetConfig, BackendError> {
+        Err(BackendError::Unsupported("tailnet config"))
+    }
+
+    async fn update_tailnet_config(
+        &self,
+        _update: TailnetConfigUpdate,
+    ) -> Result<TailnetConfig, BackendError> {
+        Err(BackendError::Unsupported("tailnet config"))
+    }
+
+    async fn tailnet_login(&self) -> Result<(), BackendError> {
+        Err(BackendError::Unsupported("tailnet login"))
+    }
+
+    async fn tailnet_logout(&self) -> Result<(), BackendError> {
+        Err(BackendError::Unsupported("tailnet logout"))
+    }
+
+    async fn tailnet_ping(
+        &self,
+        _addr: &str,
+        _timeout_ms: u32,
+    ) -> Result<TailnetPingResult, BackendError> {
+        Err(BackendError::Unsupported("tailnet ping"))
+    }
+
     async fn mitm_status(&self) -> Result<MitmStatus, BackendError> {
         Err(BackendError::Unsupported("mitm"))
     }

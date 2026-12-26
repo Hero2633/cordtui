@@ -223,6 +223,27 @@ pub fn render(frame: &mut Frame<'_>, full_area: Rect, state: &AppState, hit_map:
                 hit_map,
             );
         }
+        ModalState::TailnetPeerDetail { peer_id } => {
+            super::tailnet::render_peer_detail_modal(frame, full_area, state, peer_id, hit_map);
+        }
+        ModalState::TailnetEditField {
+            field,
+            value,
+            error,
+        } => {
+            super::tailnet::render_edit_field_modal(
+                frame,
+                full_area,
+                *field,
+                value,
+                error.as_deref(),
+                lang,
+                hit_map,
+            );
+        }
+        ModalState::TailnetLoginUrl { url } => {
+            super::tailnet::render_login_url_modal(frame, full_area, url, lang, hit_map);
+        }
         ModalState::DnsQuery {
             domain,
             record_type,

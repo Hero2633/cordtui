@@ -132,7 +132,8 @@ fn map_modal_key(modal: &ModalState, key: KeyEvent) -> Action {
         | ModalState::EditUpdateInterval { .. }
         | ModalState::MitmExportCa { .. }
         | ModalState::MitmEditHostname { .. }
-        | ModalState::MitmRunScript { .. } => {
+        | ModalState::MitmRunScript { .. }
+        | ModalState::TailnetEditField { .. } => {
             if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('u') {
                 return Action::InputClear;
             }
@@ -203,6 +204,19 @@ fn map_modal_key(modal: &ModalState, key: KeyEvent) -> Action {
                 _ => Action::Noop,
             }
         }
+        ModalState::TailnetPeerDetail { peer_id } => match key.code {
+            KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') => Action::ModalCancel,
+            KeyCode::Char('p') => Action::PingTailnetPeerById(peer_id.clone()),
+            KeyCode::Char('x') | KeyCode::Char(' ') => {
+                Action::ToggleTailnetExitNodeById(peer_id.clone())
+            }
+            _ => Action::Noop,
+        },
+        ModalState::TailnetLoginUrl { .. } => match key.code {
+            KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') => Action::ModalCancel,
+            KeyCode::Char('l') => Action::RequestTailnetLogin,
+            _ => Action::Noop,
+        },
         ModalState::Confirm { focus_confirm, .. } => match key.code {
             KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N') => Action::ModalCancel,
             KeyCode::Char('y') | KeyCode::Char('Y') => Action::ModalConfirm,
@@ -396,7 +410,16 @@ fn map_page_specific_key(state: &AppState, key: KeyEvent) -> Action {
             },
             ToolsSubpage::Tailscale => match key.code {
                 KeyCode::Char(' ') => Action::ToggleCurrentToolItem,
+                KeyCode::Char('v') | KeyCode::Char('[') | KeyCode::Char(']') => {
+                    Action::ToggleTailnetTab
+                }
+                KeyCode::Char('e') => Action::ToggleTailnetEnable,
                 KeyCode::Char('c') => Action::ClearTailnetExitNode,
+                KeyCode::Char('p') => Action::PingSelectedTailnetPeer,
+                KeyCode::Char('l') => Action::RequestTailnetLogin,
+                KeyCode::Char('u') => Action::OpenTailnetLoginUrlModal,
+                KeyCode::Char('o') => Action::RequestTailnetLogout,
+                KeyCode::Char('x') => Action::ToggleCurrentToolItem,
                 _ => Action::Noop,
             },
             ToolsSubpage::MitmCapture => match key.code {
@@ -633,11 +656,24 @@ pub fn map_mouse_event(
                 MouseTarget::LogsClearButton => Action::ClearLogs,
 
                 // Tools -> Tailscale & MITM
-                MouseTarget::ToolsTailnetPeerRow(index) => Action::SelectTailnetPeer {
-                    index: *index,
-                    toggle_exit_node: true,
-                },
+                MouseTarget::ToolsTailnetTab(tab) => Action::SwitchTailnetTab(*tab),
+                MouseTarget::ToolsTailnetToggleEnableButton => Action::ToggleTailnetEnable,
+                MouseTarget::ToolsTailnetLoginButton => Action::RequestTailnetLogin,
+                MouseTarget::ToolsTailnetLoginUrlButton => Action::OpenTailnetLoginUrlModal,
+                MouseTarget::ToolsTailnetLogoutButton => Action::RequestTailnetLogout,
+                MouseTarget::ToolsTailnetPeerRow(index) => Action::OpenTailnetPeerDetail(*index),
                 MouseTarget::ToolsTailnetClearExitButton => Action::ClearTailnetExitNode,
+                MouseTarget::ToolsTailnetSettingRow(index) => Action::SelectTailnetSetting {
+                    index: *index,
+                    activate: true,
+                },
+                MouseTarget::ToolsTailnetAuthKeyClearButton => Action::ClearTailnetAuthKey,
+                MouseTarget::ToolsTailnetPeerPingButton(peer_id) => {
+                    Action::PingTailnetPeerById(peer_id.clone())
+                }
+                MouseTarget::ToolsTailnetPeerToggleExitButton(peer_id) => {
+                    Action::ToggleTailnetExitNodeById(peer_id.clone())
+                }
                 MouseTarget::ToolsMitmToggleCaptureButton => Action::ToggleMitmCapture,
                 MouseTarget::ToolsMitmToggleEnableButton => Action::RequestToggleMitmEnable,
                 MouseTarget::ToolsMitmGenerateCaButton => Action::RequestGenerateMitmCa,

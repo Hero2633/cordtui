@@ -161,6 +161,7 @@ impl EffectExecutor {
                 }
                 if caps.supports_tailnet {
                     self.spawn_tailnet_status_load();
+                    self.spawn_tailnet_config_load();
                 }
                 if caps.supports_mitm {
                     self.spawn_mitm_status_load();
@@ -213,6 +214,7 @@ impl EffectExecutor {
                         self.spawn_sysproxy_load();
                         if caps.supports_tailnet {
                             self.spawn_tailnet_status_load();
+                            self.spawn_tailnet_config_load();
                         }
                         if caps.supports_mitm {
                             self.spawn_mitm_status_load();
@@ -568,6 +570,51 @@ impl EffectExecutor {
                     let result = backend.set_tailnet_exit_node(node.as_deref()).await;
                     let _ = tx
                         .send(BackendEvent::TailnetExitNodeUpdated { node, result })
+                        .await;
+                });
+            }
+            Effect::LoadTailnetConfig => {
+                self.spawn_tailnet_config_load();
+            }
+            Effect::UpdateTailnetConfig(update) => {
+                let backend = Arc::clone(&self.backend);
+                let tx = self.event_tx.clone();
+                tokio::spawn(async move {
+                    let result = backend.update_tailnet_config(update).await;
+                    let _ = tx.send(BackendEvent::TailnetConfigUpdated(result)).await;
+                });
+            }
+            Effect::TailnetLogin => {
+                let backend = Arc::clone(&self.backend);
+                let tx = self.event_tx.clone();
+                tokio::spawn(async move {
+                    let result = backend.tailnet_login().await;
+                    let _ = tx.send(BackendEvent::TailnetLoginRequested(result)).await;
+                });
+            }
+            Effect::TailnetLogout => {
+                let backend = Arc::clone(&self.backend);
+                let tx = self.event_tx.clone();
+                tokio::spawn(async move {
+                    let result = backend.tailnet_logout().await;
+                    let _ = tx.send(BackendEvent::TailnetLogoutCompleted(result)).await;
+                });
+            }
+            Effect::TailnetPing {
+                peer_id,
+                addr,
+                timeout_ms,
+            } => {
+                let backend = Arc::clone(&self.backend);
+                let tx = self.event_tx.clone();
+                tokio::spawn(async move {
+                    let result = backend.tailnet_ping(&addr, timeout_ms).await;
+                    let _ = tx
+                        .send(BackendEvent::TailnetPingCompleted {
+                            peer_id,
+                            addr,
+                            result,
+                        })
                         .await;
                 });
             }
@@ -1172,6 +1219,18 @@ impl EffectExecutor {
             let _ = tx
                 .send(BackendEvent::TailnetStatusLoaded(
                     backend.tailnet_status().await,
+                ))
+                .await;
+        });
+    }
+
+    fn spawn_tailnet_config_load(&self) {
+        let backend = Arc::clone(&self.backend);
+        let tx = self.event_tx.clone();
+        tokio::spawn(async move {
+            let _ = tx
+                .send(BackendEvent::TailnetConfigLoaded(
+                    backend.tailnet_config().await,
                 ))
                 .await;
         });

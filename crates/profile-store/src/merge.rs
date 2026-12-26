@@ -160,6 +160,53 @@ pub(crate) fn merge_and_strip_external_controllers(
     })
 }
 
+/// 将 `cordd` 管理的 `mesh.tailscale` 配置映射整体覆写进已合并的 YAML 配置文本，
+/// 同时剥离任何外部控制器字段；`tailscale_json` 为 `serde_json::Value::Object`。
+///
+/// 采用整体替换 `mesh.tailscale` 子树（而非深合并），确保清空 `auth-key` / `control-url` /
+/// `hostname` / `exit-node` / `dialer-proxy` 时不会残留旧订阅 YAML 中的同名键。
+pub fn apply_tailscale_overlay(
+    base_yaml: &str,
+    tailscale_json: &serde_json::Value,
+) -> Result<String, ProfileStoreError> {
+    let cleaned = base_yaml.strip_prefix('\u{feff}').unwrap_or(base_yaml);
+    let mut root: Value =
+        serde_yaml_ng::from_str(cleaned).map_err(|err| ProfileStoreError::InvalidYaml {
+            message: format!("failed to parse active YAML for tailscale overlay: {err}"),
+        })?;
+    let tailscale_yaml: Value =
+        serde_yaml_ng::to_value(tailscale_json).map_err(|err| ProfileStoreError::InvalidYaml {
+            message: format!("failed to encode tailscale overlay: {err}"),
+        })?;
+
+    let Value::Mapping(root_map) = &mut root else {
+        return Err(ProfileStoreError::InvalidYaml {
+            message: "active YAML root must be a mapping".into(),
+        });
+    };
+
+    let mesh_key = Value::String("mesh".into());
+    let ts_key = Value::String("tailscale".into());
+    match root_map.get_mut(&mesh_key) {
+        Some(Value::Mapping(mesh_map)) => {
+            mesh_map.insert(ts_key, tailscale_yaml);
+        }
+        _ => {
+            let mut mesh_map = serde_yaml_ng::Mapping::new();
+            mesh_map.insert(ts_key, tailscale_yaml);
+            root_map.insert(mesh_key, Value::Mapping(mesh_map));
+        }
+    }
+
+    for key in STRIPPED_CONTROLLER_KEYS {
+        root_map.remove(Value::String((*key).into()));
+    }
+
+    serde_yaml_ng::to_string(&root).map_err(|err| ProfileStoreError::InvalidYaml {
+        message: format!("failed to serialize YAML with tailscale overlay: {err}"),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -201,5 +248,29 @@ mod tests {
         let err = validate_profile_yaml("mixed-port: [unclosed", Some("application/yaml"))
             .expect_err("broken yaml must fail");
         assert!(matches!(err, ProfileStoreError::InvalidYaml { .. }));
+    }
+
+    #[test]
+    fn tailscale_overlay_replaces_section_and_strips_controllers() {
+        let base = "mixed-port: 7890\nexternal-controller: 127.0.0.1:9090\nmesh:\n  tailscale:\n    enable: true\n    auth-key: old-key\n    hostname: old-host\n";
+        let overlay = serde_json::json!({
+            "enable": true,
+            "hostname": "new-host",
+            "accept-routes": true
+        });
+        let merged = apply_tailscale_overlay(base, &overlay).expect("overlay succeeds");
+        let parsed: Value = serde_yaml_ng::from_str(&merged).expect("parse merged yaml");
+        assert!(parsed.get("external-controller").is_none());
+        let ts = parsed
+            .get("mesh")
+            .and_then(|m| m.get("tailscale"))
+            .expect("mesh.tailscale present");
+        assert_eq!(ts.get("enable").and_then(Value::as_bool), Some(true));
+        assert_eq!(ts.get("hostname").and_then(Value::as_str), Some("new-host"));
+        assert_eq!(ts.get("accept-routes").and_then(Value::as_bool), Some(true));
+        assert!(
+            ts.get("auth-key").is_none(),
+            "cleared auth-key must not linger"
+        );
     }
 }

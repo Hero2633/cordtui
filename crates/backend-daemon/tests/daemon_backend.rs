@@ -419,6 +419,19 @@ async fn handle_unary(
         CtlRequest::SetTailnetExitNode { node } => {
             to_ack(backend.set_tailnet_exit_node(node.as_deref()).await)
         }
+        CtlRequest::TailnetConfig => {
+            to_resp(backend.tailnet_config().await, CtlResponse::TailnetConfig)
+        }
+        CtlRequest::UpdateTailnetConfig { update } => to_resp(
+            backend.update_tailnet_config(update).await,
+            CtlResponse::TailnetConfig,
+        ),
+        CtlRequest::TailnetLogin => to_ack(backend.tailnet_login().await),
+        CtlRequest::TailnetLogout => to_ack(backend.tailnet_logout().await),
+        CtlRequest::TailnetPing { addr, timeout_ms } => to_resp(
+            backend.tailnet_ping(&addr, timeout_ms).await,
+            CtlResponse::TailnetPing,
+        ),
         CtlRequest::MitmStatus => to_resp(backend.mitm_status().await, CtlResponse::MitmStatus),
         CtlRequest::MitmConfig => to_resp(backend.mitm_config().await, CtlResponse::MitmConfig),
         CtlRequest::UpdateMitmConfig { config } => to_resp(

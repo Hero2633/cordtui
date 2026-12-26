@@ -8,7 +8,7 @@ use ratatui::layout::Rect;
 
 use crate::action::{
     BackupScopeTarget, DashboardActivityTab, DnsQueryField, EditProfileField, ImportField,
-    RequestsLeftTab, ResourcesTab, Tab, TrafficRankDimension,
+    RequestsLeftTab, ResourcesTab, Tab, TailnetTab, TrafficRankDimension,
 };
 
 /// 双击判定最大时间间隔。
@@ -28,6 +28,7 @@ pub enum ScrollRegion {
     ToolsProviders,
     ToolsLogs,
     ToolsTailnetPeers,
+    ToolsTailnetSettings,
     ToolsMitmExchanges,
     ToolsMitmModules,
     ToolsMitmHostnames,
@@ -167,8 +168,17 @@ pub enum MouseTarget {
     LogsClearButton,
 
     /// Tools -> Core -> Tailscale 交互目标。
+    ToolsTailnetTab(TailnetTab),
+    ToolsTailnetToggleEnableButton,
+    ToolsTailnetLoginButton,
+    ToolsTailnetLoginUrlButton,
+    ToolsTailnetLogoutButton,
     ToolsTailnetPeerRow(usize),
     ToolsTailnetClearExitButton,
+    ToolsTailnetSettingRow(usize),
+    ToolsTailnetAuthKeyClearButton,
+    ToolsTailnetPeerPingButton(String),
+    ToolsTailnetPeerToggleExitButton(String),
 
     /// Tools -> MITM 交互目标。
     ToolsMitmToggleCaptureButton,
@@ -292,6 +302,9 @@ impl HitMap {
                 }
                 MouseTarget::ToolsTailnetPeerRow(_) => {
                     return Some(ScrollRegion::ToolsTailnetPeers);
+                }
+                MouseTarget::ToolsTailnetSettingRow(_) => {
+                    return Some(ScrollRegion::ToolsTailnetSettings);
                 }
                 MouseTarget::ToolsMitmExchangeRow(_) => {
                     return Some(ScrollRegion::ToolsMitmExchanges);

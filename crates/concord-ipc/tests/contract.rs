@@ -9,11 +9,12 @@ use std::collections::{BTreeMap, HashMap};
 use cordtui_concord_ipc::types::{
     ApplyFallbackSource, ApplySource, ApplyWholeSource, ClientInfo, ConfigApplyParams,
     ConfigApplyResult, ConfigPatchParams, ConnectionDelta, CoreEvent, EngineStartParams,
-    EngineState, EngineStatus, HelloParams, HelloResult, MeshLogin, MeshNetwork, MeshState,
-    MeshStatus, MitmCertificateInfo, MitmExchangeSummary, MitmFetchModuleParams, MitmIssue,
-    MitmIssueKind, MitmModuleStatus, MitmModuleStatusList, MitmQueryAnswer, MitmRateBucket,
-    MitmScriptOutput, MitmScriptParams, MitmScriptResult, MitmValidateParams, MitmValidateResult,
-    Options, ProtocolRange, ProxyDelta, ReplaySource, StateChangeKind, TunPatch, TunnelMode,
+    EngineState, EngineStatus, HelloParams, HelloResult, MeshLogin, MeshNetwork, MeshPath,
+    MeshPeer, MeshPingParams, MeshPingResult, MeshState, MeshStatus, MitmCertificateInfo,
+    MitmExchangeSummary, MitmFetchModuleParams, MitmIssue, MitmIssueKind, MitmModuleStatus,
+    MitmModuleStatusList, MitmQueryAnswer, MitmRateBucket, MitmScriptOutput, MitmScriptParams,
+    MitmScriptResult, MitmValidateParams, MitmValidateResult, Options, ProtocolRange, ProxyDelta,
+    ReplaySource, StateChangeKind, TunPatch, TunnelMode,
 };
 use cordtui_concord_ipc::{
     DEFAULT_BATCH_MS, DEFAULT_CREDIT, MAX_BATCH_BYTES, MAX_MESSAGE, MAX_REPLY, PROTOCOL_VERSION,
@@ -295,12 +296,85 @@ fn core_dto_fields_align_with_schema_defs_and_support_dual_versions() {
         "name": "node-1",
         "own": null,
         "exitNode": "",
-        "peers": []
+        "peers": [{
+            "id": "peer-1",
+            "name": "router",
+            "dnsName": "router.example.ts.net.",
+            "addrs": ["100.64.0.2"],
+            "os": "linux",
+            "online": true,
+            "exitOption": true,
+            "lastSeen": 1700000000000i64,
+            "keyExpiry": 1800000000000i64,
+            "routes": ["10.0.0.0/24"],
+            "rx": 128,
+            "tx": 256
+        }]
     }))
     .expect("decode MeshStatus");
     assert_eq!(mesh.network, MeshNetwork::Tailscale);
     assert_eq!(mesh.state, MeshState::NeedsLogin);
     assert!(matches!(mesh.login, MeshLogin::Ready { .. }));
+    assert_eq!(mesh.peers.len(), 1);
+    let peer: &MeshPeer = &mesh.peers[0];
+    assert_eq!(peer.os, "linux");
+    assert_eq!(peer.last_seen, 1_700_000_000_000);
+    assert_eq!(peer.key_expiry, 1_800_000_000_000);
+    assert_eq!(peer.routes, vec!["10.0.0.0/24"]);
+
+    // 校验 mesh.login / mesh.logout / mesh.ping 契约字段
+    let ping_params_props = defs["MeshPingParams"]["properties"].as_object().unwrap();
+    let ping_params_json = serde_json::to_value(MeshPingParams {
+        network: MeshNetwork::Tailscale,
+        addr: "100.64.0.2".to_string(),
+        timeout_ms: 5000,
+    })
+    .expect("serialize MeshPingParams");
+    for req in defs["MeshPingParams"]["required"].as_array().unwrap() {
+        let key = req.as_str().unwrap();
+        assert!(
+            ping_params_json.get(key).is_some(),
+            "MeshPingParams missing required key `{key}`"
+        );
+    }
+    for key in ping_params_json.as_object().unwrap().keys() {
+        assert!(
+            ping_params_props.contains_key(key),
+            "MeshPingParams serialized unexpected key `{key}`"
+        );
+    }
+
+    let ping_res_props = defs["MeshPingResult"]["properties"].as_object().unwrap();
+    let ping_res: MeshPingResult = serde_json::from_value(serde_json::json!({
+        "latencyUs": 1520,
+        "path": "relay",
+        "via": "fra"
+    }))
+    .expect("decode MeshPingResult");
+    assert_eq!(ping_res.latency_us, 1520);
+    assert_eq!(ping_res.path, MeshPath::Relay);
+    assert_eq!(ping_res.via, "fra");
+    let ping_res_json = serde_json::to_value(&ping_res).expect("serialize MeshPingResult");
+    for key in ping_res_json.as_object().unwrap().keys() {
+        assert!(
+            ping_res_props.contains_key(key),
+            "MeshPingResult serialized unexpected key `{key}`"
+        );
+    }
+    let peer_ping: MeshPingResult = serde_json::from_value(serde_json::json!({
+        "latencyUs": 8400,
+        "path": "peer",
+        "via": "198.51.100.1:41641:vni:12"
+    }))
+    .expect("decode peer relay MeshPingResult");
+    assert_eq!(peer_ping.path, MeshPath::Peer);
+    let direct_ping: MeshPingResult = serde_json::from_value(serde_json::json!({
+        "latencyUs": 920,
+        "path": "direct",
+        "via": "203.0.113.5:41641"
+    }))
+    .expect("decode direct MeshPingResult");
+    assert_eq!(direct_ping.path, MeshPath::Direct);
 
     // 校验 MITM kebab-case 字段严格匹配上游 schema
     let cert_props = defs["MitmCertificateInfo"]["properties"]

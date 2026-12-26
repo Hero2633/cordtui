@@ -21,8 +21,8 @@ use cordtui_domain::{
     ExitIpInfo, GeneralConfig, GeneralPatch, LogEntry, LogLevel, MemorySample, MitmCaInfo,
     MitmConfig, MitmModuleStatus, MitmScriptRunResult, MitmStatus, MitmTrustCheck,
     MitmValidationIssue, ProviderCatalog, ProxyCatalog, RuleItem, ServiceProbeResult,
-    ServiceProbeTarget, StreamSubscription, TailnetStatus, TrafficRange, TrafficSample,
-    TrafficStatsReport,
+    ServiceProbeTarget, StreamSubscription, TailnetConfig, TailnetConfigUpdate, TailnetPingResult,
+    TailnetStatus, TrafficRange, TrafficSample, TrafficStatsReport,
 };
 use tracing::warn;
 
@@ -533,6 +533,51 @@ impl CoreBackend for DaemonBackend {
             node: node.map(ToOwned::to_owned),
         })
         .await
+    }
+
+    async fn tailnet_config(&self) -> Result<TailnetConfig, BackendError> {
+        match self.call(CtlRequest::TailnetConfig).await? {
+            CtlResponse::TailnetConfig(cfg) => Ok(cfg),
+            other => Err(frame::unexpected_response("TailnetConfig", &other)),
+        }
+    }
+
+    async fn update_tailnet_config(
+        &self,
+        update: TailnetConfigUpdate,
+    ) -> Result<TailnetConfig, BackendError> {
+        match self
+            .call(CtlRequest::UpdateTailnetConfig { update })
+            .await?
+        {
+            CtlResponse::TailnetConfig(cfg) => Ok(cfg),
+            other => Err(frame::unexpected_response("TailnetConfig", &other)),
+        }
+    }
+
+    async fn tailnet_login(&self) -> Result<(), BackendError> {
+        self.call_ack(CtlRequest::TailnetLogin).await
+    }
+
+    async fn tailnet_logout(&self) -> Result<(), BackendError> {
+        self.call_ack(CtlRequest::TailnetLogout).await
+    }
+
+    async fn tailnet_ping(
+        &self,
+        addr: &str,
+        timeout_ms: u32,
+    ) -> Result<TailnetPingResult, BackendError> {
+        match self
+            .call(CtlRequest::TailnetPing {
+                addr: addr.to_owned(),
+                timeout_ms,
+            })
+            .await?
+        {
+            CtlResponse::TailnetPing(res) => Ok(res),
+            other => Err(frame::unexpected_response("TailnetPing", &other)),
+        }
     }
 
     async fn mitm_status(&self) -> Result<MitmStatus, BackendError> {

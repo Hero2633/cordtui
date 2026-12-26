@@ -9,3 +9,4 @@ pub mod mitm;
 pub mod probe;
 pub mod server;
 pub mod settings;
+pub mod tailnet;

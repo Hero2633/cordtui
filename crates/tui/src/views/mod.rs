@@ -9,6 +9,7 @@ pub mod profile_modals;
 pub mod profiles;
 pub mod proxies;
 pub mod requests;
+pub mod tailnet;
 pub mod tools;
 pub mod traffic;
 

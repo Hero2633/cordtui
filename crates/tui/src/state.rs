@@ -6,14 +6,16 @@ use std::path::PathBuf;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use cordtui_domain::{
-    AgeKeyPatch, BackendCapabilities, BackupExportRequest, BackupRestoreRequest, BackupScope,
-    CaptureOverview, ConfigReloadSource, ConnectionItem, ConnectionSnapshot, ConnectionSortField,
-    CoreRuntimeInfo, CoreVersion, DaemonSettings, DnsQueryRecord, ExitIpInfo, GeneralConfig,
-    GeneralPatch, LogEntry, LogLevel, MemorySample, MitmConfig, MitmModuleStatus,
+    AgeKeyPatch, AuthKeyUpdate, BackendCapabilities, BackupExportRequest, BackupRestoreRequest,
+    BackupScope, CaptureOverview, ConfigReloadSource, ConnectionItem, ConnectionSnapshot,
+    ConnectionSortField, CoreRuntimeInfo, CoreVersion, DaemonSettings, DnsQueryRecord, ExitIpInfo,
+    GeneralConfig, GeneralPatch, LogEntry, LogLevel, MemorySample, MitmConfig, MitmModuleStatus,
     MitmScriptRunResult, MitmStatus, MitmTrustCheck, MitmValidationIssue, ProfileEntry,
     ProfilePatch, ProviderCatalog, ProviderItem, ProxyCatalog, ProxyMemberView, ProxySortOrder,
-    RestoreStrategy, RuleItem, ServiceProbeResult, StreamEvent, SystemProxyStatus, TailnetStatus,
-    TrafficRange, TrafficSample, TrafficStatsReport, TunPatch, TunnelMode, UiLanguage,
+    RestoreStrategy, RuleItem, ServiceProbeResult, StreamEvent, SystemProxyStatus, TailnetConfig,
+    TailnetConfigUpdate, TailnetInboundPorts, TailnetPingResult, TailnetStatus, TrafficRange,
+    TrafficSample, TrafficStatsReport, TunPatch, TunnelMode, UiLanguage, parse_tailnet_port_list,
+    validate_tailnet_control_url, validate_tailnet_dialer_proxy, validate_tailnet_inbound,
 };
 
 use crate::TuiConfig;
@@ -21,7 +23,7 @@ use crate::action::{
     Action, BackendEvent, BackupExportField, BackupRestoreField, BackupScopeTarget, COMMAND_SPECS,
     CommandId, CommandSpec, ConfirmAction, DashboardActivityTab, DnsQueryField, EditProfileField,
     Effect, ImportField, ModalState, ProxiesLayout, ProxiesViewMode, ProxyCardSize,
-    RequestsLeftTab, ResourcesTab, Tab, ToolsSubpage,
+    RequestsLeftTab, ResourcesTab, Tab, TailnetSettingField, TailnetTab, ToolsSubpage,
 };
 use crate::hit_map::ScrollRegion;
 use crate::i18n::{self, t};
@@ -444,8 +446,13 @@ pub struct ToolsState {
     pub providers: ProviderCatalog,
     pub provider_selected: usize,
     pub provider_scroll: usize,
+    pub tailnet_tab: TailnetTab,
     pub tailnet_selected: usize,
     pub tailnet_scroll: usize,
+    pub tailnet_setting_selected: usize,
+    pub tailnet_setting_scroll: usize,
+    pub tailnet_pings: HashMap<String, Result<TailnetPingResult, String>>,
+    pub tailnet_pinging: HashSet<String>,
     pub mitm_selected: usize,
     pub mitm_scroll: usize,
     pub mitm_module_selected: usize,
@@ -525,6 +532,7 @@ pub struct AppState {
     pub capture_overview: Option<CaptureOverview>,
     pub persisted_traffic_report: Option<TrafficStatsReport>,
     pub tailnet_status: Option<TailnetStatus>,
+    pub tailnet_config: TailnetConfig,
     pub mitm_status: Option<MitmStatus>,
     pub mitm_config: MitmConfig,
     pub mitm_trust: Option<MitmTrustCheck>,
@@ -579,6 +587,7 @@ impl AppState {
             capture_overview: None,
             persisted_traffic_report: None,
             tailnet_status: None,
+            tailnet_config: TailnetConfig::default(),
             mitm_status: None,
             mitm_config: MitmConfig::default(),
             mitm_trust: None,
@@ -664,6 +673,10 @@ impl AppState {
             .as_ref()
             .map_or(0, |status| status.peers.len());
         clamp_index(&mut self.tools.tailnet_selected, peer_len);
+        clamp_index(
+            &mut self.tools.tailnet_setting_selected,
+            crate::views::tailnet::TAILNET_SETTING_COUNT,
+        );
         let exchange_len = self
             .mitm_status
             .as_ref()
@@ -734,6 +747,7 @@ impl AppState {
                     | ModalState::MitmExportCa { .. }
                     | ModalState::MitmEditHostname { .. }
                     | ModalState::MitmRunScript { .. }
+                    | ModalState::TailnetEditField { .. }
                     | ModalState::DnsQuery { .. }
                     | ModalState::BackupExport { .. }
                     | ModalState::BackupRestore { .. }
@@ -923,6 +937,12 @@ impl AppState {
                         range: self.traffic_view.range,
                         period_offset: self.traffic_view.period_offset,
                     });
+                }
+                if self.active_tab == Tab::Tools
+                    && self.tools.subpage == ToolsSubpage::Tailscale
+                    && self.capabilities.supports_tailnet
+                {
+                    effects.push(Effect::LoadTailnetConfig);
                 }
                 effects.push(Effect::RefreshTab(self.active_tab));
             }
@@ -1693,7 +1713,10 @@ impl AppState {
                     ResourcesTab::Rules => self.toggle_selected_rule(&mut effects),
                     ResourcesTab::Providers => self.update_selected_provider(&mut effects),
                 },
-                ToolsSubpage::Tailscale => self.toggle_selected_tailnet_exit_node(&mut effects),
+                ToolsSubpage::Tailscale => match self.tools.tailnet_tab {
+                    TailnetTab::Peers => self.toggle_selected_tailnet_exit_node(&mut effects),
+                    TailnetTab::Settings => self.activate_selected_tailnet_setting(&mut effects),
+                },
                 ToolsSubpage::MitmCapture => self.toggle_mitm_capture(&mut effects),
                 ToolsSubpage::MitmOptions => {
                     self.toggle_mitm_option(self.tools.mitm_option_selected);
@@ -1781,8 +1804,72 @@ impl AppState {
                     }
                 }
             }
+            Action::OpenTailnetPeerDetail(index) => {
+                if let Some(peer) = self.tailnet_peer_at_display_index(index) {
+                    let peer_id = peer.id.clone();
+                    self.tools.tailnet_selected = index;
+                    self.modal = Some(ModalState::TailnetPeerDetail { peer_id });
+                }
+            }
             Action::ClearTailnetExitNode => {
                 self.clear_tailnet_exit_node(&mut effects);
+            }
+            Action::SwitchTailnetTab(tab) => {
+                self.tools.tailnet_tab = tab;
+            }
+            Action::ToggleTailnetTab => {
+                self.tools.tailnet_tab = self.tools.tailnet_tab.toggle();
+            }
+            Action::ToggleTailnetEnable => {
+                self.toggle_tailnet_enable(&mut effects);
+            }
+            Action::SelectTailnetSetting { index, activate } => {
+                if index < crate::views::tailnet::TAILNET_SETTING_COUNT {
+                    self.tools.tailnet_setting_selected = index;
+                    if activate {
+                        self.activate_selected_tailnet_setting(&mut effects);
+                    }
+                }
+            }
+            Action::RequestTailnetLogin => {
+                self.request_tailnet_login(&mut effects);
+            }
+            Action::OpenTailnetLoginUrlModal => {
+                if let Some(url) = self
+                    .tailnet_status
+                    .as_ref()
+                    .and_then(|s| s.login_url.as_deref())
+                    .filter(|u| !u.is_empty())
+                {
+                    self.modal = Some(ModalState::TailnetLoginUrl {
+                        url: url.to_owned(),
+                    });
+                } else {
+                    self.status = Some(StatusMessage::warning(t(
+                        lang,
+                        "当前没有可用的登录链接，请先按 [l] 获取",
+                        "No login URL available yet; press [l] to request one",
+                    )));
+                }
+            }
+            Action::RequestTailnetLogout => {
+                self.request_tailnet_logout();
+            }
+            Action::PingSelectedTailnetPeer => {
+                if let Some(peer) = self.tailnet_peer_at_display_index(self.tools.tailnet_selected)
+                {
+                    let peer_id = peer.id.clone();
+                    self.ping_tailnet_peer_by_id(&peer_id, &mut effects);
+                }
+            }
+            Action::PingTailnetPeerById(peer_id) => {
+                self.ping_tailnet_peer_by_id(&peer_id, &mut effects);
+            }
+            Action::ToggleTailnetExitNodeById(peer_id) => {
+                self.toggle_tailnet_exit_node_by_id(&peer_id, &mut effects);
+            }
+            Action::ClearTailnetAuthKey => {
+                self.clear_tailnet_auth_key(&mut effects);
             }
             Action::ToggleMitmCapture => {
                 self.toggle_mitm_capture(&mut effects);
@@ -2114,7 +2201,25 @@ impl AppState {
         }
     }
 
+    fn tailnet_peer_at_display_index(
+        &self,
+        display_idx: usize,
+    ) -> Option<&cordtui_domain::TailnetPeer> {
+        let status = self.tailnet_status.as_ref()?;
+        let order = crate::views::tailnet::sorted_peer_indices(&status.peers);
+        let &raw_idx = order.get(display_idx)?;
+        status.peers.get(raw_idx)
+    }
+
     fn toggle_selected_tailnet_exit_node(&mut self, effects: &mut Vec<Effect>) {
+        let Some(peer) = self.tailnet_peer_at_display_index(self.tools.tailnet_selected) else {
+            return;
+        };
+        let peer_id = peer.id.clone();
+        self.toggle_tailnet_exit_node_by_id(&peer_id, effects);
+    }
+
+    fn toggle_tailnet_exit_node_by_id(&mut self, peer_id: &str, effects: &mut Vec<Effect>) {
         let lang = self.language;
         if !self.capabilities.supports_tailnet {
             self.status = Some(StatusMessage::warning(t(
@@ -2127,11 +2232,11 @@ impl AppState {
         let Some(status) = &self.tailnet_status else {
             return;
         };
-        let Some(peer) = status.peers.get(self.tools.tailnet_selected) else {
+        let Some(peer) = status.peers.iter().find(|p| p.id == peer_id) else {
             return;
         };
         if !peer.exit_node && !peer.exit_node_option {
-            let name = peer.name.clone();
+            let name = crate::views::tailnet::peer_display_name(peer).to_owned();
             self.status = Some(StatusMessage::warning(match lang {
                 UiLanguage::ZhCn => format!("节点 {name} 未开放 Exit Node 选项"),
                 UiLanguage::EnUs => format!("Peer {name} is not advertised as an exit node"),
@@ -2155,6 +2260,264 @@ impl AppState {
             (None, UiLanguage::EnUs) => "Clearing Tailscale exit node...".into(),
         }));
         effects.push(Effect::SetTailnetExitNode(target));
+    }
+
+    fn toggle_tailnet_enable(&mut self, effects: &mut Vec<Effect>) {
+        let lang = self.language;
+        if !self.capabilities.supports_tailnet {
+            self.status = Some(StatusMessage::warning(t(
+                lang,
+                "当前后端不支持 Tailscale 组网控制",
+                "Active backend does not support Tailnet control",
+            )));
+            return;
+        }
+        let currently_on = self.tailnet_config.enable
+            || matches!(
+                self.tailnet_status.as_ref().map(|s| &s.state),
+                Some(cordtui_domain::TailnetState::Running)
+            );
+        if currently_on {
+            self.modal = Some(ModalState::Confirm {
+                title: t(lang, "停用 Tailscale", "Turn Off Tailscale").into(),
+                message: t(
+                    lang,
+                    "停用后本机将断开 Tailnet 组网并停止通过 TAILSCALE 路由流量，确定继续？",
+                    "This disconnects from the tailnet and stops routing TAILSCALE traffic. Continue?",
+                )
+                .into(),
+                action: ConfirmAction::TailnetDisable,
+                focus_confirm: false,
+            });
+        } else {
+            self.status = Some(StatusMessage::info(t(
+                lang,
+                "正在启用 Tailscale...",
+                "Enabling Tailscale...",
+            )));
+            effects.push(Effect::UpdateTailnetConfig(TailnetConfigUpdate {
+                enable: Some(true),
+                ..TailnetConfigUpdate::default()
+            }));
+        }
+    }
+
+    fn activate_selected_tailnet_setting(&mut self, effects: &mut Vec<Effect>) {
+        let lang = self.language;
+        if !self.capabilities.supports_tailnet {
+            return;
+        }
+        let cfg = self.tailnet_config.clone();
+        match self.tools.tailnet_setting_selected {
+            0 => self.toggle_tailnet_enable(effects),
+            1 => {
+                self.modal = Some(ModalState::TailnetEditField {
+                    field: TailnetSettingField::Hostname,
+                    value: cfg.hostname,
+                    error: None,
+                });
+            }
+            2 => {
+                let next = !cfg.ephemeral;
+                self.status = Some(StatusMessage::info(t(
+                    lang,
+                    "正在更新 ephemeral 选项...",
+                    "Updating ephemeral option...",
+                )));
+                effects.push(Effect::UpdateTailnetConfig(TailnetConfigUpdate {
+                    ephemeral: Some(next),
+                    ..TailnetConfigUpdate::default()
+                }));
+            }
+            3 => {
+                let next = !cfg.accept_routes;
+                self.status = Some(StatusMessage::info(t(
+                    lang,
+                    "正在更新 accept-routes 选项...",
+                    "Updating accept-routes option...",
+                )));
+                effects.push(Effect::UpdateTailnetConfig(TailnetConfigUpdate {
+                    accept_routes: Some(next),
+                    ..TailnetConfigUpdate::default()
+                }));
+            }
+            4 => {
+                let next = !cfg.exit_node_allow_lan_access;
+                self.status = Some(StatusMessage::info(t(
+                    lang,
+                    "正在更新 Exit Node LAN 访问选项...",
+                    "Updating exit node LAN access...",
+                )));
+                effects.push(Effect::UpdateTailnetConfig(TailnetConfigUpdate {
+                    exit_node_allow_lan_access: Some(next),
+                    ..TailnetConfigUpdate::default()
+                }));
+            }
+            5 => {
+                self.modal = Some(ModalState::TailnetEditField {
+                    field: TailnetSettingField::ControlUrl,
+                    value: cfg.control_url,
+                    error: None,
+                });
+            }
+            6 => {
+                // 安全策略：守护进程绝不回传 authKey 明文，编辑弹窗始终从空输入开始。
+                self.modal = Some(ModalState::TailnetEditField {
+                    field: TailnetSettingField::AuthKey,
+                    value: String::new(),
+                    error: None,
+                });
+            }
+            7 => {
+                self.modal = Some(ModalState::TailnetEditField {
+                    field: TailnetSettingField::DialerProxy,
+                    value: cfg.dialer_proxy,
+                    error: None,
+                });
+            }
+            8 => {
+                self.modal = Some(ModalState::TailnetEditField {
+                    field: TailnetSettingField::InterfaceName,
+                    value: cfg.interface_name,
+                    error: None,
+                });
+            }
+            9 => {
+                self.modal = Some(ModalState::TailnetEditField {
+                    field: TailnetSettingField::RoutingMark,
+                    value: if cfg.routing_mark == 0 {
+                        String::new()
+                    } else {
+                        cfg.routing_mark.to_string()
+                    },
+                    error: None,
+                });
+            }
+            10 => {
+                self.modal = Some(ModalState::TailnetEditField {
+                    field: TailnetSettingField::InboundTcp,
+                    value: cfg
+                        .inbound
+                        .tcp
+                        .iter()
+                        .map(u16::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    error: None,
+                });
+            }
+            11 => {
+                self.modal = Some(ModalState::TailnetEditField {
+                    field: TailnetSettingField::InboundUdp,
+                    value: cfg
+                        .inbound
+                        .udp
+                        .iter()
+                        .map(u16::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    error: None,
+                });
+            }
+            _ => {}
+        }
+    }
+
+    fn clear_tailnet_auth_key(&mut self, effects: &mut Vec<Effect>) {
+        let lang = self.language;
+        if !self.capabilities.supports_tailnet {
+            return;
+        }
+        self.status = Some(StatusMessage::info(t(
+            lang,
+            "正在清除授权密钥...",
+            "Clearing auth key...",
+        )));
+        effects.push(Effect::UpdateTailnetConfig(TailnetConfigUpdate {
+            auth_key: AuthKeyUpdate::Clear,
+            ..TailnetConfigUpdate::default()
+        }));
+    }
+
+    fn request_tailnet_login(&mut self, effects: &mut Vec<Effect>) {
+        let lang = self.language;
+        if !self.capabilities.supports_tailnet {
+            return;
+        }
+        self.status = Some(StatusMessage::info(t(
+            lang,
+            "正在向内核请求 Tailscale 登录链接...",
+            "Requesting Tailscale login URL...",
+        )));
+        effects.push(Effect::TailnetLogin);
+    }
+
+    fn request_tailnet_logout(&mut self) {
+        let lang = self.language;
+        if !self.capabilities.supports_tailnet {
+            return;
+        }
+        let retires_key = self.tailnet_config.has_auth_key && !self.tailnet_config.ephemeral;
+        let msg = if retires_key {
+            t(
+                lang,
+                "登出将注销当前设备会话并重新要求认证。注意：非 ephemeral 模式下已配置的 auth-key 将一并停用/不再自动复用。",
+                "Signing out logs this device out of the tailnet. Note: non-ephemeral auth-key credentials may be retired.",
+            )
+        } else {
+            t(
+                lang,
+                "登出将注销当前 Tailscale 设备会话，重新使用需再次登录，确定继续？",
+                "Signing out logs this device out of the tailnet. You will need to sign in again. Continue?",
+            )
+        };
+        self.modal = Some(ModalState::Confirm {
+            title: t(lang, "登出 Tailscale", "Sign Out Tailscale").into(),
+            message: msg.into(),
+            action: ConfirmAction::TailnetLogout,
+            focus_confirm: false,
+        });
+    }
+
+    fn ping_tailnet_peer_by_id(&mut self, peer_id: &str, effects: &mut Vec<Effect>) {
+        let lang = self.language;
+        if !self.capabilities.supports_tailnet {
+            return;
+        }
+        let Some(peer) = self
+            .tailnet_status
+            .as_ref()
+            .and_then(|s| s.peers.iter().find(|p| p.id == peer_id))
+        else {
+            return;
+        };
+        if !peer.online {
+            self.status = Some(StatusMessage::warning(t(
+                lang,
+                "目标节点当前离线，无法 Ping",
+                "Cannot ping an offline peer",
+            )));
+            return;
+        }
+        let Some(addr) = peer.ips.first().cloned() else {
+            self.status = Some(StatusMessage::warning(t(
+                lang,
+                "目标节点无可用 Tailnet IP 地址",
+                "Peer has no Tailnet IP address",
+            )));
+            return;
+        };
+        let pid = peer.id.clone();
+        self.tools.tailnet_pinging.insert(pid.clone());
+        self.status = Some(StatusMessage::info(match lang {
+            UiLanguage::ZhCn => format!("正在 Ping {addr}..."),
+            UiLanguage::EnUs => format!("Pinging {addr}..."),
+        }));
+        effects.push(Effect::TailnetPing {
+            peer_id: pid,
+            addr,
+            timeout_ms: 5_000,
+        });
     }
 
     fn clear_tailnet_exit_node(&mut self, effects: &mut Vec<Effect>) {
@@ -2229,6 +2592,7 @@ impl AppState {
             }
             ToolsSubpage::Tailscale if self.capabilities.supports_tailnet => {
                 effects.push(Effect::LoadTailnetStatus);
+                effects.push(Effect::LoadTailnetConfig);
             }
             ToolsSubpage::MitmCapture if self.capabilities.supports_mitm => {
                 effects.push(Effect::LoadMitmStatus);
@@ -3295,6 +3659,101 @@ impl AppState {
                     }));
                 }
             },
+            BackendEvent::TailnetConfigLoaded(result) => match result {
+                Ok(cfg) => {
+                    self.tailnet_config = cfg;
+                }
+                Err(err) => {
+                    if self.active_tab == Tab::Tools
+                        && self.tools.subpage == ToolsSubpage::Tailscale
+                    {
+                        self.status = Some(StatusMessage::error(match lang {
+                            UiLanguage::ZhCn => format!("加载 Tailscale 配置失败：{err}"),
+                            UiLanguage::EnUs => format!("Failed to load Tailscale config: {err}"),
+                        }));
+                    }
+                }
+            },
+            BackendEvent::TailnetConfigUpdated(result) => match result {
+                Ok(cfg) => {
+                    let enabled = cfg.enable;
+                    self.tailnet_config = cfg;
+                    self.status = Some(StatusMessage::success(if enabled {
+                        t(
+                            lang,
+                            "Tailscale 配置已保存并应用",
+                            "Tailscale configuration saved and applied",
+                        )
+                    } else {
+                        t(
+                            lang,
+                            "Tailscale 配置已保存（当前已停用）",
+                            "Tailscale configuration saved (disabled)",
+                        )
+                    }));
+                    effects.push(Effect::LoadTailnetStatus);
+                }
+                Err(err) => {
+                    self.status = Some(StatusMessage::error(match lang {
+                        UiLanguage::ZhCn => format!("保存 Tailscale 配置失败：{err}"),
+                        UiLanguage::EnUs => format!("Failed to save Tailscale config: {err}"),
+                    }));
+                }
+            },
+            BackendEvent::TailnetLoginRequested(result) => match result {
+                Ok(()) => {
+                    self.status = Some(StatusMessage::info(t(
+                        lang,
+                        "已发起登录请求，正在刷新登录链接...",
+                        "Login requested; refreshing login URL...",
+                    )));
+                    effects.push(Effect::LoadTailnetStatus);
+                }
+                Err(err) => {
+                    self.status = Some(StatusMessage::error(match lang {
+                        UiLanguage::ZhCn => format!("请求 Tailscale 登录失败：{err}"),
+                        UiLanguage::EnUs => format!("Failed to request Tailscale login: {err}"),
+                    }));
+                }
+            },
+            BackendEvent::TailnetLogoutCompleted(result) => match result {
+                Ok(()) => {
+                    self.tools.tailnet_pings.clear();
+                    self.tools.tailnet_pinging.clear();
+                    self.status = Some(StatusMessage::success(t(
+                        lang,
+                        "已登出 Tailscale 设备",
+                        "Signed out of Tailscale",
+                    )));
+                    effects.push(Effect::LoadTailnetStatus);
+                }
+                Err(err) => {
+                    self.status = Some(StatusMessage::error(match lang {
+                        UiLanguage::ZhCn => format!("登出 Tailscale 失败：{err}"),
+                        UiLanguage::EnUs => format!("Failed to sign out of Tailscale: {err}"),
+                    }));
+                }
+            },
+            BackendEvent::TailnetPingCompleted {
+                peer_id,
+                addr,
+                result,
+            } => {
+                self.tools.tailnet_pinging.remove(&peer_id);
+                match result {
+                    Ok(res) => {
+                        let summary = crate::views::tailnet::format_ping_result(&res, lang);
+                        self.tools.tailnet_pings.insert(peer_id, Ok(res));
+                        self.status =
+                            Some(StatusMessage::success(format!("Ping {addr}: {summary}")));
+                    }
+                    Err(err) => {
+                        let msg = err.to_string();
+                        self.tools.tailnet_pings.insert(peer_id, Err(msg.clone()));
+                        self.status = Some(StatusMessage::error(format!("Ping {addr}: {msg}")));
+                    }
+                }
+            }
             BackendEvent::MitmStatusLoaded(result) => match result {
                 Ok(status) => {
                     if let Some(overview) = &mut self.capture_overview {
@@ -4028,6 +4487,21 @@ impl AppState {
                     path.push(ch);
                     *error = None;
                 }
+                ModalState::TailnetEditField {
+                    field,
+                    value,
+                    error,
+                } => {
+                    let allow = match field {
+                        TailnetSettingField::RoutingMark => ch.is_ascii_digit() && value.len() < 10,
+                        TailnetSettingField::AuthKey => !ch.is_whitespace(),
+                        _ => !ch.is_control(),
+                    };
+                    if allow {
+                        value.push(ch);
+                        *error = None;
+                    }
+                }
                 _ => {}
             }
             return;
@@ -4082,7 +4556,8 @@ impl AppState {
                 | ModalState::EditUpdateInterval { value, error }
                 | ModalState::MitmExportCa { path: value, error }
                 | ModalState::MitmEditHostname { value, error, .. }
-                | ModalState::MitmRunScript { name: value, error } => {
+                | ModalState::MitmRunScript { name: value, error }
+                | ModalState::TailnetEditField { value, error, .. } => {
                     value.pop();
                     *error = None;
                 }
@@ -4182,7 +4657,8 @@ impl AppState {
                 | ModalState::EditUpdateInterval { value, error }
                 | ModalState::MitmExportCa { path: value, error }
                 | ModalState::MitmEditHostname { value, error, .. }
-                | ModalState::MitmRunScript { name: value, error } => {
+                | ModalState::MitmRunScript { name: value, error }
+                | ModalState::TailnetEditField { value, error, .. } => {
                     value.clear();
                     *error = None;
                 }
@@ -4306,7 +4782,10 @@ impl AppState {
                 | ModalState::EditUpdateInterval { .. }
                 | ModalState::MitmExportCa { .. }
                 | ModalState::MitmEditHostname { .. }
-                | ModalState::MitmRunScript { .. } => {}
+                | ModalState::MitmRunScript { .. }
+                | ModalState::TailnetEditField { .. }
+                | ModalState::TailnetPeerDetail { .. }
+                | ModalState::TailnetLoginUrl { .. } => {}
                 ModalState::BackupExport { focus, .. } => {
                     *focus = if delta < 0 {
                         focus.prev()
@@ -4402,17 +4881,27 @@ impl AppState {
                     let len = self.dns_records.len();
                     shift_index(&mut self.requests.dns_selected, len, delta);
                 }
-                ToolsSubpage::Tailscale => {
-                    let len = self
-                        .tailnet_status
-                        .as_ref()
-                        .map_or(0, |status| status.peers.len());
-                    if len > 0 {
-                        shift_index(&mut self.tools.tailnet_selected, len, delta);
-                    } else {
-                        self.tools.info_scroll = shift_scroll(self.tools.info_scroll, 64, delta);
+                ToolsSubpage::Tailscale => match self.tools.tailnet_tab {
+                    TailnetTab::Peers => {
+                        let len = self
+                            .tailnet_status
+                            .as_ref()
+                            .map_or(0, |status| status.peers.len());
+                        if len > 0 {
+                            shift_index(&mut self.tools.tailnet_selected, len, delta);
+                        } else {
+                            self.tools.info_scroll =
+                                shift_scroll(self.tools.info_scroll, 64, delta);
+                        }
                     }
-                }
+                    TailnetTab::Settings => {
+                        shift_index(
+                            &mut self.tools.tailnet_setting_selected,
+                            crate::views::tailnet::TAILNET_SETTING_COUNT,
+                            delta,
+                        );
+                    }
+                },
                 ToolsSubpage::MitmCapture => {
                     let len = self
                         .mitm_status
@@ -4695,6 +5184,13 @@ impl AppState {
                     .map_or(0, |status| status.peers.len());
                 shift_index(&mut self.tools.tailnet_selected, len, delta);
             }
+            ScrollRegion::ToolsTailnetSettings => {
+                shift_index(
+                    &mut self.tools.tailnet_setting_selected,
+                    crate::views::tailnet::TAILNET_SETTING_COUNT,
+                    delta,
+                );
+            }
             ScrollRegion::ToolsMitmExchanges => {
                 let len = self
                     .mitm_status
@@ -4743,7 +5239,17 @@ impl AppState {
                     ResourcesTab::Rules => self.toggle_selected_rule(effects),
                     ResourcesTab::Providers => self.update_selected_provider(effects),
                 },
-                ToolsSubpage::Tailscale => self.toggle_selected_tailnet_exit_node(effects),
+                ToolsSubpage::Tailscale => match self.tools.tailnet_tab {
+                    TailnetTab::Peers => {
+                        if let Some(peer) =
+                            self.tailnet_peer_at_display_index(self.tools.tailnet_selected)
+                        {
+                            let peer_id = peer.id.clone();
+                            self.modal = Some(ModalState::TailnetPeerDetail { peer_id });
+                        }
+                    }
+                    TailnetTab::Settings => self.activate_selected_tailnet_setting(effects),
+                },
                 ToolsSubpage::MitmCapture => self.toggle_mitm_capture(effects),
                 ToolsSubpage::MitmHostnames | ToolsSubpage::MitmOptions => {
                     effects.push(Effect::SaveMitmConfig(self.mitm_config.clone()));
@@ -5041,7 +5547,9 @@ impl AppState {
             ModalState::Help { .. }
             | ModalState::TrafficRankDetail { .. }
             | ModalState::ValidationWarnings { .. }
-            | ModalState::ProfilePreview { .. } => {
+            | ModalState::ProfilePreview { .. }
+            | ModalState::TailnetPeerDetail { .. }
+            | ModalState::TailnetLoginUrl { .. } => {
                 self.modal = None;
             }
             ModalState::ProxyGroupPicker { selected, .. } => {
@@ -5095,6 +5603,25 @@ impl AppState {
                     }
                     ConfirmAction::RegenerateMitmCa => {
                         self.generate_mitm_ca(effects);
+                    }
+                    ConfirmAction::TailnetLogout => {
+                        self.status = Some(StatusMessage::info(t(
+                            lang,
+                            "正在登出 Tailscale...",
+                            "Signing out of Tailscale...",
+                        )));
+                        effects.push(Effect::TailnetLogout);
+                    }
+                    ConfirmAction::TailnetDisable => {
+                        self.status = Some(StatusMessage::info(t(
+                            lang,
+                            "正在停用 Tailscale...",
+                            "Turning off Tailscale...",
+                        )));
+                        effects.push(Effect::UpdateTailnetConfig(TailnetConfigUpdate {
+                            enable: Some(false),
+                            ..TailnetConfigUpdate::default()
+                        }));
                     }
                 }
             }
@@ -5193,6 +5720,125 @@ impl AppState {
                         }
                     }
                 }
+            }
+            ModalState::TailnetEditField { field, value, .. } => {
+                let trimmed = value.trim();
+                let mut update = TailnetConfigUpdate::default();
+                let err_msg: Option<String> = match field {
+                    TailnetSettingField::Hostname => {
+                        update.hostname = Some(trimmed.to_owned());
+                        None
+                    }
+                    TailnetSettingField::ControlUrl => {
+                        match validate_tailnet_control_url(trimmed) {
+                            Ok(()) => {
+                                update.control_url = Some(trimmed.to_owned());
+                                None
+                            }
+                            Err(msg) => Some(msg.to_owned()),
+                        }
+                    }
+                    TailnetSettingField::AuthKey => {
+                        if trimmed.is_empty() {
+                            // 留空提交保留既有密钥，防止无意清空（清空使用独立 [清除] 按钮）。
+                            self.modal = None;
+                            return;
+                        } else if trimmed.chars().any(char::is_whitespace) {
+                            Some(
+                                t(
+                                    lang,
+                                    "auth-key 不能包含空白字符",
+                                    "auth-key must not contain whitespace",
+                                )
+                                .into(),
+                            )
+                        } else {
+                            update.auth_key = AuthKeyUpdate::Set(trimmed.to_owned());
+                            None
+                        }
+                    }
+                    TailnetSettingField::DialerProxy => {
+                        match validate_tailnet_dialer_proxy(trimmed) {
+                            Ok(()) => {
+                                update.dialer_proxy = Some(trimmed.to_owned());
+                                None
+                            }
+                            Err(msg) => Some(msg.to_owned()),
+                        }
+                    }
+                    TailnetSettingField::InterfaceName => {
+                        update.interface_name = Some(trimmed.to_owned());
+                        None
+                    }
+                    TailnetSettingField::RoutingMark => {
+                        if trimmed.is_empty() {
+                            update.routing_mark = Some(0);
+                            None
+                        } else {
+                            match trimmed.parse::<u32>() {
+                                Ok(mark) => {
+                                    update.routing_mark = Some(mark);
+                                    None
+                                }
+                                Err(_) => Some(
+                                    t(
+                                        lang,
+                                        "routing-mark 必须为 0..=4294967295 的整数",
+                                        "routing-mark must be a valid u32 integer",
+                                    )
+                                    .into(),
+                                ),
+                            }
+                        }
+                    }
+                    TailnetSettingField::InboundTcp => match parse_tailnet_port_list(trimmed) {
+                        Ok(tcp) => {
+                            let next = TailnetInboundPorts {
+                                tcp,
+                                udp: self.tailnet_config.inbound.udp.clone(),
+                            };
+                            match validate_tailnet_inbound(&next) {
+                                Ok(()) => {
+                                    update.inbound = Some(next);
+                                    None
+                                }
+                                Err(msg) => Some(msg),
+                            }
+                        }
+                        Err(msg) => Some(msg),
+                    },
+                    TailnetSettingField::InboundUdp => match parse_tailnet_port_list(trimmed) {
+                        Ok(udp) => {
+                            let next = TailnetInboundPorts {
+                                tcp: self.tailnet_config.inbound.tcp.clone(),
+                                udp,
+                            };
+                            match validate_tailnet_inbound(&next) {
+                                Ok(()) => {
+                                    update.inbound = Some(next);
+                                    None
+                                }
+                                Err(msg) => Some(msg),
+                            }
+                        }
+                        Err(msg) => Some(msg),
+                    },
+                };
+
+                if let Some(msg) = err_msg {
+                    if let Some(ModalState::TailnetEditField { error, .. }) = &mut self.modal {
+                        *error = Some(msg);
+                    }
+                    return;
+                }
+
+                self.modal = None;
+                self.status = Some(StatusMessage::info(t(
+                    lang,
+                    "正在保存 Tailscale 配置...",
+                    "Saving Tailscale configuration...",
+                )));
+                effects.push(Effect::UpdateTailnetConfig(update));
             }
             ModalState::EditUpdateInterval { value, .. } => {
                 let parsed = value.trim().parse::<u64>();

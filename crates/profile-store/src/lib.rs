@@ -19,6 +19,7 @@ pub use backup::{
 };
 pub use error::ProfileStoreError;
 pub use fs_ops::{compute_file_sha256, compute_file_sha256_async, compute_sha256_hex};
+pub use merge::apply_tailscale_overlay;
 pub use mitm_override::{
     apply_mitm_override_yaml, parse_mitm_override_yaml, read_mitm_override_file,
     write_mitm_override_file,
