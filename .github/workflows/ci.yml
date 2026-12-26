@@ -33,6 +33,8 @@ jobs:
       - name: Check terminal rendering and offline interactions
         run: |
           cargo test --locked -p cordtui-tui --example design_preview
-          scripts/design/capture.sh target/design/ci
-          test "$(find target/design/ci -name '*.cells' | wc -l)" -eq 392
-          (cd target/design/ci && sha256sum --check ../../../scripts/design/obsidian.sha256)
+          # Rust 缓存可能恢复 target 下的旧画面，采集器只写入全新目录。
+          out="$(mktemp -d "$RUNNER_TEMP/cordtui-design.XXXXXXXX")/screens"
+          scripts/design/capture.sh "$out"
+          test "$(find "$out" -name '*.cells' | wc -l)" -eq 392
+          (cd "$out" && sha256sum --check "$GITHUB_WORKSPACE/scripts/design/obsidian.sha256")
