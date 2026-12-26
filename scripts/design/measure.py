@@ -46,7 +46,8 @@ def sample(fd, process, page, seconds, preview=None):
         now, rss = usage(process.pid)
         peak = max(peak, rss)
     elapsed = time.monotonic() - start
-    names = {b"1": "dashboard", b"2": "proxies", b"6": "general" if preview else "tools"}
+    names = {b"1": "dashboard", b"2": "proxies", b"3": "profiles", b"4": "requests",
+             b"5": "traffic", b"6": "tools", b"\r": "general"}
     extra = dict(preview=preview, initial_bytes=initial) if preview else {}
     print(json.dumps(dict(page=names[page], **extra,
                           seconds=round(elapsed, 2), size="120x36",
@@ -80,7 +81,7 @@ def main():
             fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 36, 120, 0, 0))
             with subprocess.Popen(command, stdin=slave, stdout=slave, stderr=slave, env=env) as proc:
                 try:
-                    pages = (b"1", b"2", b"6") if args.preview else (b"1", b"6")
+                    pages = (b"1", b"2", b"3", b"4", b"5", b"6", b"\r") if args.preview else (b"1", b"6")
                     for page in pages:
                         sample(master, proc, page, args.seconds, args.preview)
                     os.write(master, b"q")

@@ -45,18 +45,21 @@ async fn main() -> Result {
             return capture(rest);
         }
     }
-    let skin = match args.first().map(String::as_str) {
-        Some("A" | "baseline") | None => Skin::Obsidian,
-        Some("B") => Skin::Aurora,
-        Some("C") => Skin::Ember,
-        _ => return Err("design_preview [A|B|C|baseline]".into()),
+    let mut modes = args.iter().filter(|s| *s != "--empty");
+    let mode = modes.next().map(String::as_str);
+    let empty = args.iter().any(|s| s == "--empty");
+    let skin = match (mode, modes.next(), empty) {
+        (Some("A") | None, None, _) | (Some("baseline"), None, false) => Skin::Obsidian,
+        (Some("B"), None, _) => Skin::Aurora,
+        (Some("C"), None, _) => Skin::Ember,
+        _ => return Err("design_preview [A|B|C] [--empty] | baseline".into()),
     };
     // 同一进程入口下用静态样例对比正式渲染器，避免以真实服务负载对比静态预览。
     let mut app = Preview::new(skin, UiLanguage::ZhCn);
-    let mut baseline = args
-        .first()
-        .is_some_and(|s| s == "baseline")
-        .then(|| app.baseline());
+    if empty {
+        app.empty();
+    }
+    let mut baseline = (mode == Some("baseline")).then(|| app.baseline());
     let mut term = signal(SignalKind::terminate())?;
     let mut hup = signal(SignalKind::hangup())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
@@ -92,6 +95,10 @@ async fn main() -> Result {
                 state.reduce(match app.page {
                     Page::Dashboard => Action::SwitchTab(Tab::Dashboard),
                     Page::Proxies => Action::SwitchTab(Tab::Proxies),
+                    Page::Profiles => Action::SwitchTab(Tab::Profiles),
+                    Page::Requests => Action::SwitchTab(Tab::Requests),
+                    Page::Traffic => Action::SwitchTab(Tab::Traffic),
+                    Page::Tools => Action::SwitchTab(Tab::Tools),
                     Page::General => Action::OpenToolsSubpage(ToolsSubpage::General),
                 });
             }

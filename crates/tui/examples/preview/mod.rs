@@ -20,10 +20,25 @@ impl Skin {
 pub enum Page {
     Dashboard,
     Proxies,
+    Profiles,
+    Requests,
+    Traffic,
+    Tools,
     General,
 }
 impl Page {
-    pub const ALL: [Self; 3] = [Self::Dashboard, Self::Proxies, Self::General];
+    pub const ALL: [Self; 7] = [
+        Self::Dashboard,
+        Self::Proxies,
+        Self::Profiles,
+        Self::Requests,
+        Self::Traffic,
+        Self::Tools,
+        Self::General,
+    ];
+    fn tab(self) -> usize {
+        (self as usize).min(Self::Tools as usize)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,8 +49,19 @@ enum Action {
     Quit,
     Back,
     Help,
+    Import,
+    Rename,
+    EditName(usize),
+    Refresh(usize),
+    Update,
+    Source(bool),
+    Type(char),
+    Period,
+    Inspect,
+    Tool(usize),
     Move(isize),
     Group(usize),
+    Fold(usize),
     Use(usize),
     Test(usize),
     Locate,
@@ -64,7 +90,17 @@ impl HitMap {
 #[derive(Clone, Debug)]
 enum Overlay {
     Help,
-    Edit { value: String, error: bool },
+    Profile {
+        name: String,
+        local: bool,
+        rename: bool,
+        error: bool,
+    },
+    Detail,
+    Edit {
+        value: String,
+        error: bool,
+    },
 }
 #[derive(Clone, Copy)]
 enum Delay {
@@ -146,6 +182,63 @@ const GROUPS: [Label; 3] = [
     ("网络", "Network"),
     ("连接", "Connections"),
 ];
+const TOOLS: [Label; 19] = [
+    ("常规", "General"),
+    ("语言", "Language"),
+    ("主题", "Theme"),
+    ("快捷键管理", "Keybindings"),
+    ("备份与恢复", "Backup & restore"),
+    ("网络", "Network"),
+    ("DNS", "DNS"),
+    ("运行日志", "Logs"),
+    ("Tailscale", "Tailscale"),
+    ("资源", "Resources"),
+    ("TUN", "TUN"),
+    ("Sniffer", "Sniffer"),
+    ("NTP", "NTP"),
+    ("HTTPS 解密", "HTTPS inspection"),
+    ("证书", "Certificate"),
+    ("模块", "Modules"),
+    ("主机名", "Hostnames"),
+    ("选项", "Options"),
+    ("关于", "About"),
+];
+const TOOL_GROUPS: [(usize, Label); 6] = [
+    (0, ("设置", "Settings")),
+    (5, ("核心", "Core")),
+    (9, ("资源", "Resources")),
+    (10, ("配置覆写", "Overrides")),
+    (13, ("MITM", "MITM")),
+    (18, ("信息", "Info")),
+];
+const HOSTS: [&str; 8] = [
+    "cdn.example.com",
+    "api.example.com",
+    "media.example.com",
+    "docs.example.com",
+    "sync.example.com",
+    "img.example.com",
+    "status.example.com",
+    "example.com",
+];
+struct Profile {
+    name: String,
+    local: bool,
+    used: u16,
+    quota: u16,
+    updated: bool,
+}
+impl Profile {
+    fn sample(name: &str, used: u16, quota: u16) -> Self {
+        Self {
+            name: name.into(),
+            local: quota == 0,
+            used,
+            quota,
+            updated: false,
+        }
+    }
+}
 pub struct Preview {
     skin: Skin,
     pub page: Page,
@@ -154,7 +247,12 @@ pub struct Preview {
     data: AppState,
     nodes: Vec<Node>,
     active: usize,
-    focus: [usize; 3],
+    focus: [usize; 7],
+    profiles: Vec<Profile>,
+    current: Option<usize>,
+    period: usize,
+    paused: bool,
+    notice: Option<Label>,
     mode: usize,
     system: bool,
     tun: bool,
@@ -223,7 +321,17 @@ impl Preview {
             data,
             nodes,
             active: 0,
-            focus: [0, 1, 0],
+            focus: [0, 1, 0, 0, 0, 0, 0],
+            profiles: vec![
+                Profile::sample("Sample", 38, 100),
+                Profile::sample("Studio", 152, 200),
+                Profile::sample("Travel", 9, 50),
+                Profile::sample("Local", 0, 0),
+            ],
+            current: Some(0),
+            period: 0,
+            paused: false,
+            notice: None,
             mode: 0,
             system: true,
             tun: false,
@@ -264,6 +372,15 @@ impl Preview {
             .collect();
         app
     }
+    pub fn empty(&mut self) {
+        self.profiles.clear();
+        self.current = None;
+    }
+    fn current_name(&self) -> &str {
+        self.current.map_or(self.t(("未配置", "No profile")), |i| {
+            &self.profiles[i].name
+        })
+    }
     fn t(&self, (zh, en): Label) -> &'static str {
         if self.zh { zh } else { en }
     }
@@ -274,15 +391,29 @@ impl Preview {
         match self.page {
             Page::Dashboard => 4,
             Page::Proxies => self.nodes.len(),
+            Page::Profiles => self.profiles.len().max(1),
+            Page::Tools => TOOLS.len(),
+            Page::Traffic | Page::Requests => HOSTS.len(),
             Page::General => FIELDS.len(),
         }
     }
     fn group_size(&self) -> usize {
         if self.page == Page::Proxies { 4 } else { 3 }
     }
+    fn needs_profile(&self) -> bool {
+        self.current.is_none() && !matches!(self.page, Page::Tools | Page::General)
+    }
     fn focused_action(&self) -> Action {
+        if self.needs_profile() {
+            return Action::Import;
+        }
+        match self.page {
+            Page::Tools => return Action::Tool(self.cursor()),
+            Page::Requests | Page::Traffic => return Action::Inspect,
+            _ => {}
+        }
         if self.collapsed {
-            Action::Group(self.cursor() / self.group_size())
+            Action::Fold(self.cursor() / self.group_size())
         } else if self.page == Page::General {
             Action::Edit(self.cursor())
         } else {
@@ -292,6 +423,16 @@ impl Preview {
     fn key(&self, code: KeyCode) -> Action {
         use Action::*;
         use KeyCode::*;
+        if let Some(Overlay::Profile { rename, local, .. }) = &self.overlay {
+            return match code {
+                Esc => Back,
+                Enter => Confirm,
+                Backspace => Erase,
+                Tab | BackTab | Left | Right if !rename => Source(!local),
+                Char(ch) if ch.is_alphanumeric() || " -_".contains(ch) => Type(ch),
+                _ => Ignore,
+            };
+        }
         if self.overlay.is_some() {
             return match code {
                 Esc | Char('q' | '?') => Back,
@@ -308,14 +449,27 @@ impl Preview {
             self.stride
         };
         match code {
+            Char('a')
+                if self.needs_profile()
+                    || matches!(self.page, Page::Profiles | Page::Dashboard) =>
+            {
+                Import
+            }
+            Char('u') if self.page == Page::Profiles => Update,
+            Char('E') if self.page == Page::Profiles => Rename,
+            Char('v') if self.page == Page::Traffic => Period,
+            Char(' ') if self.page == Page::Requests => Period,
             Char('a' | 'A') => Design(Skin::Obsidian),
             Char('b' | 'B') => Design(Skin::Aurora),
             Char('c' | 'C') => Design(Skin::Ember),
             Char('1') => Go(Page::Dashboard),
             Char('2') => Go(Page::Proxies),
-            Char('6') => Go(Page::General),
-            Tab => Go(Page::ALL[(self.page as usize + 1) % 3]),
-            BackTab => Go(Page::ALL[(self.page as usize + 2) % 3]),
+            Char('3') => Go(Page::Profiles),
+            Char('4') => Go(Page::Requests),
+            Char('5') => Go(Page::Traffic),
+            Char('6') => Go(Page::Tools),
+            Tab => Go(Page::ALL[(self.page.tab() + 1) % 6]),
+            BackTab => Go(Page::ALL[(self.page.tab() + 5) % 6]),
             Char('e' | 'E') => Language,
             Char('q') => Quit,
             Esc => Back,
@@ -329,12 +483,15 @@ impl Preview {
             PageUp => Move(-(self.group_size() as isize)),
             PageDown => Move(self.group_size() as isize),
             Enter => self.focused_action(),
-            Char('[' | ']') if self.page != Page::Dashboard => {
+            Char('[' | ']') if matches!(self.page, Page::General | Page::Proxies) => {
                 let g = i / self.group_size();
                 Group((g + if code == Char('[') { 2 } else { 1 }) % 3)
             }
-            Char(' ') if self.skin == Skin::Ember && self.page != Page::Dashboard => {
-                Group(i / self.group_size())
+            Char(' ')
+                if self.skin == Skin::Ember
+                    && matches!(self.page, Page::General | Page::Proxies) =>
+            {
+                Fold(i / self.group_size())
             }
             Char('m') if self.page == Page::Dashboard => Use(1),
             Char('T' | ' ') if self.page == Page::Dashboard => Use(3),
@@ -358,6 +515,18 @@ impl Preview {
                 } else {
                     self.key(k.code)
                 }
+            }
+            Event::Paste(text) if matches!(self.overlay, Some(Overlay::Profile { .. })) => {
+                if text
+                    .chars()
+                    .all(|ch| ch.is_alphanumeric() || " -_".contains(ch))
+                {
+                    for ch in text.chars().take(18) {
+                        self.reduce(Action::Type(ch));
+                    }
+                    return true;
+                }
+                return false;
             }
             Event::Mouse(m) => {
                 let p = Position::new(m.column, m.row);
@@ -405,11 +574,22 @@ impl Preview {
         use Action::*;
         let page = self.page as usize;
         let old = self.cursor();
+        if self.needs_profile()
+            && matches!(
+                action,
+                Move(_) | Period | Test(_) | Locate | Group(_) | Fold(_) | Update | Use(_) | Rename
+            )
+        {
+            return false;
+        }
         match action {
             Ignore => return false,
             Quit => self.quit = true,
             Back => {
                 if self.overlay.take().is_none() {
+                    if self.page == Page::General && !self.collapsed {
+                        return self.reduce(Go(Page::Tools));
+                    }
                     if !self.collapsed {
                         return false;
                     }
@@ -417,6 +597,131 @@ impl Preview {
                 }
             }
             Help => self.overlay = Some(Overlay::Help),
+            Period => {
+                if self.page == Page::Requests {
+                    self.paused = !self.paused
+                } else {
+                    self.period = (self.period + 1) % 3
+                }
+            }
+            Inspect => self.overlay = Some(Overlay::Detail),
+            Tool(i) => {
+                self.focus[page] = i;
+                match i {
+                    0 => return self.reduce(Go(Page::General)),
+                    1 => return self.reduce(Language),
+                    2 => return self.reduce(Design(Skin::ALL[(self.skin as usize + 1) % 3])),
+                    3 => return self.reduce(Help),
+                    _ => self.overlay = Some(Overlay::Detail),
+                }
+            }
+            EditName(i) | Refresh(i) => {
+                self.focus[page] = i;
+                return self.reduce(if matches!(action, EditName(_)) {
+                    Rename
+                } else {
+                    Update
+                });
+            }
+            Import | Rename => {
+                let rename = action == Rename;
+                let (name, local) = if rename {
+                    let Some(p) = self.profiles.get(old) else {
+                        return false;
+                    };
+                    (p.name.clone(), p.local)
+                } else {
+                    (String::new(), false)
+                };
+                self.overlay = Some(Overlay::Profile {
+                    name,
+                    local,
+                    rename,
+                    error: false,
+                });
+            }
+            Update => {
+                let Some(p) = self.profiles.get_mut(old) else {
+                    return false;
+                };
+                p.updated = true;
+                self.notice = Some(if p.local {
+                    ("已重新加载样例", "Sample reloaded")
+                } else {
+                    ("订阅已更新", "Updated")
+                });
+            }
+            Source(_) | Type(_) | Erase
+                if matches!(self.overlay, Some(Overlay::Profile { .. })) =>
+            {
+                if let Some(Overlay::Profile {
+                    name, local, error, ..
+                }) = &mut self.overlay
+                {
+                    *error = false;
+                    match action {
+                        Source(v) => *local = v,
+                        Erase => {
+                            name.pop();
+                        }
+                        Type(ch) => {
+                            let next = format!("{name}{ch}");
+                            if cordtui_tui::theme::display_width(&next) <= 18 {
+                                *name = next;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Type(_) | Source(_) => return false,
+            Confirm if matches!(self.overlay, Some(Overlay::Profile { .. })) => {
+                if let Some(Overlay::Profile {
+                    name,
+                    local,
+                    rename,
+                    error,
+                }) = &mut self.overlay
+                {
+                    let name = name.trim();
+                    let default_name = format!("Demo-{:02}", self.profiles.len() + 1);
+                    let name = if name.is_empty() && !*rename {
+                        &default_name
+                    } else {
+                        name
+                    };
+                    if name.is_empty()
+                        || self.profiles.iter().enumerate().any(|(i, p)| {
+                            (!*rename || i != old) && p.name.eq_ignore_ascii_case(name)
+                        })
+                        || (!*rename && self.profiles.len() >= 32)
+                    {
+                        *error = true;
+                        return true;
+                    }
+                    if *rename {
+                        self.profiles[old].name = name.into();
+                        self.notice = Some(("名称已更新", "Renamed"));
+                    } else {
+                        let idx = self.profiles.len();
+                        self.profiles.push(if *local {
+                            Profile::sample(name, 0, 0)
+                        } else {
+                            Profile::sample(name, 8, 100)
+                        });
+                        self.focus[Page::Profiles as usize] = idx;
+                        self.page = Page::Profiles;
+                        if self.current.is_none() {
+                            self.current = Some(idx);
+                            self.notice = Some(("已导入并启用", "Imported and active"));
+                        } else {
+                            self.notice =
+                                Some(("已导入，按 Enter 启用", "Imported · Enter to use"));
+                        }
+                    }
+                }
+                self.overlay = None;
+            }
             Design(s) => {
                 if self.skin == s {
                     return false;
@@ -428,6 +733,7 @@ impl Preview {
                 if p == self.page {
                     return false;
                 }
+                self.notice = None;
                 self.page = p;
                 self.collapsed = false;
             }
@@ -437,19 +743,33 @@ impl Preview {
                 if old == next {
                     return false;
                 }
+                self.notice = None;
                 self.focus[page] = next;
                 self.collapsed = false;
             }
+            Fold(g) => {
+                let same = old / self.group_size() == g;
+                self.collapsed = !same || !self.collapsed;
+                if !same {
+                    self.focus[page] = g * self.group_size();
+                }
+            }
             Group(g) => {
                 let same = old / self.group_size() == g;
-                self.collapsed = self.skin == Skin::Ember && same && !self.collapsed;
+                self.collapsed = false;
                 if !same {
                     self.focus[page] = g * self.group_size();
                 }
             }
             Use(i) => {
+                self.collapsed = false;
                 self.focus[page] = i;
-                if self.page == Page::Proxies {
+                if self.page == Page::Profiles {
+                    self.current = Some(i);
+                    self.notice = Some(("已切换配置", "Profile activated"));
+                } else if matches!(self.page, Page::Requests | Page::Traffic) {
+                    self.overlay = Some(Overlay::Detail);
+                } else if self.page == Page::Proxies {
                     self.active = i;
                 } else {
                     match i {
@@ -485,6 +805,7 @@ impl Preview {
             }
             Save => self.saved = self.draft,
             Edit(i) => {
+                self.collapsed = false;
                 self.focus[page] = i;
                 if i < 3 {
                     self.overlay = Some(Overlay::Edit {

@@ -1,3 +1,4 @@
+mod pages;
 use super::*;
 use cordtui_tui::theme::truncate_display;
 use ratatui::style::Stylize;
@@ -106,7 +107,11 @@ impl Canvas<'_> {
         if active {
             self.fill(r, self.p.selected);
         }
-        let text = if active { format!("• {s}") } else { s.into() };
+        let text = if active && !s.starts_with('+') {
+            format!("• {s}")
+        } else {
+            s.into()
+        };
         Line::styled(
             text,
             Style::new()
@@ -147,13 +152,26 @@ impl Preview {
             let rail = col(r, 0, 19);
             c.fill(rail, p.panel);
             c.label(inset(rail, 3), 1, "◈ cordtui", p.accent);
-            c.label(
-                inset(rail, 3),
-                rail.height - 5,
-                self.t(("● 已连接", "● Connected")),
-                GOOD,
-            );
-            c.label(inset(rail, 3), rail.height - 3, "Sample", DIM);
+            if rail.height >= 23 {
+                c.label(
+                    inset(rail, 2),
+                    rail.height - 6,
+                    self.t(("当前配置", "Profile")),
+                    DIM,
+                );
+                c.label(
+                    inset(rail, 2),
+                    rail.height - 4,
+                    &truncate_display(self.current_name(), 15),
+                    p.accent,
+                );
+                c.link(
+                    row(inset(rail, 1), rail.height - 2, 1),
+                    Action::Go(Page::Profiles),
+                    self.t(("管理订阅 ›", "Profiles ›")),
+                    false,
+                );
+            }
             inset(rail, 1)
         } else {
             inset(r, pad)
@@ -186,32 +204,80 @@ impl Preview {
             );
         }
         c.right(switch, y, &format!("{:?}  ", self.skin), DIM);
-        if top.width >= 74 || side {
+        let inline = !side && top.width >= 114;
+        if !inline {
             c.label(
-                col(top, if side { 0 } else { 13 }, 20),
+                col(top, if side { 0 } else { 13 }, 18),
                 y,
+                if top.width < 64 {
+                    self.t(("离线", "Offline"))
+                } else {
+                    self.t(("离线预览", "Offline preview"))
+                },
+                DIM,
+            );
+        }
+        let short = !side && (top.width < 84 || inline && top.width < 124);
+        let names = if short {
+            [
+                ("1 仪表盘", "1 Home"),
+                ("2 代理", "2 Nodes"),
+                ("3 配置", "3 Files"),
+                ("4 请求", "4 Flows"),
+                ("5 流量", "5 Stats"),
+                ("6 工具", "6 Tools"),
+            ]
+        } else {
+            [
+                ("1 仪表盘", "1 Dashboard"),
+                ("2 代理节点", "2 Proxies"),
+                ("3 配置管理", "3 Profiles"),
+                ("4 请求分析", "4 Requests"),
+                ("5 流量统计", "5 Traffic"),
+                ("6 工具", "6 Tools"),
+            ]
+        };
+        let bar = if inline {
+            col(nav, 11, nav.width - 44)
+        } else {
+            nav
+        };
+        for (i, name) in names.into_iter().enumerate() {
+            let x = i as u16;
+            let area = if side {
+                row(nav, 4 + x * 2, 1)
+            } else {
+                let l = bar.width * x / 6;
+                let right = bar.width * (x + 1) / 6;
+                col(row(bar, if inline { y } else { y + 2 }, 1), l, right - l)
+            };
+            let active = self.page.tab() == i;
+            let title = self.t(name);
+            if side {
+                c.hit(area, Action::Go(Page::ALL[i]));
+                if active {
+                    c.fill(area, p.selected);
+                    c.label(area, 0, "▸", p.accent);
+                }
+                c.label(
+                    col(area, 2, 15),
+                    0,
+                    title,
+                    if active { p.accent } else { DIM },
+                );
+            } else {
+                c.link(area, Action::Go(Page::ALL[i]), title, active);
+            }
+        }
+        let foot = row(top, top.height - 1 - u16::from(roomy), 1);
+        if inline {
+            c.label(
+                col(foot, top.width / 2 - 6, 17),
+                0,
                 self.t(("离线预览", "Offline preview")),
                 DIM,
             );
         }
-        let inline = !side && top.width >= 108;
-        let names = [
-            self.t(("1 仪表盘", "1 Dashboard")),
-            self.t(("2 代理节点", "2 Proxies")),
-            self.t(("6 常规设置", "6 General")),
-        ];
-        for (i, page) in Page::ALL.into_iter().enumerate() {
-            let i = i as u16;
-            let area = if side {
-                row(nav, 5 + i * 3, 1)
-            } else if inline {
-                col(row(nav, y, 1), 30 + i * 15, 15)
-            } else {
-                col(row(nav, y + 2, 1), i * 17, 16)
-            };
-            c.link(area, Action::Go(page), names[i as usize], self.page == page);
-        }
-        let foot = row(top, top.height - 1 - u16::from(roomy), 1);
         let tools = col(foot, foot.width - 20, 20);
         for (x, a, s) in [
             (0, Action::Language, self.t(("e EN", "e 中文"))),
@@ -220,7 +286,14 @@ impl Preview {
         ] {
             c.link(col(tools, x, if x == 8 { 4 } else { 7 }), a, s, false);
         }
-        let hints = if self.collapsed {
+        let empty = self.needs_profile();
+        let hints = if empty {
+            [
+                (Action::Import, self.t(("a 导入订阅", "a Import"))),
+                (Action::Go(Page::Profiles), self.t(("3 配置", "3 Profiles"))),
+                (Action::Help, "?"),
+            ]
+        } else if self.collapsed {
             [
                 (self.focused_action(), self.t(("Enter 展开", "Enter Open"))),
                 (Action::Back, "Esc"),
@@ -231,7 +304,7 @@ impl Preview {
                 Page::Dashboard => [
                     (Action::Use(1), self.t(("m 模式", "m Mode"))),
                     (Action::Use(3), "T TUN"),
-                    (Action::Use(0), self.t(("2 出口", "2 Nodes"))),
+                    (Action::Import, self.t(("a 导入订阅", "a Import"))),
                 ],
                 Page::Proxies => [
                     (
@@ -240,6 +313,33 @@ impl Preview {
                     ),
                     (Action::Test(self.cursor()), self.t(("t 测速", "t Test"))),
                     (Action::Locate, self.t(("L 定位", "L Locate"))),
+                ],
+                Page::Profiles => [
+                    (
+                        Action::Use(self.cursor()),
+                        self.t(("Enter 启用", "Enter Use")),
+                    ),
+                    (Action::Rename, self.t(("E 编辑", "E Edit"))),
+                    (Action::Update, self.t(("u 更新", "u Update"))),
+                ],
+                Page::Tools => [
+                    (self.focused_action(), self.t(("Enter 打开", "Enter Open"))),
+                    (Action::Move(-20), "Home"),
+                    (Action::Move(20), "End"),
+                ],
+                Page::Traffic | Page::Requests => [
+                    (Action::Inspect, self.t(("Enter 详情", "Enter Info"))),
+                    (
+                        Action::Period,
+                        if self.page == Page::Traffic {
+                            self.t(("v 周期", "v Period"))
+                        } else if self.paused {
+                            self.t(("空格 继续", "Space Run"))
+                        } else {
+                            self.t(("空格 暂停", "Space Hold"))
+                        },
+                    ),
+                    (Action::Move(-10), "Home"),
                 ],
                 Page::General => [
                     (
@@ -256,14 +356,52 @@ impl Preview {
             c.hit(button, a);
             c.label(button, 0, s, DIM);
         }
-        let start = if side || inline { 4 } else { y + 4 };
+        let start = if side || inline { y + 2 } else { y + 4 };
         let body = row(top, start, top.height - start - if roomy { 3 } else { 2 });
         c.hits.scroll = body;
         self.stride = 1;
-        match self.page {
-            Page::Dashboard => self.dashboard(&mut c, body),
-            Page::Proxies => self.stride = self.proxies(&mut c, body),
-            Page::General => self.general(&mut c, body),
+        if empty {
+            self.welcome(&mut c, body);
+        } else {
+            match self.page {
+                Page::Dashboard => {
+                    let header = row(body, 0, 1);
+                    c.hit(col(header, 0, body.width - 20), Action::Go(Page::Profiles));
+                    c.label(
+                        header,
+                        0,
+                        &format!(
+                            "{}  {}  ›",
+                            self.t(("当前配置", "Profile")),
+                            self.current_name()
+                        ),
+                        p.accent,
+                    );
+                    c.link(
+                        col(header, body.width - 18, 18),
+                        Action::Import,
+                        self.t(("+ 导入订阅  a", "+ Import  a")),
+                        false,
+                    );
+                    if body.width >= 72 {
+                        if let Some(profile) = self.current.map(|i| &self.profiles[i]) {
+                            let usage = if profile.local {
+                                "YAML".to_string()
+                            } else {
+                                format!("{} / {} GiB", profile.used, profile.quota)
+                            };
+                            c.label(col(header, 34, 18), 0, &usage, DIM);
+                        }
+                    }
+                    let margin = if body.height >= 18 { 2 } else { 1 };
+                    self.dashboard(&mut c, row(body, margin, body.height));
+                }
+                Page::Profiles => self.profiles_view(&mut c, body),
+                Page::Requests | Page::Traffic => self.activity(&mut c, body),
+                Page::Tools => self.tools(&mut c, body),
+                Page::Proxies => self.stride = self.proxies(&mut c, body),
+                Page::General => self.general(&mut c, body),
+            }
         }
         if let Some(overlay) = &self.overlay {
             self.modal(&mut c, screen, overlay);
@@ -273,11 +411,20 @@ impl Preview {
     fn modal(&self, c: &mut Canvas, r: Rect, overlay: &Overlay) {
         let b = Rect::new(r.x + (r.width - 56) / 2, r.y + (r.height - 14) / 2, 56, 14);
         c.hit(r, Action::Back);
+        // 保留背景上下文，同时降低弹窗外正文亮度。
+        c.buf.set_style(r, Style::new().fg(rgb(0x747987)));
         ratatui::widgets::Clear.render(b, c.buf);
-        c.fill(b, c.p.panel);
+        c.fill(b, c.p.hover);
         c.hit(b, Action::Ignore);
         let b = inset(b, 3);
         match overlay {
+            Overlay::Detail => self.detail(c, b),
+            Overlay::Profile {
+                name,
+                local,
+                rename,
+                error,
+            } => self.profile_modal(c, b, name, (*local, *rename, *error)),
             Overlay::Help => {
                 c.label(
                     b,
@@ -294,8 +441,8 @@ impl Preview {
                         "A B C      Design        e  Language",
                     ),
                     (
-                        "1 2 6      跳转页面     Tab  下一页",
-                        "1 2 6      Go to page    Tab  Next page",
+                        "1–6        跳转页面     Tab  下一页",
+                        "1–6        Go to page    Tab  Next page",
                     ),
                     (
                         "↑ ↓ ← →    移动焦点     Enter  执行",
@@ -310,8 +457,8 @@ impl Preview {
                         "Click a node to use it or latency to test",
                     ),
                     (
-                        "设置只在预览期间保留，Esc 取消编辑",
-                        "Settings last this session. Esc cancels edits",
+                        "3 配置 → a 导入订阅    6 工具 → 常规",
+                        "3 Profiles → a Import    6 Tools → General",
                     ),
                 ]
                 .into_iter()
@@ -363,7 +510,11 @@ impl Preview {
         c.link(
             col(row(b, 11, 1), 30, 20),
             Action::Confirm,
-            self.t(("Enter 确认", "Enter OK")),
+            match overlay {
+                Overlay::Profile { rename: false, .. } => self.t(("Enter 导入", "Enter Import")),
+                Overlay::Profile { rename: true, .. } => self.t(("Enter 保存", "Enter Save")),
+                _ => self.t(("Enter 确认", "Enter OK")),
+            },
             true,
         );
     }
@@ -371,7 +522,7 @@ impl Preview {
 
 impl Preview {
     fn dashboard(&self, c: &mut Canvas, r: Rect) {
-        let wide = r.width >= 90 && r.height >= 26;
+        let wide = r.width >= 90 && r.height >= 23;
         let h = r.height;
         let aurora = self.skin == Skin::Aurora;
         let ember = self.skin == Skin::Ember;
@@ -403,8 +554,8 @@ impl Preview {
                     (row(r, 0, 4), l, row(r, 5, h - 16), r2)
                 }
                 Skin::Ember => {
-                    let (l, r2) = split(row(r, 11, h - 11), r.width * 3 / 5, 3);
-                    (row(r, 0, 9), row(l, 0, 9), r2, row(l, 10, h - 21))
+                    let (l, r2) = split(row(r, 10, h - 10), r.width * 3 / 5, 3);
+                    (row(r, 0, 9), row(l, 0, 8), r2, row(l, 8, h - 18))
                 }
             }
         } else {
@@ -499,7 +650,7 @@ impl Preview {
             c.fill(controls, c.p.panel);
         }
         let b = inset(controls, if wide { 2 } else { 1 });
-        let offset = u16::from(wide || compact_split);
+        let offset = u16::from((wide && !ember) || compact_split);
         c.label(b, offset, self.t(("快速控制", "Controls")), accent);
         let step = if b.height >= 12 {
             3
@@ -616,10 +767,12 @@ impl Preview {
             let y = if wide && !stacked { 3 } else { 0 };
             c.label(cell, y, name, color);
             c.right(cell, y, &rate, INK);
+            // 矮窗口优先保留曲线的纵向分辨率。
+            let padding = u16::from(wide && cell.height >= y + 6);
             let graph = row(
                 cell,
-                y + if wide { 2 } else { 1 },
-                cell.height.saturating_sub(y + if wide { 3 } else { 1 }),
+                y + 1 + padding,
+                cell.height.saturating_sub(y + 1 + 2 * padding),
             );
             if graph.is_empty() {
                 continue;
@@ -679,219 +832,6 @@ impl Preview {
             Delay::Unknown => (self.t(("未测", "Untested")).into(), DIM),
         }
     }
-    fn groups(&self, c: &mut Canvas, r: Rect, labels: [Label; 3]) {
-        for (i, label) in labels.into_iter().enumerate() {
-            let active = self.cursor() / self.group_size() == i;
-            let name = self.t(label);
-            let arrow = if !active || self.skin != Skin::Ember {
-                ""
-            } else if self.collapsed {
-                " +"
-            } else {
-                " −"
-            };
-            let w = r.width / 3;
-            c.link(
-                col(r, i as u16 * w, w - 1),
-                Action::Group(i),
-                &format!("{name}{arrow}"),
-                active,
-            );
-        }
-    }
-    fn proxies(&self, c: &mut Canvas, r: Rect) -> usize {
-        let wide = r.width >= 90;
-        let active = &self.nodes[self.active];
-        let index = self.cursor();
-        let ember = self.skin == Skin::Ember;
-        let aurora = self.skin == Skin::Aurora;
-        let accent = c.p.accent;
-        let big = wide && r.height >= 22;
-        let summary = if self.skin == Skin::Obsidian && big {
-            3
-        } else {
-            1
-        };
-        if summary > 1 {
-            c.fill(row(r, 0, summary), c.p.panel);
-        }
-        let b = inset(r, if summary > 1 { 3 } else { 0 });
-        c.hit(row(r, 0, summary), Action::Locate);
-        c.label(
-            b,
-            summary / 2,
-            &format!(
-                "{}   PROXY  →  {}",
-                self.t(("当前出口", "Active exit")),
-                active.name
-            ),
-            INK,
-        );
-        c.right(
-            b,
-            summary / 2,
-            &format!(
-                "{}   ·   {}",
-                self.latency(self.active).0,
-                self.t(("12 个节点", "12 nodes"))
-            ),
-            accent,
-        );
-        let mut list = row(r, summary + 1, r.height);
-        if !ember && b.width >= 70 {
-            c.label(
-                col(b, b.width / 2 - 5, 12),
-                summary / 2,
-                &format!("{:02} / 12", index + 1),
-                DIM,
-            );
-        }
-        if aurora {
-            c.label(list, 0, self.t(("节点", "Node")), DIM);
-            c.label(
-                col(list, 19, 30),
-                0,
-                self.t(("往返延迟   0 – 200 ms", "Round trip   0 – 200 ms")),
-                DIM,
-            );
-            list = row(list, 1, list.height);
-        }
-        if ember {
-            self.groups(
-                c,
-                row(list, 0, 1),
-                [
-                    ("亚太  4", "Asia  4"),
-                    ("欧洲  4", "Europe  4"),
-                    ("美洲  4", "Americas  4"),
-                ],
-            );
-            if self.collapsed {
-                c.label(
-                    list,
-                    3,
-                    self.t(("选择分组展开节点", "Choose a group to show nodes")),
-                    DIM,
-                );
-                return 1;
-            }
-            list = row(list, 2, list.height);
-        }
-        if aurora && big {
-            let (left, info) = split(list, list.width - 36, 3);
-            list = left;
-            let node = &self.nodes[index];
-            c.fill(info, c.p.panel);
-            let detail = inset(info, 3);
-            c.label(detail, 1, self.t(("焦点节点", "Focused node")), accent);
-            c.label(detail, 3, &node.name, INK);
-            c.right(detail, 3, &self.latency(index).0, self.latency(index).1);
-            c.label(detail, 5, &node.kind, DIM);
-            c.right(detail, 5, "UDP", DIM);
-            c.label(
-                detail,
-                8,
-                self.t(("相对当前出口", "Compared with active")),
-                DIM,
-            );
-            let diff = match (node.delay, active.delay) {
-                (Delay::Ms(n), Delay::Ms(m)) => format!("{:+} ms", n as i64 - m as i64),
-                _ => "—".into(),
-            };
-            c.label(detail, 10, &diff, INK);
-            c.link(
-                row(detail, detail.height - 4, 1),
-                Action::Use(index),
-                self.t(("Enter 使用节点", "Enter Use node")),
-                true,
-            );
-            c.link(
-                row(detail, detail.height - 2, 1),
-                Action::Test(index),
-                self.t(("t 重新测速", "t Retest")),
-                false,
-            );
-        }
-        let columns = if aurora || r.width < 78 {
-            1
-        } else if big || ember {
-            2
-        } else {
-            1
-        };
-        let step = if ember {
-            (list.height / (4 / columns as u16)).min(9)
-        } else if aurora {
-            if list.height >= 24 { 2 } else { 1 }
-        } else if big {
-            (list.height / 6).clamp(3, 5)
-        } else {
-            2
-        };
-        let n = (list.height / step) as usize * columns;
-        let start = if ember {
-            index / 4 * 4
-        } else {
-            (index / columns * columns).saturating_sub(n - columns)
-        };
-        let end = if ember {
-            start + 4
-        } else {
-            (start + n).min(self.nodes.len())
-        };
-        c.hits.scroll = list;
-        for i in start..end {
-            let node = &self.nodes[i];
-            let j = i - start;
-            let w = (list.width + 2) / columns as u16;
-            let cell = col(
-                row(
-                    list,
-                    (j / columns) as u16 * step,
-                    step - u16::from(!aurora && step > 2),
-                ),
-                (j % columns) as u16 * w,
-                w - 2,
-            );
-            let focus = i == index;
-            if !aurora && (ember || cell.height >= 3) {
-                c.fill(cell, c.p.panel);
-            }
-
-            let b = inset(cell, 2);
-            let y = cell.height / 2;
-            let title = if ember && cell.height >= 3 { y - 1 } else { y };
-            c.selectable(cell, Action::Use(i), focus, title);
-            c.label(b, title, &node.name, if focus { accent } else { INK });
-            if self.active == i {
-                c.label(col(b, 7, 9), title, self.t(("✓ 生效", "✓ Active")), GOOD);
-            }
-            let (delay, color) = self.latency(i);
-            let target = col(row(b, title, 1), b.width - 9, 9);
-            c.hit(target, Action::Test(i));
-            c.right(target, 0, &delay, color);
-            if ember && cell.height >= 3 {
-                c.label(b, y + 1, &node.kind, DIM);
-                c.right(b, y + 1, "UDP", DIM);
-            } else if aurora {
-                let track = col(b, 17, b.width - 28);
-                let scale = track.width;
-                c.label(track, y, &"─".repeat(scale as usize), rgb(0x405669));
-                if let Delay::Ms(ms) = node.delay {
-                    let len = (ms * scale as u32).div_ceil(200).min(scale.into());
-                    c.label(
-                        track,
-                        y,
-                        &"━".repeat(len as usize),
-                        if ms < 100 { UP } else { DOWN },
-                    );
-                }
-            } else {
-                c.label(col(b, 17, b.width - 27), y, &node.kind, DIM);
-            }
-        }
-        columns
-    }
     fn value(&self, i: usize, v: Option<u16>) -> String {
         let v = v.unwrap_or(FIELDS[i].default);
         if v == 0 {
@@ -900,189 +840,6 @@ impl Preview {
             self.t(("开启", "On")).into()
         } else {
             v.to_string()
-        }
-    }
-    fn general(&self, c: &mut Canvas, r: Rect) {
-        let wide = r.width >= 90 && r.height >= 21;
-        let i = self.cursor();
-        let field = &FIELDS[i];
-        let group = i / 3;
-        let ember = self.skin == Skin::Ember;
-        let aurora = self.skin == Skin::Aurora;
-        let accent = c.p.accent;
-        c.label(
-            r,
-            0,
-            self.t(("常规设置   /   Sample", "General   /   Sample")),
-            INK,
-        );
-        let pending = self
-            .draft
-            .iter()
-            .zip(self.saved)
-            .filter(|(a, b)| **a != *b)
-            .count();
-        let state = if pending == 0 {
-            self.t(("✓ 已应用", "✓ Applied")).into()
-        } else {
-            format!("{pending}  {}", self.t(("待应用", "pending")))
-        };
-        c.right(r, 0, &state, if pending == 0 { GOOD } else { WARN });
-        let body = row(r, 2, r.height);
-        let (mut list, details) = if aurora && wide {
-            split(body, body.width - 42, 3)
-        } else {
-            let h = if wide { 6 } else { 3 };
-            (
-                row(body, 0, body.height - h - 1),
-                row(body, body.height - h, h),
-            )
-        };
-        if ember {
-            let spacing = if list.height >= 12 { 2 } else { 1 };
-            let open_height = if self.collapsed {
-                0
-            } else {
-                list.height - 3 * spacing
-            };
-            for (n, label) in GROUPS.into_iter().enumerate() {
-                let expanded = n == group && !self.collapsed;
-                let y = n as u16 * spacing + if n > group { open_height } else { 0 };
-                let header = row(list, y, 1);
-                c.hit(header, Action::Group(n));
-                let prefix = if expanded { "−" } else { "+" };
-                c.label(
-                    header,
-                    0,
-                    &format!("{prefix}  {}", self.t(label)),
-                    if n == group { accent } else { INK },
-                );
-                let names = [
-                    ("监听与端口", "Listeners"),
-                    ("局域网与解析", "LAN and DNS"),
-                    ("传输与测速", "Transport"),
-                ];
-                c.right(header, 0, self.t(names[n]), DIM);
-            }
-            list = inset(row(list, (group as u16 + 1) * spacing, open_height), 1);
-        } else if !aurora {
-            if wide {
-                let (nav, right) = split(list, 19, 3);
-                c.fill(nav, c.p.panel);
-                for (n, title) in GROUPS.into_iter().enumerate() {
-                    c.link(
-                        row(inset(nav, 1), 2 + n as u16 * 3, 1),
-                        Action::Group(n),
-                        self.t(title),
-                        group == n,
-                    );
-                }
-                list = right;
-            } else {
-                self.groups(c, row(list, 0, 1), GROUPS);
-                list = row(list, 2, list.height);
-            }
-        }
-        if self.collapsed {
-            c.label(
-                details,
-                1,
-                self.t(("Enter 展开当前分组", "Enter to expand group")),
-                DIM,
-            );
-            return;
-        }
-        c.hits.scroll = list;
-        let start = if aurora {
-            i.saturating_sub(list.height as usize - 1)
-        } else {
-            group * 3
-        };
-        let step = if aurora {
-            (list.height / 9).max(1)
-        } else {
-            (list.height / 3).clamp(1, 6)
-        };
-        let end = if aurora {
-            (start + (list.height / step) as usize).min(9)
-        } else {
-            start + 3
-        };
-        for (n, f) in FIELDS.iter().enumerate().take(end).skip(start) {
-            let cell = row(
-                list,
-                (n - start) as u16 * step,
-                step - u16::from(step >= 3 && !aurora),
-            );
-            if !aurora && (ember || cell.height >= 3) {
-                c.fill(cell, c.p.panel);
-            }
-            c.selectable(cell, Action::Edit(n), n == i, cell.height / 2);
-            let line = inset(cell, 2);
-            let y = cell.height / 2;
-            c.label(line, y, self.t(f.label), if i == n { accent } else { INK });
-            let (origin, color) = if self.draft[n] != self.saved[n] {
-                (self.t(("待应用", "Pending")), WARN)
-            } else if self.draft[n].is_none() {
-                (self.t(("继承", "Inherited")), DIM)
-            } else {
-                (self.t(("覆写", "Override")), UP)
-            };
-            c.right(col(line, 0, line.width - 12), y, origin, color);
-            c.right(
-                line,
-                y,
-                &format!("{}  ›", self.value(n, self.draft[n])),
-                INK,
-            );
-            if ember && cell.height >= 3 {
-                c.label(line, y + 1, self.t(f.hint), DIM);
-            }
-        }
-        c.fill(details, c.p.panel);
-        let b = inset(details, 2);
-        let applied = format!(
-            "{}  {}",
-            self.t(("已生效", "Effective")),
-            self.value(i, self.saved[i])
-        );
-        let default = format!("{}  {}", self.t(("订阅", "Profile")), self.value(i, None));
-        if aurora && wide {
-            c.label(b, 1, self.t(field.label), INK);
-            c.label(b, 3, field.key, accent);
-            c.label(b, 5, self.t(field.hint), DIM);
-            c.label(b, 9, &default, DIM);
-            c.label(b, 11, &applied, GOOD);
-            c.link(
-                row(b, b.height - 5, 1),
-                Action::Edit(i),
-                self.t(("Enter 编辑", "Enter Edit")),
-                true,
-            );
-            c.link(
-                row(b, b.height - 3, 1),
-                Action::Reset,
-                self.t(("r 跟随订阅", "r Inherit")),
-                false,
-            );
-        } else {
-            let y = u16::from(wide);
-            c.label(b, y, field.key, accent);
-            c.right(b, y, &applied, GOOD);
-            if ember && step >= 4 {
-                c.label(
-                    b,
-                    y + 1 + y,
-                    self.t((
-                        "仅应用到离线样例，退出后重置",
-                        "Session only. Quitting resets all changes.",
-                    )),
-                    DIM,
-                );
-            } else {
-                c.label(b, y + 1 + y, self.t(field.hint), INK);
-            }
-            c.right(b, y + 2 + y, &default, DIM);
         }
     }
 }

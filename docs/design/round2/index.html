@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>cordtui · 第二轮原型</title>
+<style>
+  :root { color-scheme:dark; font:16px/1.6 system-ui,sans-serif; background:#0e0f12; color:#f4f4fa }
+  body { max-width:1500px; margin:auto; padding:clamp(14px,3vw,44px) }
+  h1 { margin:0; font-size:1.4rem; letter-spacing:.04em }
+  p { color:#b4bbca; margin:.4rem 0 1.2rem }
+  nav,section,header { display:flex; align-items:center; flex-wrap:wrap; gap:12px; justify-content:space-between }
+  section { gap:4px }
+  button { font:inherit; background:none; color:#c5ccdc; border:0; padding:6px 12px; cursor:pointer; border-radius:6px }
+  button:hover { background:#262831 }
+  button[aria-pressed=true] { background:#363452; color:#f1efff }
+  h2 { font-size:1rem; margin:20px 0 8px }
+  img { width:100%; max-width:var(--w); display:block; height:auto; margin:auto }
+  figure { margin:0; min-width:0 }
+  main { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,440px),1fr)); gap:0 18px }
+  main:has(figure:only-child) { max-width:var(--w); margin:auto }
+  footer { margin-top:24px; color:#b4bbca }
+</style>
+<header>
+  <h1>cordtui　/　第二轮原型</h1>
+  <span>UI-5.10　·　待选型</span>
+</header>
+<p>VTE 终端实拍，点击图片查看原尺寸。按 A、B、C 切换方向，1～6 切页，I 看导入，G 看常规，0 同时查看三案。</p>
+<nav aria-label="画面对照">
+  <section aria-label="页面"></section>
+  <section aria-label="终端尺寸"></section>
+  <section aria-label="方向"></section>
+</nav>
+<main></main>
+<footer><a style="color:#b4adff" href="../preview/index.html">第一轮与正式基线</a>　·　✓ 表示正在使用的节点，▸ 表示操作焦点。所有页面共用样例状态，流量图各自缩放。</footer>
+<script>
+const pages = {
+  1:['Dashboard','仪表盘'],2:['Proxies','代理节点'],3:['Profiles','配置管理'],
+  4:['Requests','请求分析'],5:['Traffic','流量统计'],6:['Tools','工具'],
+  i:['Import','导入订阅'],g:['General','常规设置']
+};
+const skins = {a:['Obsidian','#b4adff'],b:['Aurora','#67e3d2'],c:['Ember','#ffaf63']};
+const options = [
+  Object.fromEntries(Object.entries(pages).map(([key, [, title]])=>[key,key.toUpperCase()+' '+title])),
+  {'80x24':'80×24','120x36':'120×36','135x31':'135×31'},
+  {0:'同屏',a:'A',b:'B',c:'C'}
+];
+const selection = ['3','135x31','0'];
+const main = document.querySelector('main');
+function show() {
+  const [page,size,design] = selection;
+  document.querySelectorAll('section').forEach((group,index)=>{
+    for (const btn of group.children) btn.setAttribute('aria-pressed',btn.value === selection[index]);
+  });
+  main.replaceChildren();
+  main.style.setProperty('--w',(parseInt(size,10)*10+2)+'px');
+  for (const [key,[name,color]] of Object.entries(skins)) {
+    if (design!=='0' && design!==key) continue;
+    const figure=document.createElement('figure');
+    const heading=document.createElement('h2');
+    heading.style.color=color;
+    heading.textContent=key.toUpperCase()+'　'+name;
+    const link=document.createElement('a');
+    const image=new Image();
+    image.alt=heading.textContent+' '+pages[page][1]+' '+options[1][size];
+    image.src=size+'/'+name+'-'+pages[page][0]+'.png';
+    link.href=image.src;
+    link.target='_blank';
+    link.append(image);
+    figure.append(heading,link);
+    main.append(figure);
+  }
+}
+document.querySelectorAll('section').forEach((group,index)=>{
+  for(const [key,label] of Object.entries(options[index])) {
+    const button=document.createElement('button');
+    button.textContent=label;
+    button.value=key;
+    button.onclick=()=>{ selection[index]=key; show(); };
+    group.append(button);
+  }
+});
+document.addEventListener('keydown',event=>{
+  if(event.ctrlKey || event.altKey || event.metaKey) return;
+  const key=event.key.toLowerCase();
+  if(Object.hasOwn(pages,key)) selection[0]=key;
+  else if(/^[abc0]$/.test(key)) selection[2]=key;
+  else return;
+  show();
+});
+show();
+</script>
+</html>
