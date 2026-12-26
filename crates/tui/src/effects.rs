@@ -705,6 +705,42 @@ impl EffectExecutor {
                     let _ = tx.send(BackendEvent::BackupRestored(result)).await;
                 });
             }
+            Effect::UpdateProfileMeta { id, patch } => {
+                if let Some(store) = self.profiles.as_ref().map(Arc::clone) {
+                    let tx = self.event_tx.clone();
+                    tokio::spawn(async move {
+                        let result = store.update_profile_meta(&id, patch).await;
+                        let _ = tx.send(BackendEvent::ProfileMetaUpdated(result)).await;
+                    });
+                }
+            }
+            Effect::ReorderProfiles { ordered_ids } => {
+                if let Some(store) = self.profiles.as_ref().map(Arc::clone) {
+                    let tx = self.event_tx.clone();
+                    tokio::spawn(async move {
+                        let result = store.reorder_profiles(&ordered_ids).await;
+                        let _ = tx.send(BackendEvent::ProfilesReordered(result)).await;
+                    });
+                }
+            }
+            Effect::PreviewProfile { id } => {
+                if let Some(store) = self.profiles.as_ref().map(Arc::clone) {
+                    let tx = self.event_tx.clone();
+                    tokio::spawn(async move {
+                        let result = store.preview_profile(&id).await;
+                        let _ = tx.send(BackendEvent::ProfilePreviewLoaded(result)).await;
+                    });
+                }
+            }
+            Effect::ExportProfileYaml { id, path } => {
+                if let Some(store) = self.profiles.as_ref().map(Arc::clone) {
+                    let tx = self.event_tx.clone();
+                    tokio::spawn(async move {
+                        let result = store.export_profile_yaml(&id, &path).await;
+                        let _ = tx.send(BackendEvent::ProfileExported(result)).await;
+                    });
+                }
+            }
         }
     }
 

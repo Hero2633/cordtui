@@ -8,9 +8,10 @@ use cordtui_domain::{
     ConnectionSnapshot, CoreRuntimeInfo, CoreVersion, DaemonSettings, DnsQueryRecord,
     DnsQueryResult, ExitIpInfo, GeneralConfig, GeneralPatch, LogEntry, LogLevel, MemorySample,
     MitmCaInfo, MitmConfig, MitmModuleStatus, MitmScriptRunResult, MitmStatus, MitmTrustCheck,
-    MitmValidationIssue, ProfileEntry, ProfileValidationReport, ProviderCatalog, ProxyCatalog,
-    RestoreStrategy, RuleItem, ServiceProbeResult, StreamEvent, SystemProxyStatus, TailnetStatus,
-    TrafficRange, TrafficSample, TrafficStatsReport, TunnelMode, UiLanguage, ValidationWarning,
+    MitmValidationIssue, ProfileEntry, ProfileExportResult, ProfilePatch, ProfilePreview,
+    ProfileValidationReport, ProviderCatalog, ProxyCatalog, RestoreStrategy, RuleItem,
+    ServiceProbeResult, StreamEvent, SystemProxyStatus, TailnetStatus, TrafficRange, TrafficSample,
+    TrafficStatsReport, TunnelMode, UiLanguage, ValidationWarning,
 };
 
 use crate::hit_map::ScrollRegion;
@@ -157,6 +158,36 @@ pub enum ConfirmAction {
 pub enum ImportField {
     Name,
     Source,
+}
+
+/// 单条配置编辑弹窗焦点字段。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditProfileField {
+    Name,
+    SourceUrl,
+    AutoUpdate,
+    IntervalMinutes,
+    AgeKey,
+}
+
+impl EditProfileField {
+    pub const ALL: [Self; 5] = [
+        Self::Name,
+        Self::SourceUrl,
+        Self::AutoUpdate,
+        Self::IntervalMinutes,
+        Self::AgeKey,
+    ];
+
+    pub fn next(self) -> Self {
+        let idx = Self::ALL.iter().position(|f| *f == self).unwrap_or(0);
+        Self::ALL[(idx + 1) % Self::ALL.len()]
+    }
+
+    pub fn prev(self) -> Self {
+        let idx = Self::ALL.iter().position(|f| *f == self).unwrap_or(0);
+        Self::ALL[(idx + Self::ALL.len() - 1) % Self::ALL.len()]
+    }
 }
 
 /// DNS 查询弹窗焦点字段。
@@ -352,6 +383,29 @@ pub enum ModalState {
     },
     MitmRunScript {
         name: String,
+        error: Option<String>,
+    },
+    EditProfile {
+        id: String,
+        name: String,
+        source_url: String,
+        is_remote: bool,
+        auto_update: Option<bool>,
+        interval_minutes: String,
+        age_key_input: String,
+        has_existing_age_key: bool,
+        clear_age_key: bool,
+        focus: EditProfileField,
+        error: Option<String>,
+    },
+    ProfilePreview {
+        preview: ProfilePreview,
+        scroll: usize,
+    },
+    ExportProfile {
+        id: String,
+        name: String,
+        path: String,
         error: Option<String>,
     },
     DnsQuery {
@@ -692,6 +746,13 @@ pub enum Action {
     ValidateProfileByIndex(usize),
     RequestDeleteSelectedProfile,
     RequestDeleteProfileByIndex(usize),
+    OpenEditProfileModal,
+    SelectEditProfileField(EditProfileField),
+    CycleProfileAutoUpdate,
+    ToggleClearProfileAgeKey,
+    RequestPreviewSelectedProfile,
+    OpenExportProfileModal,
+    MoveProfileOrder(isize),
 
     // Requests 专属
     SetRequestsLeftTab(RequestsLeftTab),
@@ -946,6 +1007,10 @@ pub enum BackendEvent {
         result: Result<BackupInspectReport, BackendError>,
     },
     BackupRestored(Result<BackupRestoreReport, BackendError>),
+    ProfileMetaUpdated(Result<ProfileEntry, BackendError>),
+    ProfilesReordered(Result<Vec<ProfileEntry>, BackendError>),
+    ProfilePreviewLoaded(Result<ProfilePreview, BackendError>),
+    ProfileExported(Result<ProfileExportResult, BackendError>),
 }
 
 /// 状态机归约产生的异步副作用指令，由 `EffectExecutor` 在后台任务执行。
@@ -1057,4 +1122,18 @@ pub enum Effect {
     ExportBackup(BackupExportRequest),
     InspectBackup(std::path::PathBuf),
     RestoreBackup(BackupRestoreRequest),
+    UpdateProfileMeta {
+        id: String,
+        patch: ProfilePatch,
+    },
+    ReorderProfiles {
+        ordered_ids: Vec<String>,
+    },
+    PreviewProfile {
+        id: String,
+    },
+    ExportProfileYaml {
+        id: String,
+        path: std::path::PathBuf,
+    },
 }

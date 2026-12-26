@@ -254,7 +254,7 @@ pub fn bottom_hint(tab: Tab, tools_subpage: ToolsSubpage, lang: UiLanguage) -> &
             "单击切换  点延迟单测  [/] 切组  p 组菜单  v 视图  d 密度  c 卡片  H 隐超时  T 组测"
         }
         (Tab::Profiles, _, UiLanguage::ZhCn) => {
-            "Enter/双击 激活  a 导入  u 更新  U 全部更新  v 校验  d 删除"
+            "Enter 激活  a 导入  e 编辑  p 预览  x 导出  K/J 排序  u 更新  v 校验  d 删除"
         }
         (Tab::Requests, _, UiLanguage::ZhCn) => {
             "h/l 连接与DNS  n DNS查询  s 排序  / 过滤  Space 暂停  x 断开  X 全断"
@@ -298,7 +298,7 @@ pub fn bottom_hint(tab: Tab, tools_subpage: ToolsSubpage, lang: UiLanguage) -> &
             "Click Switch  Click Delay Test  [/] Group  p Picker  v View  d Density  c Card  H HideTO"
         }
         (Tab::Profiles, _, UiLanguage::EnUs) => {
-            "Enter Activate  a Import  u Update  U All  v Validate  d Delete"
+            "Enter Act  a Import  e Edit  p Preview  x Export  K/J Move  u Upd  v Val  d Del"
         }
         (Tab::Requests, _, UiLanguage::EnUs) => {
             "h/l Conn/DNS  n DNS Query  s Sort  / Filter  Space Pause  x Close  X All"

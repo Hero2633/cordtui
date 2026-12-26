@@ -1,15 +1,18 @@
-use std::path::{Path, PathBuf};
+use std::collections::BTreeSet;
+use std::io::ErrorKind;
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use cordtui_domain::{
-    BackendError, BackupExportReport, BackupExportRequest, BackupInspectReport,
-    BackupRestoreRequest, ConfigReloadSource, ProfileEntry, ProfileStore, ProfileValidationReport,
-    SubscriptionUserInfo,
+    AgeKeyPatch, BackendError, BackupExportReport, BackupExportRequest, BackupInspectReport,
+    BackupRestoreRequest, ConfigReloadSource, ProfileEntry, ProfileExportResult, ProfilePatch,
+    ProfilePreview, ProfileStore, ProfileValidationReport, SubscriptionUserInfo,
 };
 use reqwest::Client;
+use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 use tracing::{debug, warn};
 
@@ -28,10 +31,40 @@ use crate::validator::run_concord_validate;
 
 const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_SUBSCRIPTION_BYTES: usize = 32 * 1024 * 1024;
+const MAX_PREVIEW_BYTES: usize = 256 * 1024;
+const MAX_AUTO_UPDATE_MINUTES: u32 = 43_200;
 /// 部分订阅面板按 Clash Meta User-Agent 返回 YAML 配置，默认携带兼容标识。
 const DEFAULT_SUBSCRIPTION_USER_AGENT: &str =
     concat!("clash.meta/1.18.0 cordtui/", env!("CARGO_PKG_VERSION"));
 static ID_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// 磁盘 `profiles.json` 私有记录结构：将可选 `age_key` 仅保留在 `0600`/`0660` 落盘文件中，
+/// 转换为领域 `ProfileEntry` 时自动剥离明文，仅暴露 `has_age_key`。
+#[derive(Clone, Serialize, Deserialize)]
+struct StoredProfileRecord {
+    #[serde(flatten)]
+    entry: ProfileEntry,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    age_key: Option<String>,
+}
+
+impl StoredProfileRecord {
+    fn from_entry(mut entry: ProfileEntry, age_key: Option<String>) -> Self {
+        entry.has_age_key = age_key.as_deref().is_some_and(|k| !k.is_empty());
+        Self { entry, age_key }
+    }
+
+    fn into_public(mut self) -> ProfileEntry {
+        self.entry.has_age_key = self.age_key.as_deref().is_some_and(|k| !k.is_empty());
+        self.entry
+    }
+
+    fn to_public(&self) -> ProfileEntry {
+        let mut out = self.entry.clone();
+        out.has_age_key = self.age_key.as_deref().is_some_and(|k| !k.is_empty());
+        out
+    }
+}
 
 /// `FileProfileStore` 运行配置（宿主托管模式，始终剥离订阅中的外部控制器配置）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -195,24 +228,24 @@ impl FileProfileStore {
         Ok(self.paths().sources_dir().join(format!("{id}.yaml")))
     }
 
-    async fn read_index_unlocked(&self) -> Result<Vec<ProfileEntry>, ProfileStoreError> {
+    async fn read_records_unlocked(&self) -> Result<Vec<StoredProfileRecord>, ProfileStoreError> {
         let config_dir = self.paths().config_dir.clone();
         let index_path = self.paths().profiles_index_path();
-        tokio::task::spawn_blocking(move || read_index_sync(&config_dir, &index_path))
+        tokio::task::spawn_blocking(move || read_records_sync(&config_dir, &index_path))
             .await
             .map_err(|err| ProfileStoreError::Json {
                 message: format!("index read task panicked: {err}"),
             })?
     }
 
-    async fn write_index_unlocked(
+    async fn write_records_unlocked(
         &self,
-        entries: &[ProfileEntry],
+        records: &[StoredProfileRecord],
     ) -> Result<(), ProfileStoreError> {
         let config_dir = self.paths().config_dir.clone();
         let index_path = self.paths().profiles_index_path();
         let payload =
-            serde_json::to_vec_pretty(entries).map_err(|err| ProfileStoreError::Json {
+            serde_json::to_vec_pretty(records).map_err(|err| ProfileStoreError::Json {
                 message: err.to_string(),
             })?;
         tokio::task::spawn_blocking(move || {
@@ -222,6 +255,15 @@ impl FileProfileStore {
         .map_err(|err| ProfileStoreError::Json {
             message: format!("index write task panicked: {err}"),
         })?
+    }
+
+    async fn read_index_unlocked(&self) -> Result<Vec<ProfileEntry>, ProfileStoreError> {
+        Ok(self
+            .read_records_unlocked()
+            .await?
+            .into_iter()
+            .map(StoredProfileRecord::into_public)
+            .collect())
     }
 
     async fn fetch_subscription(
@@ -358,8 +400,13 @@ impl ProfileStore for FileProfileStore {
         let downloaded = self.fetch_subscription(trimmed_url).await?;
 
         let _guard = self.inner.io_lock.lock().await;
-        let mut entries = self.read_index_unlocked().await?;
-        let id = allocate_profile_id(&trimmed_name, &entries, &self.paths().sources_dir());
+        let mut records = self.read_records_unlocked().await?;
+        let entries_snapshot: Vec<ProfileEntry> = records.iter().map(|r| r.to_public()).collect();
+        let id = allocate_profile_id(
+            &trimmed_name,
+            &entries_snapshot,
+            &self.paths().sources_dir(),
+        );
         let source_path = self.source_path(&id)?;
         let state_dir = self.paths().state_dir.clone();
         let body_bytes = downloaded.body.into_bytes();
@@ -381,9 +428,12 @@ impl ProfileStore for FileProfileStore {
             updated_at_rfc3339: Some(now_rfc3339_utc()),
             active: false,
             subscription_info: downloaded.userinfo,
+            auto_update: None,
+            auto_update_interval_minutes: None,
+            has_age_key: false,
         };
-        entries.push(entry.clone());
-        if let Err(err) = self.write_index_unlocked(&entries).await {
+        records.push(StoredProfileRecord::from_entry(entry.clone(), None));
+        if let Err(err) = self.write_records_unlocked(&records).await {
             let _ = tokio::task::spawn_blocking(move || {
                 remove_file_no_symlink(&cleanup_root, &cleanup_path)
             })
@@ -413,8 +463,13 @@ impl ProfileStore for FileProfileStore {
         })??;
 
         let _guard = self.inner.io_lock.lock().await;
-        let mut entries = self.read_index_unlocked().await?;
-        let id = allocate_profile_id(&trimmed_name, &entries, &self.paths().sources_dir());
+        let mut records = self.read_records_unlocked().await?;
+        let entries_snapshot: Vec<ProfileEntry> = records.iter().map(|r| r.to_public()).collect();
+        let id = allocate_profile_id(
+            &trimmed_name,
+            &entries_snapshot,
+            &self.paths().sources_dir(),
+        );
         let source_path = self.source_path(&id)?;
         let state_dir = self.paths().state_dir.clone();
         let body_bytes = content.into_bytes();
@@ -436,9 +491,12 @@ impl ProfileStore for FileProfileStore {
             updated_at_rfc3339: Some(now_rfc3339_utc()),
             active: false,
             subscription_info: None,
+            auto_update: None,
+            auto_update_interval_minutes: None,
+            has_age_key: false,
         };
-        entries.push(entry.clone());
-        if let Err(err) = self.write_index_unlocked(&entries).await {
+        records.push(StoredProfileRecord::from_entry(entry.clone(), None));
+        if let Err(err) = self.write_records_unlocked(&records).await {
             let _ = tokio::task::spawn_blocking(move || {
                 remove_file_no_symlink(&cleanup_root, &cleanup_path)
             })
@@ -469,8 +527,8 @@ impl ProfileStore for FileProfileStore {
         let downloaded = self.fetch_subscription(&url).await?;
 
         let _guard = self.inner.io_lock.lock().await;
-        let mut entries = self.read_index_unlocked().await?;
-        let Some(pos) = entries.iter().position(|entry| entry.id == id) else {
+        let mut records = self.read_records_unlocked().await?;
+        let Some(pos) = records.iter().position(|rec| rec.entry.id == id) else {
             return Err(ProfileStoreError::NotFound { id: id.to_owned() }.into());
         };
 
@@ -486,13 +544,13 @@ impl ProfileStore for FileProfileStore {
             message: format!("source update task panicked: {err}"),
         })??;
 
-        let entry = &mut entries[pos];
-        entry.updated_at_rfc3339 = Some(now_rfc3339_utc());
+        let rec = &mut records[pos];
+        rec.entry.updated_at_rfc3339 = Some(now_rfc3339_utc());
         if downloaded.userinfo.is_some() {
-            entry.subscription_info = downloaded.userinfo;
+            rec.entry.subscription_info = downloaded.userinfo;
         }
-        let updated = entry.clone();
-        self.write_index_unlocked(&entries).await?;
+        let updated = rec.to_public();
+        self.write_records_unlocked(&records).await?;
         debug!(profile_id = %updated.id, "updated remote subscription profile");
         Ok(updated)
     }
@@ -500,8 +558,8 @@ impl ProfileStore for FileProfileStore {
     async fn delete_profile(&self, id: &str) -> Result<(), BackendError> {
         validate_profile_id(id)?;
         let _guard = self.inner.io_lock.lock().await;
-        let mut entries = self.read_index_unlocked().await?;
-        let Some(pos) = entries.iter().position(|entry| entry.id == id) else {
+        let mut records = self.read_records_unlocked().await?;
+        let Some(pos) = records.iter().position(|rec| rec.entry.id == id) else {
             return Err(ProfileStoreError::NotFound { id: id.to_owned() }.into());
         };
 
@@ -513,8 +571,8 @@ impl ProfileStore for FileProfileStore {
                 message: format!("source delete task panicked: {err}"),
             })??;
 
-        entries.remove(pos);
-        self.write_index_unlocked(&entries).await?;
+        records.remove(pos);
+        self.write_records_unlocked(&records).await?;
         debug!(profile_id = %id, "deleted profile");
         Ok(())
     }
@@ -554,8 +612,8 @@ impl ProfileStore for FileProfileStore {
     ) -> Result<(ConfigReloadSource, ProfileValidationReport), BackendError> {
         validate_profile_id(id)?;
         let _guard = self.inner.io_lock.lock().await;
-        let mut entries = self.read_index_unlocked().await?;
-        if !entries.iter().any(|entry| entry.id == id) {
+        let mut records = self.read_records_unlocked().await?;
+        if !records.iter().any(|rec| rec.entry.id == id) {
             return Err(ProfileStoreError::NotFound { id: id.to_owned() }.into());
         }
 
@@ -594,10 +652,10 @@ impl ProfileStore for FileProfileStore {
 
                 match persist_res {
                     Ok(()) => {
-                        for entry in &mut entries {
-                            entry.active = entry.id == id;
+                        for rec in &mut records {
+                            rec.entry.active = rec.entry.id == id;
                         }
-                        self.write_index_unlocked(&entries).await?;
+                        self.write_records_unlocked(&records).await?;
                         Ok((
                             ConfigReloadSource::Path(self.paths().active_config_path.clone()),
                             report,
@@ -645,12 +703,200 @@ impl ProfileStore for FileProfileStore {
             Err(err) => Err(err.into()),
         }
     }
+
+    async fn update_profile_meta(
+        &self,
+        id: &str,
+        patch: ProfilePatch,
+    ) -> Result<ProfileEntry, BackendError> {
+        validate_profile_id(id)?;
+        let _guard = self.inner.io_lock.lock().await;
+        let mut records = self.read_records_unlocked().await?;
+        let Some(pos) = records.iter().position(|rec| rec.entry.id == id) else {
+            return Err(ProfileStoreError::NotFound { id: id.to_owned() }.into());
+        };
+
+        let rec = &mut records[pos];
+        if let Some(name) = patch.name {
+            rec.entry.name = validate_profile_name(&name)?;
+        }
+        if let Some(url) = patch.source_url {
+            let trimmed = url.trim();
+            validate_remote_url(trimmed)?;
+            rec.entry.source_url = Some(trimmed.to_owned());
+        }
+        if let Some(auto) = patch.auto_update {
+            rec.entry.auto_update = auto;
+        }
+        if let Some(mins) = patch.auto_update_interval_minutes {
+            if let Some(m) = mins
+                && (m == 0 || m > MAX_AUTO_UPDATE_MINUTES)
+            {
+                return Err(ProfileStoreError::InvalidInput {
+                    message: format!(
+                        "auto_update_interval_minutes must be in 1..={MAX_AUTO_UPDATE_MINUTES}"
+                    ),
+                }
+                .into());
+            }
+            rec.entry.auto_update_interval_minutes = mins;
+        }
+        match patch.age_key {
+            AgeKeyPatch::Keep => {}
+            AgeKeyPatch::Clear => rec.age_key = None,
+            AgeKeyPatch::Set(raw_key) => {
+                let trimmed = raw_key.trim();
+                if trimmed.is_empty() {
+                    rec.age_key = None;
+                } else {
+                    if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+                        return Err(ProfileStoreError::InvalidInput {
+                            message:
+                                "Age private key must not contain whitespace or control characters"
+                                    .into(),
+                        }
+                        .into());
+                    }
+                    rec.age_key = Some(trimmed.to_owned());
+                }
+            }
+        }
+        rec.entry.has_age_key = rec.age_key.as_deref().is_some_and(|k| !k.is_empty());
+        let updated = rec.to_public();
+        self.write_records_unlocked(&records).await?;
+        debug!(profile_id = %updated.id, has_age_key = updated.has_age_key, "updated profile metadata");
+        Ok(updated)
+    }
+
+    async fn reorder_profiles(
+        &self,
+        ordered_ids: &[String],
+    ) -> Result<Vec<ProfileEntry>, BackendError> {
+        let _guard = self.inner.io_lock.lock().await;
+        let records = self.read_records_unlocked().await?;
+        if ordered_ids.len() != records.len() {
+            return Err(ProfileStoreError::InvalidInput {
+                message: format!(
+                    "ordered_ids length ({}) does not match stored profiles count ({})",
+                    ordered_ids.len(),
+                    records.len()
+                ),
+            }
+            .into());
+        }
+
+        let mut seen = BTreeSet::new();
+        let mut reordered = Vec::with_capacity(records.len());
+        for id in ordered_ids {
+            validate_profile_id(id)?;
+            if !seen.insert(id.as_str()) {
+                return Err(ProfileStoreError::InvalidInput {
+                    message: format!("duplicate profile id '{id}' in reorder request"),
+                }
+                .into());
+            }
+            let Some(rec) = records.iter().find(|r| r.entry.id == *id) else {
+                return Err(ProfileStoreError::NotFound { id: id.clone() }.into());
+            };
+            reordered.push(rec.clone());
+        }
+
+        self.write_records_unlocked(&reordered).await?;
+        Ok(reordered
+            .into_iter()
+            .map(StoredProfileRecord::into_public)
+            .collect())
+    }
+
+    async fn preview_profile(&self, id: &str) -> Result<ProfilePreview, BackendError> {
+        validate_profile_id(id)?;
+        let _guard = self.inner.io_lock.lock().await;
+        let records = self.read_records_unlocked().await?;
+        let Some(rec) = records.iter().find(|r| r.entry.id == id) else {
+            return Err(ProfileStoreError::NotFound { id: id.to_owned() }.into());
+        };
+        let name = rec.entry.name.clone();
+        let merged = self.render_merged_yaml(id).await?;
+        let byte_len = merged.len();
+        let line_count = merged.lines().count();
+        let (preview_text, truncated) = if byte_len > MAX_PREVIEW_BYTES {
+            let mut end = MAX_PREVIEW_BYTES;
+            while end > 0 && !merged.is_char_boundary(end) {
+                end -= 1;
+            }
+            (merged[..end].to_owned(), true)
+        } else {
+            (merged, false)
+        };
+
+        Ok(ProfilePreview {
+            id: id.to_owned(),
+            name,
+            merged_yaml: preview_text,
+            line_count,
+            byte_len,
+            truncated,
+        })
+    }
+
+    async fn export_profile_yaml(
+        &self,
+        id: &str,
+        dest_path: &Path,
+    ) -> Result<ProfileExportResult, BackendError> {
+        validate_profile_id(id)?;
+        if dest_path.as_os_str().is_empty() {
+            return Err(ProfileStoreError::InvalidInput {
+                message: "export path must not be empty".into(),
+            }
+            .into());
+        }
+        if dest_path
+            .components()
+            .any(|c| matches!(c, Component::ParentDir))
+        {
+            return Err(ProfileStoreError::InvalidInput {
+                message: format!(
+                    "export path '{}' must not contain '..'",
+                    dest_path.display()
+                ),
+            }
+            .into());
+        }
+
+        let _guard = self.inner.io_lock.lock().await;
+        let records = self.read_records_unlocked().await?;
+        let Some(rec) = records.iter().find(|r| r.entry.id == id) else {
+            return Err(ProfileStoreError::NotFound { id: id.to_owned() }.into());
+        };
+        let name = rec.entry.name.clone();
+        let merged = self.render_merged_yaml(id).await?;
+        let byte_len = merged.len();
+        let sha256 = compute_sha256_hex(merged.as_bytes());
+        let target = dest_path.to_path_buf();
+        let bytes = merged.into_bytes();
+
+        tokio::task::spawn_blocking(move || write_private_export_file(&target, &bytes))
+            .await
+            .map_err(|err| ProfileStoreError::Io {
+                path: None,
+                source: std::io::Error::other(format!("profile export task panicked: {err}")),
+            })??;
+
+        Ok(ProfileExportResult {
+            id: id.to_owned(),
+            name,
+            path: dest_path.to_path_buf(),
+            byte_len,
+            sha256,
+        })
+    }
 }
 
-fn read_index_sync(
+fn read_records_sync(
     config_dir: &Path,
     index_path: &Path,
-) -> Result<Vec<ProfileEntry>, ProfileStoreError> {
+) -> Result<Vec<StoredProfileRecord>, ProfileStoreError> {
     reject_if_symlink(config_dir)?;
     let Some(raw) = read_optional_string_no_symlink(config_dir, index_path)? else {
         return Ok(Vec::new());
@@ -661,6 +907,63 @@ fn read_index_sync(
     serde_json::from_str(&raw).map_err(|err| ProfileStoreError::Json {
         message: format!("failed to parse '{}': {err}", index_path.display()),
     })
+}
+
+fn write_private_export_file(target: &Path, bytes: &[u8]) -> Result<(), ProfileStoreError> {
+    let parent = target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    reject_if_symlink(parent)?;
+    match std::fs::symlink_metadata(parent) {
+        Ok(meta) if !meta.is_dir() => {
+            return Err(ProfileStoreError::InvalidInput {
+                message: format!("export parent '{}' is not a directory", parent.display()),
+            });
+        }
+        Ok(_) => {}
+        Err(err) if err.kind() == ErrorKind::NotFound => {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                let mut builder = std::fs::DirBuilder::new();
+                builder.recursive(true).mode(0o700);
+                builder
+                    .create(parent)
+                    .map_err(|io_err| ProfileStoreError::from_io(parent, io_err))?;
+            }
+            #[cfg(not(unix))]
+            {
+                std::fs::create_dir_all(parent)
+                    .map_err(|io_err| ProfileStoreError::from_io(parent, io_err))?;
+            }
+            reject_if_symlink(parent)?;
+        }
+        Err(err) => return Err(ProfileStoreError::from_io(parent, err)),
+    }
+
+    match std::fs::symlink_metadata(target) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(ProfileStoreError::SymlinkRejected {
+                path: target.to_path_buf(),
+            });
+        }
+        Ok(meta) if meta.is_dir() => {
+            return Err(ProfileStoreError::InvalidInput {
+                message: format!("export target '{}' is a directory", target.display()),
+            });
+        }
+        Ok(_) => {}
+        Err(err) if err.kind() == ErrorKind::NotFound => {}
+        Err(err) => return Err(ProfileStoreError::from_io(target, err)),
+    }
+
+    let prefix = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("profile");
+    let guard = TempFileGuard::create_private_in(parent, prefix, bytes)?;
+    guard.persist_to(target)
 }
 
 fn validate_profile_name(name: &str) -> Result<String, ProfileStoreError> {

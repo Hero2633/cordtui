@@ -6,22 +6,22 @@ use std::path::PathBuf;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use cordtui_domain::{
-    BackendCapabilities, BackupExportRequest, BackupRestoreRequest, BackupScope, CaptureOverview,
-    ConfigReloadSource, ConnectionItem, ConnectionSnapshot, ConnectionSortField, CoreRuntimeInfo,
-    CoreVersion, DaemonSettings, DnsQueryRecord, ExitIpInfo, GeneralConfig, GeneralPatch, LogEntry,
-    LogLevel, MemorySample, MitmConfig, MitmModuleStatus, MitmScriptRunResult, MitmStatus,
-    MitmTrustCheck, MitmValidationIssue, ProfileEntry, ProviderCatalog, ProviderItem, ProxyCatalog,
-    ProxyMemberView, ProxySortOrder, RestoreStrategy, RuleItem, ServiceProbeResult, StreamEvent,
-    SystemProxyStatus, TailnetStatus, TrafficRange, TrafficSample, TrafficStatsReport, TunPatch,
-    TunnelMode, UiLanguage,
+    AgeKeyPatch, BackendCapabilities, BackupExportRequest, BackupRestoreRequest, BackupScope,
+    CaptureOverview, ConfigReloadSource, ConnectionItem, ConnectionSnapshot, ConnectionSortField,
+    CoreRuntimeInfo, CoreVersion, DaemonSettings, DnsQueryRecord, ExitIpInfo, GeneralConfig,
+    GeneralPatch, LogEntry, LogLevel, MemorySample, MitmConfig, MitmModuleStatus,
+    MitmScriptRunResult, MitmStatus, MitmTrustCheck, MitmValidationIssue, ProfileEntry,
+    ProfilePatch, ProviderCatalog, ProviderItem, ProxyCatalog, ProxyMemberView, ProxySortOrder,
+    RestoreStrategy, RuleItem, ServiceProbeResult, StreamEvent, SystemProxyStatus, TailnetStatus,
+    TrafficRange, TrafficSample, TrafficStatsReport, TunPatch, TunnelMode, UiLanguage,
 };
 
 use crate::TuiConfig;
 use crate::action::{
     Action, BackendEvent, BackupExportField, BackupRestoreField, BackupScopeTarget, COMMAND_SPECS,
-    CommandId, CommandSpec, ConfirmAction, DashboardActivityTab, DnsQueryField, Effect,
-    ImportField, ModalState, ProxiesLayout, ProxiesViewMode, ProxyCardSize, RequestsLeftTab,
-    ResourcesTab, Tab, ToolsSubpage,
+    CommandId, CommandSpec, ConfirmAction, DashboardActivityTab, DnsQueryField, EditProfileField,
+    Effect, ImportField, ModalState, ProxiesLayout, ProxiesViewMode, ProxyCardSize,
+    RequestsLeftTab, ResourcesTab, Tab, ToolsSubpage,
 };
 use crate::hit_map::ScrollRegion;
 use crate::i18n::{self, t};
@@ -737,6 +737,8 @@ impl AppState {
                     | ModalState::DnsQuery { .. }
                     | ModalState::BackupExport { .. }
                     | ModalState::BackupRestore { .. }
+                    | ModalState::EditProfile { .. }
+                    | ModalState::ExportProfile { .. }
             );
         }
         self.is_searching()
@@ -1070,6 +1072,9 @@ impl AppState {
                             *focus = focus.next();
                         }
                         ModalState::BackupRestore { focus, .. } => {
+                            *focus = focus.next();
+                        }
+                        ModalState::EditProfile { focus, .. } => {
                             *focus = focus.next();
                         }
                         _ => {}
@@ -1425,6 +1430,103 @@ impl AppState {
                     self.profiles.selected = index;
                     self.trigger_request_delete_selected_profile();
                 }
+            }
+            Action::OpenEditProfileModal => {
+                if !self.profiles.store_available {
+                    self.status = Some(StatusMessage::warning(t(
+                        lang,
+                        "未配置本地 ProfileStore（只读模式）",
+                        "ProfileStore is not configured (read-only mode)",
+                    )));
+                } else if let Some(entry) = self.profiles.selected_entry() {
+                    let interval_minutes = entry
+                        .auto_update_interval_minutes
+                        .map(|m| m.to_string())
+                        .unwrap_or_default();
+                    self.modal = Some(ModalState::EditProfile {
+                        id: entry.id.clone(),
+                        name: entry.name.clone(),
+                        source_url: entry.source_url.clone().unwrap_or_default(),
+                        is_remote: entry.source_url.is_some(),
+                        auto_update: entry.auto_update,
+                        interval_minutes,
+                        age_key_input: String::new(),
+                        has_existing_age_key: entry.has_age_key,
+                        clear_age_key: false,
+                        focus: EditProfileField::Name,
+                        error: None,
+                    });
+                }
+            }
+            Action::SelectEditProfileField(field) => {
+                if let Some(ModalState::EditProfile { focus, .. }) = &mut self.modal {
+                    *focus = field;
+                }
+            }
+            Action::CycleProfileAutoUpdate => {
+                if let Some(ModalState::EditProfile {
+                    auto_update, error, ..
+                }) = &mut self.modal
+                {
+                    *auto_update = match *auto_update {
+                        None => Some(true),
+                        Some(true) => Some(false),
+                        Some(false) => None,
+                    };
+                    *error = None;
+                }
+            }
+            Action::ToggleClearProfileAgeKey => {
+                if let Some(ModalState::EditProfile {
+                    clear_age_key,
+                    age_key_input,
+                    error,
+                    ..
+                }) = &mut self.modal
+                {
+                    *clear_age_key = !*clear_age_key;
+                    if *clear_age_key {
+                        age_key_input.clear();
+                    }
+                    *error = None;
+                }
+            }
+            Action::RequestPreviewSelectedProfile => {
+                if !self.profiles.store_available {
+                    self.status = Some(StatusMessage::warning(t(
+                        lang,
+                        "未配置本地 ProfileStore（只读模式）",
+                        "ProfileStore is not configured (read-only mode)",
+                    )));
+                } else if let Some(entry) = self.profiles.selected_entry() {
+                    let id = entry.id.clone();
+                    let name = entry.name.clone();
+                    self.status = Some(StatusMessage::info(match lang {
+                        UiLanguage::ZhCn => format!("正在加载配置 {name} 预览..."),
+                        UiLanguage::EnUs => format!("Loading preview for {name}..."),
+                    }));
+                    effects.push(Effect::PreviewProfile { id });
+                }
+            }
+            Action::OpenExportProfileModal => {
+                if !self.profiles.store_available {
+                    self.status = Some(StatusMessage::warning(t(
+                        lang,
+                        "未配置本地 ProfileStore（只读模式）",
+                        "ProfileStore is not configured (read-only mode)",
+                    )));
+                } else if let Some(entry) = self.profiles.selected_entry() {
+                    let default_path = format!("/var/lib/cordtui/exports/{}.yaml", entry.id);
+                    self.modal = Some(ModalState::ExportProfile {
+                        id: entry.id.clone(),
+                        name: entry.name.clone(),
+                        path: default_path,
+                        error: None,
+                    });
+                }
+            }
+            Action::MoveProfileOrder(delta) => {
+                self.move_selected_profile_order(delta, &mut effects);
             }
             Action::SetRequestsLeftTab(tab) => {
                 self.requests.left_tab = tab;
@@ -2265,14 +2367,35 @@ impl AppState {
                 "ProfileStore is not configured (read-only mode)",
             )));
         } else if let Some(entry) = self.profiles.selected_entry() {
+            let mut msg = match lang {
+                UiLanguage::ZhCn => format!("确认删除配置 '{}' ({})？", entry.name, entry.id),
+                UiLanguage::EnUs => format!("Delete profile '{}' ({})?", entry.name, entry.id),
+            };
+            if entry.active {
+                msg.push_str(match lang {
+                    UiLanguage::ZhCn => {
+                        "\n[!] 该配置当前处于激活状态，删除后运行中内核将保持旧配置直至激活其他配置。"
+                    }
+                    UiLanguage::EnUs => {
+                        "\n[!] This profile is currently active; core keeps the running config until another is activated."
+                    }
+                });
+            }
+            let proxy_prov = self.tools.providers.proxies.len();
+            let rule_prov = self.tools.providers.rules.len();
+            if entry.active && (proxy_prov > 0 || rule_prov > 0) {
+                msg.push_str(&match lang {
+                    UiLanguage::ZhCn => format!(
+                        "\n[!] 当前运行配置引用了 {proxy_prov} 个代理集 / {rule_prov} 个规则集，请确认无误。"
+                    ),
+                    UiLanguage::EnUs => format!(
+                        "\n[!] Active runtime references {proxy_prov} proxy / {rule_prov} rule provider(s)."
+                    ),
+                });
+            }
             self.modal = Some(ModalState::Confirm {
                 title: t(lang, "删除配置", "Delete Profile").into(),
-                message: match lang {
-                    UiLanguage::ZhCn => format!("确认删除配置 '{}' ({})？", entry.name, entry.id),
-                    UiLanguage::EnUs => {
-                        format!("Delete profile '{}' ({})?", entry.name, entry.id)
-                    }
-                },
+                message: msg,
                 action: ConfirmAction::DeleteProfile {
                     id: entry.id.clone(),
                     name: entry.name.clone(),
@@ -2280,6 +2403,43 @@ impl AppState {
                 focus_confirm: false,
             });
         }
+    }
+
+    fn move_selected_profile_order(&mut self, delta: isize, effects: &mut Vec<Effect>) {
+        let lang = self.language;
+        if !self.profiles.store_available {
+            return;
+        }
+        if !self.profiles.search_query.trim().is_empty() {
+            self.status = Some(StatusMessage::warning(t(
+                lang,
+                "搜索过滤中暂不支持调整顺序，请先清除过滤",
+                "Clear search filter before reordering profiles",
+            )));
+            return;
+        }
+        let len = self.profiles.entries.len();
+        if len < 2 {
+            return;
+        }
+        let cur = self.profiles.selected.min(len - 1);
+        let target = if delta < 0 {
+            if cur == 0 {
+                return;
+            }
+            cur - 1
+        } else {
+            if cur + 1 >= len {
+                return;
+            }
+            cur + 1
+        };
+        let mut ordered_ids: Vec<String> =
+            self.profiles.entries.iter().map(|e| e.id.clone()).collect();
+        ordered_ids.swap(cur, target);
+        self.profiles.entries.swap(cur, target);
+        self.profiles.selected = target;
+        effects.push(Effect::ReorderProfiles { ordered_ids });
     }
 
     /// 消费后台任务与 WebSocket 流事件，更新状态并按需触发后续副作用。
@@ -3536,6 +3696,90 @@ impl AppState {
                     }
                 }
             },
+            BackendEvent::ProfileMetaUpdated(result) => match result {
+                Ok(entry) => {
+                    if let Some(slot) = self
+                        .profiles
+                        .entries
+                        .iter_mut()
+                        .find(|item| item.id == entry.id)
+                    {
+                        *slot = entry.clone();
+                    }
+                    self.modal = None;
+                    self.status = Some(StatusMessage::success(match lang {
+                        UiLanguage::ZhCn => format!("已保存配置 '{}' 的元数据", entry.name),
+                        UiLanguage::EnUs => format!("Saved metadata for '{}'", entry.name),
+                    }));
+                }
+                Err(err) => {
+                    let msg = match lang {
+                        UiLanguage::ZhCn => format!("保存配置元数据失败：{err}"),
+                        UiLanguage::EnUs => format!("Failed to save profile metadata: {err}"),
+                    };
+                    self.status = Some(StatusMessage::error(msg.clone()));
+                    if let Some(ModalState::EditProfile { error, .. }) = &mut self.modal {
+                        *error = Some(msg);
+                    }
+                }
+            },
+            BackendEvent::ProfilesReordered(result) => match result {
+                Ok(entries) => {
+                    self.profiles.entries = entries;
+                    self.profiles.clamp_selection();
+                    self.status = Some(StatusMessage::success(t(
+                        lang,
+                        "配置顺序已保存",
+                        "Profile order saved",
+                    )));
+                }
+                Err(err) => {
+                    self.status = Some(StatusMessage::error(match lang {
+                        UiLanguage::ZhCn => format!("保存配置顺序失败：{err}"),
+                        UiLanguage::EnUs => format!("Failed to save profile order: {err}"),
+                    }));
+                    effects.push(Effect::RefreshTab(Tab::Profiles));
+                }
+            },
+            BackendEvent::ProfilePreviewLoaded(result) => match result {
+                Ok(preview) => {
+                    self.modal = Some(ModalState::ProfilePreview { preview, scroll: 0 });
+                }
+                Err(err) => {
+                    self.status = Some(StatusMessage::error(match lang {
+                        UiLanguage::ZhCn => format!("加载配置预览失败：{err}"),
+                        UiLanguage::EnUs => format!("Failed to load profile preview: {err}"),
+                    }));
+                }
+            },
+            BackendEvent::ProfileExported(result) => match result {
+                Ok(exported) => {
+                    let sha_short: String = exported.sha256.chars().take(12).collect();
+                    self.modal = None;
+                    self.status = Some(StatusMessage::success(match lang {
+                        UiLanguage::ZhCn => format!(
+                            "已导出 '{}' 至 {} (sha256:{sha_short}...)",
+                            exported.name,
+                            exported.path.display()
+                        ),
+                        UiLanguage::EnUs => format!(
+                            "Exported '{}' to {} (sha256:{sha_short}...)",
+                            exported.name,
+                            exported.path.display()
+                        ),
+                    }));
+                }
+                Err(err) => {
+                    let msg = match lang {
+                        UiLanguage::ZhCn => format!("导出配置 YAML 失败：{err}"),
+                        UiLanguage::EnUs => format!("Failed to export profile YAML: {err}"),
+                    };
+                    self.status = Some(StatusMessage::error(msg.clone()));
+                    if let Some(ModalState::ExportProfile { error, .. }) = &mut self.modal {
+                        *error = Some(msg);
+                    }
+                }
+            },
         }
         effects
     }
@@ -3752,6 +3996,38 @@ impl AppState {
                     buf.push(ch);
                     *error = None;
                 }
+                ModalState::EditProfile {
+                    name,
+                    source_url,
+                    interval_minutes,
+                    age_key_input,
+                    clear_age_key,
+                    focus,
+                    error,
+                    ..
+                } => {
+                    *error = None;
+                    match focus {
+                        EditProfileField::Name => name.push(ch),
+                        EditProfileField::SourceUrl => source_url.push(ch),
+                        EditProfileField::IntervalMinutes => {
+                            if ch.is_ascii_digit() && interval_minutes.len() < 5 {
+                                interval_minutes.push(ch);
+                            }
+                        }
+                        EditProfileField::AgeKey => {
+                            if !ch.is_whitespace() && !ch.is_control() {
+                                age_key_input.push(ch);
+                                *clear_age_key = false;
+                            }
+                        }
+                        EditProfileField::AutoUpdate => {}
+                    }
+                }
+                ModalState::ExportProfile { path, error, .. } => {
+                    path.push(ch);
+                    *error = None;
+                }
                 _ => {}
             }
             return;
@@ -3830,6 +4106,36 @@ impl AppState {
                     *inspect = None;
                     *error = None;
                 }
+                ModalState::EditProfile {
+                    name,
+                    source_url,
+                    interval_minutes,
+                    age_key_input,
+                    focus,
+                    error,
+                    ..
+                } => {
+                    *error = None;
+                    match focus {
+                        EditProfileField::Name => {
+                            name.pop();
+                        }
+                        EditProfileField::SourceUrl => {
+                            source_url.pop();
+                        }
+                        EditProfileField::IntervalMinutes => {
+                            interval_minutes.pop();
+                        }
+                        EditProfileField::AgeKey => {
+                            age_key_input.pop();
+                        }
+                        EditProfileField::AutoUpdate => {}
+                    }
+                }
+                ModalState::ExportProfile { path, error, .. } => {
+                    path.pop();
+                    *error = None;
+                }
                 _ => {}
             }
             return;
@@ -3900,6 +4206,28 @@ impl AppState {
                     *inspect = None;
                     *error = None;
                 }
+                ModalState::EditProfile {
+                    name,
+                    source_url,
+                    interval_minutes,
+                    age_key_input,
+                    focus,
+                    error,
+                    ..
+                } => {
+                    *error = None;
+                    match focus {
+                        EditProfileField::Name => name.clear(),
+                        EditProfileField::SourceUrl => source_url.clear(),
+                        EditProfileField::IntervalMinutes => interval_minutes.clear(),
+                        EditProfileField::AgeKey => age_key_input.clear(),
+                        EditProfileField::AutoUpdate => {}
+                    }
+                }
+                ModalState::ExportProfile { path, error, .. } => {
+                    path.clear();
+                    *error = None;
+                }
                 _ => {}
             }
             return;
@@ -3948,6 +4276,17 @@ impl AppState {
                         *scroll = selected.saturating_sub(11);
                     }
                 }
+                ModalState::ProfilePreview { preview, scroll } => {
+                    *scroll = shift_scroll(*scroll, preview.line_count, delta);
+                }
+                ModalState::EditProfile { focus, .. } => {
+                    *focus = if delta < 0 {
+                        focus.prev()
+                    } else {
+                        focus.next()
+                    };
+                }
+                ModalState::ExportProfile { .. } => {}
                 ModalState::ImportProfile { focus, .. } => {
                     *focus = match *focus {
                         ImportField::Name => ImportField::Source,
@@ -4135,6 +4474,13 @@ impl AppState {
                     let count = self.proxies.catalog.groups.len();
                     *selected = if top || count == 0 { 0 } else { count - 1 };
                     *scroll = if top { 0 } else { selected.saturating_sub(11) };
+                }
+                ModalState::ProfilePreview { preview, scroll } => {
+                    *scroll = if top {
+                        0
+                    } else {
+                        preview.line_count.saturating_sub(1)
+                    };
                 }
                 _ => {}
             }
@@ -4694,7 +5040,8 @@ impl AppState {
         match modal {
             ModalState::Help { .. }
             | ModalState::TrafficRankDetail { .. }
-            | ModalState::ValidationWarnings { .. } => {
+            | ModalState::ValidationWarnings { .. }
+            | ModalState::ProfilePreview { .. } => {
                 self.modal = None;
             }
             ModalState::ProxyGroupPicker { selected, .. } => {
@@ -5028,6 +5375,107 @@ impl AppState {
                     }));
                     effects.push(Effect::RunMitmScript(trimmed));
                 }
+            }
+            ModalState::EditProfile {
+                id,
+                name,
+                source_url,
+                auto_update,
+                interval_minutes,
+                age_key_input,
+                clear_age_key,
+                ..
+            } => {
+                let trimmed_name = name.trim();
+                if trimmed_name.is_empty() {
+                    if let Some(ModalState::EditProfile { error, .. }) = &mut self.modal {
+                        *error =
+                            Some(t(lang, "配置名称不能为空", "Profile name is required").into());
+                    }
+                    return;
+                }
+                let trimmed_url = source_url.trim();
+                let url_patch = if trimmed_url.is_empty() {
+                    None
+                } else {
+                    let lower = trimmed_url.to_ascii_lowercase();
+                    if !lower.starts_with("http://") && !lower.starts_with("https://") {
+                        if let Some(ModalState::EditProfile { error, .. }) = &mut self.modal {
+                            *error = Some(
+                                t(
+                                    lang,
+                                    "订阅链接必须以 http:// 或 https:// 开头",
+                                    "URL must start with http:// or https://",
+                                )
+                                .into(),
+                            );
+                        }
+                        return;
+                    }
+                    Some(trimmed_url.to_owned())
+                };
+                let interval_patch = {
+                    let t_min = interval_minutes.trim();
+                    if t_min.is_empty() {
+                        Some(None)
+                    } else {
+                        match t_min.parse::<u32>() {
+                            Ok(m) if (1..=43_200).contains(&m) => Some(Some(m)),
+                            _ => {
+                                if let Some(ModalState::EditProfile { error, .. }) = &mut self.modal
+                                {
+                                    *error = Some(
+                                        t(
+                                            lang,
+                                            "更新间隔须为 1 到 43200 之间的整数分钟（或留空）",
+                                            "Interval must be 1..43200 minutes (or blank)",
+                                        )
+                                        .into(),
+                                    );
+                                }
+                                return;
+                            }
+                        }
+                    }
+                };
+                let age_key = if clear_age_key {
+                    AgeKeyPatch::Clear
+                } else if !age_key_input.trim().is_empty() {
+                    AgeKeyPatch::Set(age_key_input.trim().to_owned())
+                } else {
+                    AgeKeyPatch::Keep
+                };
+                let patch = ProfilePatch {
+                    name: Some(trimmed_name.to_owned()),
+                    source_url: url_patch,
+                    auto_update: Some(auto_update),
+                    auto_update_interval_minutes: interval_patch,
+                    age_key,
+                };
+                self.status = Some(StatusMessage::info(match lang {
+                    UiLanguage::ZhCn => format!("正在保存配置 '{trimmed_name}'..."),
+                    UiLanguage::EnUs => format!("Saving profile '{trimmed_name}'..."),
+                }));
+                effects.push(Effect::UpdateProfileMeta { id, patch });
+            }
+            ModalState::ExportProfile { id, path, .. } => {
+                let trimmed = path.trim();
+                if trimmed.is_empty() {
+                    if let Some(ModalState::ExportProfile { error, .. }) = &mut self.modal {
+                        *error =
+                            Some(t(lang, "请输入导出文件路径", "Export path is required").into());
+                    }
+                    return;
+                }
+                self.status = Some(StatusMessage::info(t(
+                    lang,
+                    "正在导出配置 YAML...",
+                    "Exporting profile YAML...",
+                )));
+                effects.push(Effect::ExportProfileYaml {
+                    id,
+                    path: PathBuf::from(trimmed),
+                });
             }
         }
     }

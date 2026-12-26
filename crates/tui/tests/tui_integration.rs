@@ -3215,3 +3215,139 @@ async fn fc1_mitm_five_subpages_route_independently_and_persist_ops() {
 
     executor.shutdown();
 }
+
+#[tokio::test]
+async fn profiles_edit_reorder_preview_export_and_active_delete_warning() {
+    use cordtui_domain::ProfileStore;
+    use cordtui_tui::action::EditProfileField;
+
+    let backend = Arc::new(MockBackend::with_daemon_sample_data());
+    let profiles = Arc::new(MockProfileStore::new());
+    let p1 = profiles
+        .import_url("Alpha", "https://example.com/a.yaml")
+        .await
+        .expect("import a");
+    let p2 = profiles
+        .import_url("Beta", "https://example.com/b.yaml")
+        .await
+        .expect("import b");
+    let _ = profiles
+        .build_active_config(&p1.id)
+        .await
+        .expect("activate");
+
+    let config = TuiConfig::default();
+    let mut state = AppState::new(&config, true, backend.capabilities());
+    let (tx, mut rx) = mpsc::channel(128);
+    let executor = EffectExecutor::new(backend.clone(), Some(profiles.clone()), config, tx);
+    executor.dispatch(Effect::LoadInitialData);
+    drain_events(&mut state, &executor, &mut rx, 80).await;
+
+    let mut terminal = Terminal::new(TestBackend::new(124, 36)).expect("terminal");
+    let mut hit_map = HitMap::new();
+    let mut dbl = DoubleClickTracker::default();
+    let t0 = Instant::now();
+
+    state.reduce(Action::SwitchTab(Tab::Profiles));
+    let frame = render_test_frame(&mut terminal, &mut state, &mut hit_map);
+    assert!(frame.contains("编辑"), "frame=\n{frame}");
+    assert!(frame.contains("预览"), "frame=\n{frame}");
+    assert!(frame.contains("导出"), "frame=\n{frame}");
+
+    // 1) 编辑 Alpha 名称、开启按订阅自动更新并输入分钟级间隔与脱敏 Age 私钥
+    let (ex, ey) = hit_map
+        .center_of(&MouseTarget::ProfileEditButton)
+        .expect("edit button");
+    state.reduce(map_mouse_event(&hit_map, &mut dbl, mouse_click(ex, ey), t0));
+    assert!(matches!(state.modal, Some(ModalState::EditProfile { .. })));
+
+    let edit_frame = render_test_frame(&mut terminal, &mut state, &mut hit_map);
+    assert!(
+        edit_frame.contains("编辑配置元数据"),
+        "edit_frame=\n{edit_frame}"
+    );
+    state.reduce(Action::InputClear);
+    for ch in "Alpha-Pro".chars() {
+        state.reduce(Action::InputChar(ch));
+    }
+    state.reduce(Action::SelectEditProfileField(EditProfileField::AutoUpdate));
+    state.reduce(Action::CycleProfileAutoUpdate); // None -> Some(true)
+    state.reduce(Action::SelectEditProfileField(
+        EditProfileField::IntervalMinutes,
+    ));
+    for ch in "30".chars() {
+        state.reduce(Action::InputChar(ch));
+    }
+    state.reduce(Action::SelectEditProfileField(EditProfileField::AgeKey));
+    for ch in "AGE-TEST-KEY".chars() {
+        state.reduce(Action::InputChar(ch));
+    }
+    let masked_frame = render_test_frame(&mut terminal, &mut state, &mut hit_map);
+    assert!(!masked_frame.contains("AGE-TEST-KEY"), "key must be masked");
+    assert!(masked_frame.contains("************"));
+
+    let effects = state.reduce(Action::ModalConfirm);
+    executor.dispatch_all(effects);
+    drain_events(&mut state, &executor, &mut rx, 60).await;
+    assert!(state.modal.is_none());
+    let updated = profiles.list_profiles().await.expect("list");
+    assert_eq!(updated[0].name, "Alpha-Pro");
+    assert_eq!(updated[0].auto_update, Some(true));
+    assert_eq!(updated[0].auto_update_interval_minutes, Some(30));
+    assert!(updated[0].has_age_key);
+
+    // 2) 下移排序：Alpha-Pro 与 Beta 交换位置
+    render_test_frame(&mut terminal, &mut state, &mut hit_map);
+    let (dx, dy) = hit_map
+        .center_of(&MouseTarget::ProfileMoveDownButton)
+        .expect("move down button");
+    let effects = state.reduce(map_mouse_event(
+        &hit_map,
+        &mut dbl,
+        mouse_click(dx, dy),
+        t0 + Duration::from_millis(500),
+    ));
+    executor.dispatch_all(effects);
+    drain_events(&mut state, &executor, &mut rx, 60).await;
+    let reordered = profiles.list_profiles().await.expect("list after reorder");
+    assert_eq!(reordered[0].id, p2.id);
+    assert_eq!(reordered[1].id, p1.id);
+
+    // 3) 预览当前选中配置（Alpha-Pro）的合并 YAML
+    let effects = state.reduce(Action::RequestPreviewSelectedProfile);
+    executor.dispatch_all(effects);
+    drain_events(&mut state, &executor, &mut rx, 60).await;
+    let preview_frame = render_test_frame(&mut terminal, &mut state, &mut hit_map);
+    assert!(
+        preview_frame.contains("YAML 预览: Alpha-Pro"),
+        "preview_frame=\n{preview_frame}"
+    );
+    assert!(preview_frame.contains("mixed-port: 7890"));
+    state.reduce(Action::ModalCancel);
+
+    // 4) 导出单条 YAML
+    let effects = state.reduce(Action::OpenExportProfileModal);
+    executor.dispatch_all(effects);
+    assert!(matches!(
+        state.modal,
+        Some(ModalState::ExportProfile { .. })
+    ));
+    let effects = state.reduce(Action::ModalConfirm);
+    executor.dispatch_all(effects);
+    drain_events(&mut state, &executor, &mut rx, 60).await;
+    assert!(state.modal.is_none());
+    assert!(
+        state
+            .status
+            .as_ref()
+            .is_some_and(|s| s.text.contains("已导出"))
+    );
+
+    // 5) 删除当前激活配置时弹出引用/激活态告警
+    state.reduce(Action::RequestDeleteSelectedProfile);
+    let del_frame = render_test_frame(&mut terminal, &mut state, &mut hit_map);
+    assert!(del_frame.contains("激活状态"), "del_frame=\n{del_frame}");
+    assert!(del_frame.contains("代理集"), "del_frame=\n{del_frame}");
+
+    executor.shutdown();
+}

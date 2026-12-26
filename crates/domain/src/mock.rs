@@ -15,7 +15,10 @@ use crate::backup::{
 };
 use crate::error::BackendError;
 use crate::model::*;
-use crate::profile::{ProfileEntry, ProfileStore, ProfileValidationReport, ValidationWarning};
+use crate::profile::{
+    AgeKeyPatch, ProfileEntry, ProfileExportResult, ProfilePatch, ProfilePreview, ProfileStore,
+    ProfileValidationReport, ValidationWarning,
+};
 use crate::stats::{DnsQueryRecord, TrafficRange, TrafficStatsReport};
 use crate::sysproxy::{SystemProxyController, SystemProxyStatus};
 
@@ -1339,6 +1342,9 @@ impl MockProfileStore {
             updated_at_rfc3339: None,
             active: false,
             subscription_info: None,
+            auto_update: None,
+            auto_update_interval_minutes: None,
+            has_age_key: false,
         };
         profiles.entries.push(entry.clone());
         entry
@@ -1396,6 +1402,116 @@ impl ProfileStore for MockProfileStore {
         }
         let source = ConfigReloadSource::Path("runtime/active.yaml".into());
         Ok((source, profiles.report(id)))
+    }
+
+    async fn update_profile_meta(
+        &self,
+        id: &str,
+        patch: ProfilePatch,
+    ) -> Result<ProfileEntry, BackendError> {
+        let mut profiles = lock(&self.profiles);
+        let index = profiles.index(id)?;
+        let entry = &mut profiles.entries[index];
+        if let Some(name) = patch.name {
+            let trimmed = name.trim();
+            if trimmed.is_empty() {
+                return Err(BackendError::Rejected {
+                    status: Some(400),
+                    code: Some("invalid_input".into()),
+                    message: "profile name must not be empty".into(),
+                });
+            }
+            entry.name = trimmed.to_owned();
+        }
+        if let Some(url) = patch.source_url {
+            let trimmed = url.trim();
+            let lower = trimmed.to_ascii_lowercase();
+            if !lower.starts_with("http://") && !lower.starts_with("https://") {
+                return Err(BackendError::Rejected {
+                    status: Some(400),
+                    code: Some("invalid_input".into()),
+                    message: "subscription URL must use http:// or https:// scheme".into(),
+                });
+            }
+            entry.source_url = Some(trimmed.to_owned());
+        }
+        if let Some(auto) = patch.auto_update {
+            entry.auto_update = auto;
+        }
+        if let Some(mins) = patch.auto_update_interval_minutes {
+            entry.auto_update_interval_minutes = mins;
+        }
+        match patch.age_key {
+            AgeKeyPatch::Keep => {}
+            AgeKeyPatch::Clear => entry.has_age_key = false,
+            AgeKeyPatch::Set(k) => entry.has_age_key = !k.trim().is_empty(),
+        }
+        Ok(entry.clone())
+    }
+
+    async fn reorder_profiles(
+        &self,
+        ordered_ids: &[String],
+    ) -> Result<Vec<ProfileEntry>, BackendError> {
+        let mut profiles = lock(&self.profiles);
+        if ordered_ids.len() != profiles.entries.len() {
+            return Err(BackendError::Rejected {
+                status: Some(400),
+                code: Some("invalid_input".into()),
+                message: "ordered_ids length does not match profiles count".into(),
+            });
+        }
+        let mut next = Vec::with_capacity(ordered_ids.len());
+        for id in ordered_ids {
+            let idx = profiles.index(id)?;
+            next.push(profiles.entries[idx].clone());
+        }
+        profiles.entries = next.clone();
+        Ok(next)
+    }
+
+    async fn preview_profile(&self, id: &str) -> Result<ProfilePreview, BackendError> {
+        let profiles = lock(&self.profiles);
+        let index = profiles.index(id)?;
+        let entry = &profiles.entries[index];
+        let yaml = format!(
+            "# preview for {}\nmixed-port: 7890\nmode: rule\nproxies: []\n",
+            entry.name
+        );
+        let line_count = yaml.lines().count();
+        let byte_len = yaml.len();
+        Ok(ProfilePreview {
+            id: entry.id.clone(),
+            name: entry.name.clone(),
+            merged_yaml: yaml,
+            line_count,
+            byte_len,
+            truncated: false,
+        })
+    }
+
+    async fn export_profile_yaml(
+        &self,
+        id: &str,
+        dest_path: &Path,
+    ) -> Result<ProfileExportResult, BackendError> {
+        let profiles = lock(&self.profiles);
+        let index = profiles.index(id)?;
+        let entry = &profiles.entries[index];
+        if dest_path.as_os_str().is_empty() {
+            return Err(BackendError::Rejected {
+                status: Some(400),
+                code: Some("invalid_input".into()),
+                message: "export path must not be empty".into(),
+            });
+        }
+        Ok(ProfileExportResult {
+            id: entry.id.clone(),
+            name: entry.name.clone(),
+            path: dest_path.to_path_buf(),
+            byte_len: 42,
+            sha256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
+        })
     }
 }
 

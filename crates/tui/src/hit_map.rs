@@ -7,8 +7,8 @@ use cordtui_domain::{LogLevel, RestoreStrategy, TrafficRange, TunnelMode, UiLang
 use ratatui::layout::Rect;
 
 use crate::action::{
-    BackupScopeTarget, DashboardActivityTab, DnsQueryField, ImportField, RequestsLeftTab,
-    ResourcesTab, Tab, TrafficRankDimension,
+    BackupScopeTarget, DashboardActivityTab, DnsQueryField, EditProfileField, ImportField,
+    RequestsLeftTab, ResourcesTab, Tab, TrafficRankDimension,
 };
 
 /// 双击判定最大时间间隔。
@@ -116,6 +116,13 @@ pub enum MouseTarget {
     ProfileCardUpdate(usize),
     ProfileCardValidate(usize),
     ProfileCardDelete(usize),
+    ProfileEditButton,
+    ProfilePreviewButton,
+    ProfileExportButton,
+    ProfileMoveUpButton,
+    ProfileMoveDownButton,
+    EditProfileInput(EditProfileField),
+    EditProfileClearAgeKey,
 
     /// Requests 页面操作按钮与双栏交互。
     RequestsLeftTab(RequestsLeftTab),

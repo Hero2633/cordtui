@@ -491,6 +491,22 @@ async fn handle_unary(
                 Err(err) => CtlResponse::Error(err.into()),
             }
         }
+        CtlRequest::ProfileUpdateMeta { id, patch } => to_resp(
+            profiles.update_profile_meta(&id, patch).await,
+            CtlResponse::Profile,
+        ),
+        CtlRequest::ProfileReorder { ordered_ids } => to_resp(
+            profiles.reorder_profiles(&ordered_ids).await,
+            CtlResponse::Profiles,
+        ),
+        CtlRequest::ProfilePreview { id } => to_resp(
+            profiles.preview_profile(&id).await,
+            CtlResponse::ProfilePreview,
+        ),
+        CtlRequest::ProfileExportYaml { id, path } => to_resp(
+            profiles.export_profile_yaml(&id, &path).await,
+            CtlResponse::ProfileExported,
+        ),
         CtlRequest::Subscribe { .. } | CtlRequest::Unsubscribe { .. } => {
             CtlResponse::Error(BackendError::Unsupported("unexpected stream control").into())
         }
@@ -844,6 +860,9 @@ async fn slow_operations_use_dedicated_timeout_separate_from_fast_unary_rpcs()
                     updated_at_rfc3339: Some("2025-01-01T00:00:00Z".into()),
                     active: true,
                     subscription_info: None,
+                    auto_update: None,
+                    auto_update_interval_minutes: None,
+                    has_age_key: false,
                 };
                 let resp = match req {
                     CtlRequest::GetCapabilities => {

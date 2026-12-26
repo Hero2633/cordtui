@@ -1,4 +1,5 @@
-use std::path::Path;
+use std::fmt;
+use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -6,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::BackendError;
 use crate::model::{ConfigReloadSource, SubscriptionUserInfo};
 
-/// 单份订阅或本地配置文件的元信息。
+/// 单份订阅或本地配置文件的元信息（不包含原始 Age 私钥明文，避免经日志/Debug 泄露）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProfileEntry {
     pub id: String,
@@ -16,6 +17,73 @@ pub struct ProfileEntry {
     pub active: bool,
     #[serde(default)]
     pub subscription_info: Option<SubscriptionUserInfo>,
+    /// 按订阅自动更新开关：`None` 跟随全局间隔，`Some(true)` 启用，`Some(false)` 禁用。
+    #[serde(default)]
+    pub auto_update: Option<bool>,
+    /// 按订阅自动更新间隔（分钟，`1..=43200`）；`None` 跟随全局间隔。
+    #[serde(default)]
+    pub auto_update_interval_minutes: Option<u32>,
+    /// 是否已保存可选 Age 私钥（明文仅存于本地 `0600`/`0660` 存储中，不回传至客户端）。
+    #[serde(default)]
+    pub has_age_key: bool,
+}
+
+/// 可选 Age 私钥更新意图，自定义 `Debug` 确保密钥永远不会进入日志。
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", content = "value", rename_all = "snake_case")]
+pub enum AgeKeyPatch {
+    #[default]
+    Keep,
+    Clear,
+    Set(String),
+}
+
+impl fmt::Debug for AgeKeyPatch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Keep => f.write_str("Keep"),
+            Self::Clear => f.write_str("Clear"),
+            Self::Set(_) => f.write_str("Set([REDACTED])"),
+        }
+    }
+}
+
+/// 单条配置元数据编辑补丁。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfilePatch {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub source_url: Option<String>,
+    /// `None` 不修改；`Some(None)` 清除以跟随全局；`Some(Some(bool))` 显式开关。
+    #[serde(default)]
+    pub auto_update: Option<Option<bool>>,
+    /// `None` 不修改；`Some(None)` 清除以跟随全局；`Some(Some(minutes))` 设定分钟数。
+    #[serde(default)]
+    pub auto_update_interval_minutes: Option<Option<u32>>,
+    #[serde(default)]
+    pub age_key: AgeKeyPatch,
+}
+
+/// 单条配置合并覆写并剥离外部控制器后的只读 YAML 预览。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfilePreview {
+    pub id: String,
+    pub name: String,
+    pub merged_yaml: String,
+    pub line_count: usize,
+    pub byte_len: usize,
+    pub truncated: bool,
+}
+
+/// 单条配置导出本地 YAML 文件结果摘要。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfileExportResult {
+    pub id: String,
+    pub name: String,
+    pub path: PathBuf,
+    pub byte_len: usize,
+    pub sha256: String,
 }
 
 /// `concord -t` 输出的单条校验告警。
@@ -62,4 +130,31 @@ pub trait ProfileStore: Send + Sync {
         &self,
         id: &str,
     ) -> Result<(ConfigReloadSource, ProfileValidationReport), BackendError>;
+
+    async fn update_profile_meta(
+        &self,
+        _id: &str,
+        _patch: ProfilePatch,
+    ) -> Result<ProfileEntry, BackendError> {
+        Err(BackendError::Unsupported("profile edit"))
+    }
+
+    async fn reorder_profiles(
+        &self,
+        _ordered_ids: &[String],
+    ) -> Result<Vec<ProfileEntry>, BackendError> {
+        Err(BackendError::Unsupported("profile reorder"))
+    }
+
+    async fn preview_profile(&self, _id: &str) -> Result<ProfilePreview, BackendError> {
+        Err(BackendError::Unsupported("profile preview"))
+    }
+
+    async fn export_profile_yaml(
+        &self,
+        _id: &str,
+        _dest_path: &Path,
+    ) -> Result<ProfileExportResult, BackendError> {
+        Err(BackendError::Unsupported("profile export"))
+    }
 }

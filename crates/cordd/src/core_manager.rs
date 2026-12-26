@@ -165,52 +165,103 @@ pub fn spawn_ledger_flusher(
 }
 
 /// 启动支持动态重设间隔的后台定时订阅更新任务（`interval_secs == 0` 时暂停等待变更）。
+/// 后台订阅定时更新调度器：支持全局间隔与单条订阅的 `auto_update` / 分钟级间隔覆写。
 pub fn spawn_subscription_updater(
     hub: Arc<DaemonHub>,
     mut interval_rx: tokio::sync::watch::Receiver<u64>,
     shutdown: CancellationToken,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(Duration::from_secs(60));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        // 跳过启动瞬间，待首个完整分钟周期后再评估各订阅到期状态。
+        ticker.tick().await;
+
         loop {
-            let interval_secs = *interval_rx.borrow_and_update();
-            if interval_secs == 0 {
-                tokio::select! {
-                    biased;
-                    () = shutdown.cancelled() => return,
-                    res = interval_rx.changed() => {
-                        if res.is_err() {
-                            return;
-                        }
+            tokio::select! {
+                biased;
+                () = shutdown.cancelled() => return,
+                res = interval_rx.changed() => {
+                    if res.is_err() {
+                        return;
                     }
+                    // 全局间隔变化后等待下一次 tick 统一评估到期订阅，避免保存瞬间抖动拉取。
                 }
-                continue;
-            }
-
-            let mut ticker = tokio::time::interval(Duration::from_secs(interval_secs));
-            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            // 跳过启动或重设瞬间，待首个完整周期后再执行远端拉取。
-            ticker.tick().await;
-
-            loop {
-                tokio::select! {
-                    biased;
-                    () = shutdown.cancelled() => return,
-                    res = interval_rx.changed() => {
-                        if res.is_err() {
-                            return;
-                        }
-                        break;
-                    }
-                    _ = ticker.tick() => {
-                        run_scheduled_subscription_update(&hub).await;
-                    }
+                _ = ticker.tick() => {
+                    let global_interval_secs = *interval_rx.borrow_and_update();
+                    let now_unix = crate::convert::unix_now_secs();
+                    run_scheduled_subscription_update(&hub, global_interval_secs, now_unix).await;
                 }
             }
         }
     })
 }
 
-async fn run_scheduled_subscription_update(hub: &Arc<DaemonHub>) {
+/// 判断单份订阅在给定全局间隔与当前 UTC 时间戳下是否已到期需要更新。
+pub fn is_profile_update_due(
+    entry: &cordtui_domain::ProfileEntry,
+    global_interval_secs: u64,
+    now_unix: u64,
+) -> bool {
+    if entry.source_url.is_none() || entry.auto_update == Some(false) {
+        return false;
+    }
+    let effective_interval = entry
+        .auto_update_interval_minutes
+        .map(|m| u64::from(m).saturating_mul(60))
+        .unwrap_or(global_interval_secs);
+    if effective_interval == 0 {
+        return false;
+    }
+    let Some(last_rfc) = entry.updated_at_rfc3339.as_deref() else {
+        return true;
+    };
+    let Some(last_unix) = parse_rfc3339_utc_secs(last_rfc) else {
+        return true;
+    };
+    now_unix.saturating_sub(last_unix) >= effective_interval
+}
+
+/// 解析 `YYYY-MM-DDTHH:MM:SSZ` UTC 时间戳为 Unix 秒数（纯标准库计算，无额外依赖）。
+fn parse_rfc3339_utc_secs(s: &str) -> Option<u64> {
+    let bytes = s.as_bytes();
+    if bytes.len() < 20 || bytes[4] != b'-' || bytes[7] != b'-' || bytes[10] != b'T' {
+        return None;
+    }
+    let year: i64 = s.get(0..4)?.parse().ok()?;
+    let month: u32 = s.get(5..7)?.parse().ok()?;
+    let day: u32 = s.get(8..10)?.parse().ok()?;
+    let hour: u64 = s.get(11..13)?.parse().ok()?;
+    let minute: u64 = s.get(14..16)?.parse().ok()?;
+    let second: u64 = s.get(17..19)?.parse().ok()?;
+    if !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || hour > 23
+        || minute > 59
+        || second > 60
+    {
+        return None;
+    }
+    // Howard Hinnant 的 days_from_civil 逆算法
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400) as u64;
+    let m = u64::from(month);
+    let d = u64::from(day);
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe as i64 - 719_468;
+    if days < 0 {
+        return None;
+    }
+    Some((days as u64) * 86_400 + hour * 3600 + minute * 60 + second)
+}
+
+async fn run_scheduled_subscription_update(
+    hub: &Arc<DaemonHub>,
+    global_interval_secs: u64,
+    now_unix: u64,
+) {
     let entries = match hub.profile_store().list_profiles().await {
         Ok(list) => list,
         Err(err) => {
@@ -221,7 +272,7 @@ async fn run_scheduled_subscription_update(hub: &Arc<DaemonHub>) {
 
     let mut active_updated_id: Option<String> = None;
     for entry in entries {
-        if entry.source_url.is_none() {
+        if !is_profile_update_due(&entry, global_interval_secs, now_unix) {
             continue;
         }
         match hub.profile_store().update_profile(&entry.id).await {
@@ -254,5 +305,90 @@ async fn run_scheduled_subscription_update(hub: &Arc<DaemonHub>) {
                 warn!(profile_id = %active_id, error = %err, "failed to rebuild active profile after update");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cordtui_domain::ProfileEntry;
+
+    fn sample_entry(
+        source_url: Option<&str>,
+        updated_at: Option<&str>,
+        auto_update: Option<bool>,
+        interval_mins: Option<u32>,
+    ) -> ProfileEntry {
+        ProfileEntry {
+            id: "p1".into(),
+            name: "Demo".into(),
+            source_url: source_url.map(ToOwned::to_owned),
+            updated_at_rfc3339: updated_at.map(ToOwned::to_owned),
+            active: false,
+            subscription_info: None,
+            auto_update,
+            auto_update_interval_minutes: interval_mins,
+            has_age_key: false,
+        }
+    }
+
+    #[test]
+    fn parses_utc_rfc3339_and_evaluates_per_profile_schedule() {
+        assert_eq!(parse_rfc3339_utc_secs("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(
+            parse_rfc3339_utc_secs("2025-01-01T00:00:00Z"),
+            Some(1_735_689_600)
+        );
+        assert_eq!(parse_rfc3339_utc_secs("bad"), None);
+
+        let now = 1_735_689_600 + 600; // 10 minutes after 2025-01-01T00:00:00Z
+        // 本地配置永不更新
+        assert!(!is_profile_update_due(
+            &sample_entry(None, None, Some(true), Some(1)),
+            60,
+            now
+        ));
+        // 显式关闭即使全局开启也不更新
+        assert!(!is_profile_update_due(
+            &sample_entry(
+                Some("https://example.com/a.yaml"),
+                Some("2025-01-01T00:00:00Z"),
+                Some(false),
+                Some(1)
+            ),
+            60,
+            now
+        ));
+        // 分钟级覆写到期触发
+        assert!(is_profile_update_due(
+            &sample_entry(
+                Some("https://example.com/a.yaml"),
+                Some("2025-01-01T00:00:00Z"),
+                Some(true),
+                Some(10)
+            ),
+            0,
+            now
+        ));
+        // 未到期不触发
+        assert!(!is_profile_update_due(
+            &sample_entry(
+                Some("https://example.com/a.yaml"),
+                Some("2025-01-01T00:00:00Z"),
+                Some(true),
+                Some(15)
+            ),
+            0,
+            now
+        ));
+        // 跟随全局：全局为 0 不触发，全局 300s 到期触发
+        let follow = sample_entry(
+            Some("https://example.com/a.yaml"),
+            Some("2025-01-01T00:00:00Z"),
+            None,
+            None,
+        );
+        assert!(!is_profile_update_due(&follow, 0, now));
+        assert!(is_profile_update_due(&follow, 300, now));
     }
 }

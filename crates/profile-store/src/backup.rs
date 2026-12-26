@@ -1092,6 +1092,9 @@ mod tests {
                 updated_at_rfc3339: Some("2025-01-01T00:00:00Z".into()),
                 active: true,
                 subscription_info: None,
+                auto_update: None,
+                auto_update_interval_minutes: None,
+                has_age_key: false,
             }];
             fs::write(
                 self.paths.profiles_index_path(),
@@ -1221,6 +1224,9 @@ mod tests {
             updated_at_rfc3339: None,
             active: true,
             subscription_info: None,
+            auto_update: None,
+            auto_update_interval_minutes: None,
+            has_age_key: false,
         }];
         fs::write(
             dst.paths.profiles_index_path(),

@@ -26,6 +26,9 @@ pub use mock::{
     SystemProxyCall,
 };
 pub use model::*;
-pub use profile::{ProfileEntry, ProfileStore, ProfileValidationReport, ValidationWarning};
+pub use profile::{
+    AgeKeyPatch, ProfileEntry, ProfileExportResult, ProfilePatch, ProfilePreview, ProfileStore,
+    ProfileValidationReport, ValidationWarning,
+};
 pub use stats::*;
 pub use sysproxy::{SystemProxyController, SystemProxyStatus};

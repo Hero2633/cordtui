@@ -1090,3 +1090,153 @@ async fn compute_file_sha256_matches_known_vector_and_rejects_symlink() {
         ));
     }
 }
+
+#[tokio::test]
+async fn profile_edit_reorder_preview_and_private_export() {
+    use cordtui_domain::{AgeKeyPatch, ProfilePatch, ProfileStore};
+
+    let dir = TestDir::new("fc6-ops");
+    let store = FileProfileStore::new(ProfileStoreConfig::new(
+        dir.store_paths(),
+        PathBuf::from("/bin/true"),
+    ));
+    let src_a = dir.path.join("input/a.yaml");
+    let src_b = dir.path.join("input/b.yaml");
+    fs::create_dir_all(dir.path.join("input")).expect("mkdir");
+    fs::write(
+        &src_a,
+        "mixed-port: 7890\nexternal-controller: 0.0.0.0:9090\nsecret: leaked\nproxies: []\n",
+    )
+    .expect("write a");
+    fs::write(&src_b, "mixed-port: 7891\nproxies: []\n").expect("write b");
+
+    let a = store
+        .import_local_file("Alpha", &src_a)
+        .await
+        .expect("imp a");
+    let b = store
+        .import_local_file("Beta", &src_b)
+        .await
+        .expect("imp b");
+
+    // 1. 编辑元数据（含脱敏 Age 私钥，确认 Debug/ProfileEntry 不回传明文）
+    let fake_key = "AGE-SECRET-KEY-1EXAMPLEONLYNOTREALKEY000000000000000000000000000";
+    let patch = ProfilePatch {
+        name: Some("Alpha Renamed".into()),
+        source_url: Some("https://example.com/updated.yaml".into()),
+        auto_update: Some(Some(true)),
+        auto_update_interval_minutes: Some(Some(45)),
+        age_key: AgeKeyPatch::Set(fake_key.into()),
+    };
+    assert!(!format!("{patch:?}").contains(fake_key));
+
+    let edited = store
+        .update_profile_meta(&a.id, patch)
+        .await
+        .expect("edit meta");
+    assert_eq!(edited.name, "Alpha Renamed");
+    assert_eq!(
+        edited.source_url.as_deref(),
+        Some("https://example.com/updated.yaml")
+    );
+    assert_eq!(edited.auto_update, Some(true));
+    assert_eq!(edited.auto_update_interval_minutes, Some(45));
+    assert!(edited.has_age_key);
+    assert!(!format!("{edited:?}").contains(fake_key));
+
+    // 清除 Age 私钥
+    let cleared = store
+        .update_profile_meta(
+            &a.id,
+            ProfilePatch {
+                age_key: AgeKeyPatch::Clear,
+                ..ProfilePatch::default()
+            },
+        )
+        .await
+        .expect("clear key");
+    assert!(!cleared.has_age_key);
+
+    // 拒绝非法间隔与非法 URL
+    assert!(
+        store
+            .update_profile_meta(
+                &a.id,
+                ProfilePatch {
+                    auto_update_interval_minutes: Some(Some(0)),
+                    ..ProfilePatch::default()
+                }
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        store
+            .update_profile_meta(
+                &a.id,
+                ProfilePatch {
+                    source_url: Some("ftp://example.com/bad.yaml".into()),
+                    ..ProfilePatch::default()
+                }
+            )
+            .await
+            .is_err()
+    );
+
+    // 2. 重排顺序并验证持久化
+    let reordered = store
+        .reorder_profiles(&[b.id.clone(), a.id.clone()])
+        .await
+        .expect("reorder");
+    assert_eq!(reordered[0].id, b.id);
+    assert_eq!(reordered[1].id, a.id);
+    let listed = store.list_profiles().await.expect("list");
+    assert_eq!(listed[0].id, b.id);
+    // 拒绝重复/缺项重排
+    assert!(
+        store
+            .reorder_profiles(std::slice::from_ref(&a.id))
+            .await
+            .is_err()
+    );
+    assert!(
+        store
+            .reorder_profiles(&[a.id.clone(), a.id.clone()])
+            .await
+            .is_err()
+    );
+
+    // 3. 预览合并 YAML（已剥离外部控制器）
+    fs::write(dir.path.join("config/overrides.yaml"), "allow-lan: true\n").expect("overrides");
+    let preview = store.preview_profile(&a.id).await.expect("preview");
+    assert!(preview.merged_yaml.contains("allow-lan: true"));
+    assert!(!preview.merged_yaml.contains("external-controller"));
+    assert!(!preview.merged_yaml.contains("secret"));
+    assert!(!preview.truncated);
+
+    // 4. 导出单条 YAML（权限 0600，拒绝 .. 与软链）
+    let out_yaml = dir.path.join("exports/alpha.yaml");
+    let exported = store
+        .export_profile_yaml(&a.id, &out_yaml)
+        .await
+        .expect("export yaml");
+    assert!(exported.byte_len > 0);
+    let body = fs::read_to_string(&out_yaml).expect("read exported");
+    assert!(!body.contains("external-controller"));
+    assert!(body.contains("allow-lan: true"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&out_yaml).expect("meta").permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        let sym = dir.path.join("exports/sym.yaml");
+        std::os::unix::fs::symlink(&out_yaml, &sym).expect("symlink");
+        assert!(store.export_profile_yaml(&a.id, &sym).await.is_err());
+    }
+    assert!(
+        store
+            .export_profile_yaml(&a.id, &PathBuf::from("dir/../escape.yaml"))
+            .await
+            .is_err()
+    );
+}

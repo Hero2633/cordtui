@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use cordtui_domain::{
-    BackendError, ConfigReloadSource, CtlRequest, CtlResponse, ProfileEntry, ProfileStore,
-    ProfileValidationReport,
+    BackendError, ConfigReloadSource, CtlRequest, CtlResponse, ProfileEntry, ProfileExportResult,
+    ProfilePatch, ProfilePreview, ProfileStore, ProfileValidationReport,
 };
 
 use crate::frame::{exchange_unary, unexpected_response};
@@ -156,6 +156,77 @@ impl ProfileStore for DaemonProfileStore {
         {
             CtlResponse::ActiveConfig { source, report } => Ok((source, report)),
             other => Err(unexpected_response("ActiveConfig", &other)),
+        }
+    }
+
+    async fn update_profile_meta(
+        &self,
+        id: &str,
+        patch: ProfilePatch,
+    ) -> Result<ProfileEntry, BackendError> {
+        match exchange_unary(
+            &self.socket_path,
+            self.request_timeout,
+            CtlRequest::ProfileUpdateMeta {
+                id: id.to_owned(),
+                patch,
+            },
+        )
+        .await?
+        {
+            CtlResponse::Profile(entry) => Ok(entry),
+            other => Err(unexpected_response("Profile", &other)),
+        }
+    }
+
+    async fn reorder_profiles(
+        &self,
+        ordered_ids: &[String],
+    ) -> Result<Vec<ProfileEntry>, BackendError> {
+        match exchange_unary(
+            &self.socket_path,
+            self.request_timeout,
+            CtlRequest::ProfileReorder {
+                ordered_ids: ordered_ids.to_vec(),
+            },
+        )
+        .await?
+        {
+            CtlResponse::Profiles(entries) => Ok(entries),
+            other => Err(unexpected_response("Profiles", &other)),
+        }
+    }
+
+    async fn preview_profile(&self, id: &str) -> Result<ProfilePreview, BackendError> {
+        match exchange_unary(
+            &self.socket_path,
+            self.request_timeout,
+            CtlRequest::ProfilePreview { id: id.to_owned() },
+        )
+        .await?
+        {
+            CtlResponse::ProfilePreview(preview) => Ok(preview),
+            other => Err(unexpected_response("ProfilePreview", &other)),
+        }
+    }
+
+    async fn export_profile_yaml(
+        &self,
+        id: &str,
+        dest_path: &Path,
+    ) -> Result<ProfileExportResult, BackendError> {
+        match exchange_unary(
+            &self.socket_path,
+            self.request_timeout,
+            CtlRequest::ProfileExportYaml {
+                id: id.to_owned(),
+                path: dest_path.to_path_buf(),
+            },
+        )
+        .await?
+        {
+            CtlResponse::ProfileExported(result) => Ok(result),
+            other => Err(unexpected_response("ProfileExported", &other)),
         }
     }
 }

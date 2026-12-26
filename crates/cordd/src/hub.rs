@@ -2657,6 +2657,18 @@ impl DaemonHub {
                 let (source, report) = self.profile_store.build_active_config(&id).await?;
                 Ok(CtlResponse::ActiveConfig { source, report })
             }
+            CtlRequest::ProfileUpdateMeta { id, patch } => Ok(CtlResponse::Profile(
+                self.profile_store.update_profile_meta(&id, patch).await?,
+            )),
+            CtlRequest::ProfileReorder { ordered_ids } => Ok(CtlResponse::Profiles(
+                self.profile_store.reorder_profiles(&ordered_ids).await?,
+            )),
+            CtlRequest::ProfilePreview { id } => Ok(CtlResponse::ProfilePreview(
+                self.profile_store.preview_profile(&id).await?,
+            )),
+            CtlRequest::ProfileExportYaml { id, path } => Ok(CtlResponse::ProfileExported(
+                self.profile_store.export_profile_yaml(&id, &path).await?,
+            )),
 
             // 流订阅/退订由连接层 `server.rs` 直接处理
             CtlRequest::Subscribe { .. } | CtlRequest::Unsubscribe { .. } => {

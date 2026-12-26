@@ -1216,6 +1216,9 @@ async fn daemon_hub_backup_export_inspect_restore_syncs_settings_watch() {
         updated_at_rfc3339: Some("2025-01-01T00:00:00Z".into()),
         active: false,
         subscription_info: None,
+        auto_update: None,
+        auto_update_interval_minutes: None,
+        has_age_key: false,
     }];
     std::fs::write(
         paths.store.profiles_index_path(),

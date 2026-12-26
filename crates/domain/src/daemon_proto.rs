@@ -13,7 +13,9 @@ use crate::backup::{
 };
 use crate::error::BackendError;
 use crate::model::*;
-use crate::profile::{ProfileEntry, ProfileValidationReport};
+use crate::profile::{
+    ProfileEntry, ProfileExportResult, ProfilePatch, ProfilePreview, ProfileValidationReport,
+};
 use crate::stats::{DnsQueryRecord, TrafficRange, TrafficStatsReport};
 
 /// 控制面协议版本号（随破坏性变更递增）。
@@ -103,6 +105,10 @@ fn static_capability_label(capability: &str) -> &'static str {
         "engine control" => "engine control",
         "daemon settings" => "daemon settings",
         "backup & restore" => "backup & restore",
+        "profile edit" => "profile edit",
+        "profile reorder" => "profile reorder",
+        "profile preview" => "profile preview",
+        "profile export" => "profile export",
         "exit ip probe" => "exit ip probe",
         "manual selection" => "manual selection",
         "unfix" => "unfix",
@@ -344,6 +350,20 @@ pub enum CtlRequest {
     ProfileBuildActiveConfig {
         id: String,
     },
+    ProfileUpdateMeta {
+        id: String,
+        patch: ProfilePatch,
+    },
+    ProfileReorder {
+        ordered_ids: Vec<String>,
+    },
+    ProfilePreview {
+        id: String,
+    },
+    ProfileExportYaml {
+        id: String,
+        path: PathBuf,
+    },
 
     // 按需流订阅管理
     Subscribe {
@@ -400,6 +420,8 @@ pub enum CtlResponse {
     Profiles(Vec<ProfileEntry>),
     Profile(ProfileEntry),
     ProfileValidation(ProfileValidationReport),
+    ProfilePreview(ProfilePreview),
+    ProfileExported(ProfileExportResult),
     ActiveConfig {
         source: ConfigReloadSource,
         report: ProfileValidationReport,
@@ -599,6 +621,25 @@ mod tests {
             },
             CtlRequest::ProfileBuildActiveConfig {
                 id: "profile-1".into(),
+            },
+            CtlRequest::ProfileUpdateMeta {
+                id: "profile-1".into(),
+                patch: ProfilePatch {
+                    name: Some("Renamed".into()),
+                    auto_update: Some(Some(true)),
+                    auto_update_interval_minutes: Some(Some(30)),
+                    ..ProfilePatch::default()
+                },
+            },
+            CtlRequest::ProfileReorder {
+                ordered_ids: vec!["profile-2".into(), "profile-1".into()],
+            },
+            CtlRequest::ProfilePreview {
+                id: "profile-1".into(),
+            },
+            CtlRequest::ProfileExportYaml {
+                id: "profile-1".into(),
+                path: PathBuf::from("exports/profile-1.yaml"),
             },
             CtlRequest::Subscribe {
                 kind: CtlStreamKind::Logs {

@@ -8,8 +8,8 @@ use crossterm::event::{
 };
 
 use crate::action::{
-    Action, BackupExportField, BackupRestoreField, BackupScopeTarget, ImportField, ModalState,
-    ResourcesTab, Tab, ToolsSubpage,
+    Action, BackupExportField, BackupRestoreField, BackupScopeTarget, EditProfileField,
+    ImportField, ModalState, ResourcesTab, Tab, ToolsSubpage,
 };
 use crate::hit_map::{DoubleClickTracker, HitMap, MouseTarget};
 use crate::state::AppState;
@@ -243,16 +243,49 @@ fn map_modal_key(modal: &ModalState, key: KeyEvent) -> Action {
             KeyCode::Enter => Action::ModalConfirm,
             _ => Action::Noop,
         },
-        ModalState::ValidationWarnings { .. } => match key.code {
-            KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') => Action::ModalCancel,
-            KeyCode::Up | KeyCode::Char('k') => Action::MoveUp,
-            KeyCode::Down | KeyCode::Char('j') => Action::MoveDown,
-            KeyCode::PageUp => Action::PageUp,
-            KeyCode::PageDown => Action::PageDown,
-            KeyCode::Home | KeyCode::Char('g') => Action::JumpTop,
-            KeyCode::End | KeyCode::Char('G') => Action::JumpBottom,
-            _ => Action::Noop,
-        },
+        ModalState::ValidationWarnings { .. } | ModalState::ProfilePreview { .. } => {
+            match key.code {
+                KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') => Action::ModalCancel,
+                KeyCode::Up | KeyCode::Char('k') => Action::MoveUp,
+                KeyCode::Down | KeyCode::Char('j') => Action::MoveDown,
+                KeyCode::PageUp => Action::PageUp,
+                KeyCode::PageDown => Action::PageDown,
+                KeyCode::Home | KeyCode::Char('g') => Action::JumpTop,
+                KeyCode::End | KeyCode::Char('G') => Action::JumpBottom,
+                _ => Action::Noop,
+            }
+        }
+        ModalState::EditProfile { focus, .. } => {
+            if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('u') {
+                return Action::InputClear;
+            }
+            match key.code {
+                KeyCode::Esc => Action::ModalCancel,
+                KeyCode::Enter => Action::ModalConfirm,
+                KeyCode::Tab | KeyCode::Down => Action::ModalSwitchField,
+                KeyCode::BackTab | KeyCode::Up => Action::MoveUp,
+                KeyCode::Char(' ') if *focus == EditProfileField::AutoUpdate => {
+                    Action::CycleProfileAutoUpdate
+                }
+                KeyCode::Backspace => Action::InputBackspace,
+                KeyCode::Char(ch) if *focus != EditProfileField::AutoUpdate => {
+                    Action::InputChar(ch)
+                }
+                _ => Action::Noop,
+            }
+        }
+        ModalState::ExportProfile { .. } => {
+            if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('u') {
+                return Action::InputClear;
+            }
+            match key.code {
+                KeyCode::Esc => Action::ModalCancel,
+                KeyCode::Enter => Action::ModalConfirm,
+                KeyCode::Backspace => Action::InputBackspace,
+                KeyCode::Char(ch) => Action::InputChar(ch),
+                _ => Action::Noop,
+            }
+        }
     }
 }
 
@@ -305,6 +338,11 @@ fn map_page_specific_key(state: &AppState, key: KeyEvent) -> Action {
             KeyCode::Char('U') => Action::UpdateAllProfiles,
             KeyCode::Char('v') => Action::ValidateSelectedProfile,
             KeyCode::Char('d') => Action::RequestDeleteSelectedProfile,
+            KeyCode::Char('e') => Action::OpenEditProfileModal,
+            KeyCode::Char('p') => Action::RequestPreviewSelectedProfile,
+            KeyCode::Char('x') => Action::OpenExportProfileModal,
+            KeyCode::Char('K') | KeyCode::Char('[') => Action::MoveProfileOrder(-1),
+            KeyCode::Char('J') | KeyCode::Char(']') => Action::MoveProfileOrder(1),
             _ => Action::Noop,
         },
         Tab::Requests => match key.code {
@@ -525,6 +563,19 @@ pub fn map_mouse_event(
                 MouseTarget::ProfileCardDelete(index) => {
                     Action::RequestDeleteProfileByIndex(*index)
                 }
+                MouseTarget::ProfileEditButton => Action::OpenEditProfileModal,
+                MouseTarget::ProfilePreviewButton => Action::RequestPreviewSelectedProfile,
+                MouseTarget::ProfileExportButton => Action::OpenExportProfileModal,
+                MouseTarget::ProfileMoveUpButton => Action::MoveProfileOrder(-1),
+                MouseTarget::ProfileMoveDownButton => Action::MoveProfileOrder(1),
+                MouseTarget::EditProfileInput(field) => {
+                    if *field == EditProfileField::AutoUpdate {
+                        Action::CycleProfileAutoUpdate
+                    } else {
+                        Action::SelectEditProfileField(*field)
+                    }
+                }
+                MouseTarget::EditProfileClearAgeKey => Action::ToggleClearProfileAgeKey,
 
                 // Requests
                 MouseTarget::RequestsLeftTab(tab) => Action::SetRequestsLeftTab(*tab),

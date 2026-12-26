@@ -5,6 +5,7 @@ pub mod backup;
 pub mod mitm;
 pub mod modals;
 pub mod overview;
+pub mod profile_modals;
 pub mod profiles;
 pub mod proxies;
 pub mod requests;

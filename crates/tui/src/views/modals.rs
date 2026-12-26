@@ -175,6 +175,54 @@ pub fn render(frame: &mut Frame<'_>, full_area: Rect, state: &AppState, hit_map:
                 hit_map,
             );
         }
+        ModalState::EditProfile {
+            name,
+            source_url,
+            is_remote,
+            auto_update,
+            interval_minutes,
+            age_key_input,
+            has_existing_age_key,
+            clear_age_key,
+            focus,
+            error,
+            ..
+        } => {
+            crate::views::profile_modals::render_edit_profile_modal(
+                frame,
+                full_area,
+                name,
+                source_url,
+                *is_remote,
+                *auto_update,
+                interval_minutes,
+                age_key_input,
+                *has_existing_age_key,
+                *clear_age_key,
+                *focus,
+                error.as_deref(),
+                lang,
+                hit_map,
+            );
+        }
+        ModalState::ProfilePreview { preview, scroll } => {
+            crate::views::profile_modals::render_profile_preview_modal(
+                frame, full_area, preview, *scroll, lang, hit_map,
+            );
+        }
+        ModalState::ExportProfile {
+            name, path, error, ..
+        } => {
+            crate::views::profile_modals::render_export_profile_modal(
+                frame,
+                full_area,
+                name,
+                path,
+                error.as_deref(),
+                lang,
+                hit_map,
+            );
+        }
         ModalState::DnsQuery {
             domain,
             record_type,

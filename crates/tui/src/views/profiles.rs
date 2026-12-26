@@ -50,16 +50,66 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map: 
     }
 
     let show_search = state.profiles.searching || !state.profiles.search_query.is_empty();
-    let (search_area, grid_area) = if show_search {
+    let show_toolbar = area.height >= 6 && !state.profiles.entries.is_empty();
+    let (toolbar_area, rest_after_toolbar) = if show_toolbar {
         let chunks = Layout::default()
             .direction(Direction::Vertical)
-            .spacing(1)
             .constraints([Constraint::Length(1), Constraint::Min(3)])
             .split(area);
         (Some(chunks[0]), chunks[1])
     } else {
         (None, area)
     };
+    let (search_area, grid_area) = if show_search {
+        let chunks = Layout::default()
+            .direction(Direction::Vertical)
+            .spacing(1)
+            .constraints([Constraint::Length(1), Constraint::Min(3)])
+            .split(rest_after_toolbar);
+        (Some(chunks[0]), chunks[1])
+    } else {
+        (None, rest_after_toolbar)
+    };
+
+    if let Some(bar) = toolbar_area {
+        let actions = [
+            (
+                format!("[ e {} ]", t(lang, "编辑", "Edit")),
+                MouseTarget::ProfileEditButton,
+            ),
+            (
+                format!("[ p {} ]", t(lang, "预览", "Preview")),
+                MouseTarget::ProfilePreviewButton,
+            ),
+            (
+                format!("[ x {} ]", t(lang, "导出", "Export")),
+                MouseTarget::ProfileExportButton,
+            ),
+            (
+                format!("[ K {} ]", t(lang, "上移", "Up")),
+                MouseTarget::ProfileMoveUpButton,
+            ),
+            (
+                format!("[ J {} ]", t(lang, "下移", "Down")),
+                MouseTarget::ProfileMoveDownButton,
+            ),
+        ];
+        let mut bx = bar.x;
+        let max_bx = bar.x.saturating_add(bar.width);
+        for (lbl, target) in actions {
+            let w = (theme::display_width(&lbl) as u16).min(max_bx.saturating_sub(bx));
+            if w == 0 {
+                break;
+            }
+            let rect = Rect::new(bx, bar.y, w, 1);
+            frame.render_widget(
+                Paragraph::new(Span::styled(lbl, theme::pill_subtle_style())),
+                rect,
+            );
+            hit_map.register(rect, target);
+            bx = bx.saturating_add(w).saturating_add(1);
+        }
+    }
 
     if let Some(bar) = search_area {
         let label = if state.profiles.searching {
@@ -193,7 +243,21 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map: 
             }
             let w = usize::from(inner.width);
 
-            // 行 1：配置名 + 到期日期胶囊（或 本地） + 更新日期 + 生效 ✓
+            // 行 1：配置名 + 到期日期胶囊（或 本地） + 自动更新/私钥小标 + 更新日期 + 生效 ✓
+            let mut flags = String::new();
+            if entry.auto_update == Some(true) {
+                flags.push('A');
+            } else if entry.auto_update == Some(false) {
+                flags.push('M');
+            }
+            if entry.has_age_key {
+                flags.push('K');
+            }
+            let flag_tag = if flags.is_empty() {
+                String::new()
+            } else {
+                format!("[{flags}] ")
+            };
             let expire_tag =
                 if let Some(exp) = entry.subscription_info.as_ref().and_then(|i| i.expire_unix) {
                     format!(" {} ", theme::format_unix_date(exp))
@@ -213,7 +277,7 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map: 
                 String::new()
             };
 
-            let right_meta = format!("{updated_short}{check_str}");
+            let right_meta = format!("{flag_tag}{updated_short}{check_str}");
             let right_w = theme::display_width(&right_meta);
             let expire_w = theme::display_width(&expire_tag);
             let name_budget = w.saturating_sub(expire_w + right_w + 2);
@@ -242,6 +306,12 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map: 
                 line1.push(Span::styled(expire_tag, theme::pill_subtle_style()));
             }
             line1.push(Span::styled(" ".repeat(gap1), bg_style));
+            if !flag_tag.is_empty() {
+                line1.push(Span::styled(
+                    flag_tag,
+                    Style::default().fg(theme::INFO).bg(bg),
+                ));
+            }
             if !updated_short.is_empty() {
                 line1.push(Span::styled(
                     updated_short,
