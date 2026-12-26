@@ -203,30 +203,30 @@
 > 以下任务按「高用户价值 + 无头 Linux 服务器适用性 + 最小跨层风险」排序；每项开工前先核实对应 `concord-ipc` / `ctl.sock` 方法是否存在于 `crates/concord-ipc/src/api.rs` 与 `concord_api_schema.json`。
 
 ### P0 — 修补现有「有入口无实功能」与高频痛点
-- [ ] **FC-1 — 拆分 MITM 5 个二级子页 + 补全主机名/选项/CA 运维**
+- [x] **FC-1 — 拆分 MITM 5 个二级子页 + 补全主机名/选项/CA 运维**
   - 范围：`domain` / `cordd` / `backend-daemon` / `tui`（`views/tools.rs`、`state.rs:1666-1678`）。
   - 交付：拆分 `Mitm` 为独立视图（抓包、证书、模块、主机名、选项）；补齐主机名白名单编辑、4 项 MITM 选项、CA 导出 PEM / 重生成 / 安装信任库引导与信任检查。
-- [ ] **FC-2 — 真正的本地备份与恢复（`Backup & Restore`）**
+- [x] **FC-2 — 真正的本地备份与恢复（`Backup & Restore`）**
   - 范围：`domain` / `profile-store` / `cordd` / `backend-daemon` / `tui`（保留现有订阅自动更新间隔设置）。
   - 交付：支持将配置目录（`profiles.json`、`overrides.yaml`、`sources/`、`cordd-settings.json`）导出为本地归档并支持恢复（含范围选择与恢复前校验）；可选 WebDAV。
-- [ ] **FC-3 — 补齐 `Tailscale` 配置与 Peer 详情/Ping**
+- [x] **FC-3 — 补齐 `Tailscale` 配置与 Peer 详情/Ping**
   - 范围：`domain` / `concord-ipc`（补充 `mesh.ping` / `mesh.login` / `mesh.logout`）/ `cordd` / `backend-daemon` / `tui`。
   - 交付：启停开关、`hostname`/`ephemeral`/`acceptRoutes`/`exitNodeAllowLanAccess`、`controlUrl`/`authKey`、入站端口、登出、复制登录链接/重试、Peer 详情与 Ping 延迟测试。
-- [ ] **FC-4 — 放宽冷启动/首次激活订阅的 `config.apply` RPC 超时**
+- [x] **FC-4 — 放宽冷启动/首次激活订阅的 `config.apply` RPC 超时**
   - 关联发现：空 `state_dir` 首次激活含 `geox-url` 的订阅时，上游 `concord` 冷下载 GeoIP 实测约 42.6s，而 `DEFAULT_DAEMON_REQUEST_TIMEOUT_MS`（`crates/backend-daemon/src/lib.rs:32`）为 `10_000`ms，易导致首次 `profile activate` 报超时。
   - 交付：为 `config.apply` / `reload_config` / `profile update` 单独设置更宽超时或异步进度状态反馈。
 
 ### P1 — 核心运维与分析体验对齐
-- [ ] **FC-5 — `Requests` 增加 `HTTP` 列表页签 + 右侧详情面板 + 主机联动筛选**
+- [x] **FC-5 — `Requests` 增加 `HTTP` 列表页签 + 右侧详情面板 + 主机联动筛选**
   - 范围：`domain` / `cordd` / `backend-daemon` / `tui`（`views/requests.rs`）。
   - 交付：`HTTP` 页签（接 `mitm.exchanges`/`mitm.query`）与抓包上限开关；选中行切换右侧详情面板（连接/HTTP/DNS + 关联连接跳转）；热点主机点击联动筛选与 `MITM`/握手耗时列；补齐 DNS 缓存命中率与 HTTP 成功率/平均耗时。
-- [ ] **FC-6 — `Profiles` 单条编辑、预览、排序与导出**
+- [x] **FC-6 — `Profiles` 单条编辑、预览、排序与导出**
   - 范围：`domain` / `profile-store` / `cordd` / `backend-daemon` / `tui`（`views/profiles.rs`）。
   - 交付：改名/改 URL/按订阅自动更新/Age 私钥/运行态 YAML 只读预览/导出 YAML/排序/删前 provider 引用检查。
-- [ ] **FC-7 — `Dashboard` 常用详情弹窗与释放内存**
+- [x] **FC-7 — `Dashboard` 常用详情弹窗与释放内存**
   - 范围：`domain` / `cordd`（接 `core.stats` detail 与 `core.releaseMemory`）/ `backend-daemon` / `tui`（`views/overview.rs`）。
   - 交付：`MemoryDetailSheet`（分项拆解 + 一键释放内存）、`ProfileDetailSheet`、`ServiceStatusSheet`（全量服务 + 单条复测）、`IntranetIpCard` 端口副标、策略组超时警示与滚动。
-- [ ] **FC-8 — `Proxies` 菜单与交互补齐**
+- [x] **FC-8 — `Proxies` 菜单与交互补齐**
   - 范围：`tui`（纯 TUI 改动为主，`views/proxies.rs`）。
   - 交付：`list` 折叠分组视图、布局密度/卡片尺寸、隐藏超时节点、策略组溢出下拉菜单、鼠标点击延迟数字单测速、测速 `queued` 排队态。
 

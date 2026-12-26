@@ -77,5 +77,7 @@
   - 订阅定时更新改为 `cordd` 内置并在 TUI「工具」页设置持久化；首次未导入订阅时仪表盘仅显示轻量提示，不弹窗。
   - 清理全部 TUI、CLI、文档与 CI 中的旧式直连模式与多模式切换残留。
 
-### Phase 4：FlClash 功能与 UI 选项全面对标（待启动）
-- 完整差距矩阵（逐页对照 `../FlClash` `3bd22c49`）与可认领任务队列（`FC-1` ~ `FC-12`）见 [docs/flclash-parity-gaps.md](flclash-parity-gaps.md)。
+### Phase 4：FlClash 功能与 UI 选项全面对标（进行中：P0/P1 已完成，P2/P3 待启动）
+- [x] **P0（FC-1 ~ FC-4）**：拆分 MITM 5 个独立二级子页与主机名/选项/CA/模块运维；实现本地备份归档导出/校验/回滚安全恢复；补齐 Tailscale 全量配置、`mesh.login`/`logout`/`ping` 与 Peer 详情；分离冷启动与慢操作 RPC 超时。
+- [x] **P1（FC-5 ~ FC-8）**：`Requests` 新增 `HTTP` 页签、右侧结构化详情与按需正文预览及热点主机联动筛选；`Profiles` 支持单条编辑/排序/合并 YAML 预览/私有导出；`Dashboard` 新增内存/配置/服务详情弹窗、释放内存、混合端口副标与策略组翻页滚动；`Proxies` 补齐折叠列表视图、密度/卡片尺寸、隐藏超时、溢出下拉选择器、单击延迟单测与 `queued` 排队态。
+- [ ] **P2 ~ P3（FC-9 ~ FC-12）**：完整差距矩阵与剩余待认领队列见 [docs/flclash-parity-gaps.md](flclash-parity-gaps.md)。
