@@ -82,6 +82,8 @@ pub enum MockCall {
     StopEngine,
     DaemonSettings,
     SetDaemonSettings(DaemonSettings),
+    CoreMemoryDetail,
+    ReleaseCoreMemory,
     BackupExport(BackupExportRequest),
     BackupInspect(std::path::PathBuf),
     BackupRestore(BackupRestoreRequest),
@@ -113,6 +115,7 @@ pub struct MockSnapshot {
     pub mitm_modules: Vec<MitmModuleStatus>,
     pub mitm_validation_issues: Vec<MitmValidationIssue>,
     pub daemon_settings: DaemonSettings,
+    pub core_memory_detail: Option<CoreMemoryDetail>,
     pub backup_export_report: Option<BackupExportReport>,
     pub backup_inspect_report: Option<BackupInspectReport>,
     pub backup_restore_report: Option<BackupRestoreReport>,
@@ -1377,6 +1380,54 @@ impl CoreBackend for MockBackend {
     async fn set_daemon_settings(&self, settings: DaemonSettings) -> Result<(), BackendError> {
         let mut state = self.begin(MockCall::SetDaemonSettings(settings))?;
         state.snapshot.daemon_settings = settings;
+        Ok(())
+    }
+
+    async fn core_memory_detail(&self) -> Result<CoreMemoryDetail, BackendError> {
+        let state = self.begin(MockCall::CoreMemoryDetail)?;
+        Ok(state
+            .snapshot
+            .core_memory_detail
+            .clone()
+            .unwrap_or(CoreMemoryDetail {
+                rss_bytes: 48 * 1024 * 1024,
+                rss_anon_bytes: Some(28 * 1024 * 1024),
+                rss_file_bytes: Some(12 * 1024 * 1024),
+                physical_footprint_bytes: Some(52 * 1024 * 1024),
+                native_heap_in_use_bytes: Some(18 * 1024 * 1024),
+                shared_idle_bytes: Some(3 * 1024 * 1024),
+                connections_open: Some(state.snapshot.connections.connections.len() as u64),
+                udp_flows: Some(2),
+                nat_slots: Some(4),
+                dns_main_cache: Some(MemoryBudget {
+                    used: 128,
+                    limit: 4096,
+                }),
+                dns_cache_entries: Some(128),
+                dns_cache_storage_estimated_bytes: Some(64 * 1024),
+                rules_main_table_bytes: Some(512 * 1024),
+                rules_main_count: Some(state.snapshot.rules.len() as u64),
+                rules_provider_count: Some(state.snapshot.providers.rules.len() as u64),
+                runtime_workers: Some(4),
+                runtime_alive_tasks: Some(19),
+                runtime_global_queue_depth: Some(0),
+                ..CoreMemoryDetail::default()
+            }))
+    }
+
+    async fn release_core_memory(&self) -> Result<(), BackendError> {
+        let mut state = self.begin(MockCall::ReleaseCoreMemory)?;
+        if let Some(detail) = &mut state.snapshot.core_memory_detail {
+            detail.rss_bytes /= 2;
+            detail.shared_idle_bytes = Some(0);
+        } else {
+            state.snapshot.core_memory_detail = Some(CoreMemoryDetail {
+                rss_bytes: 28 * 1024 * 1024,
+                shared_idle_bytes: Some(0),
+                runtime_workers: Some(4),
+                ..CoreMemoryDetail::default()
+            });
+        }
         Ok(())
     }
 

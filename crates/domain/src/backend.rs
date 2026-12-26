@@ -308,6 +308,14 @@ pub trait CoreBackend: Send + Sync {
         Err(BackendError::Unsupported("daemon settings"))
     }
 
+    async fn core_memory_detail(&self) -> Result<CoreMemoryDetail, BackendError> {
+        Err(BackendError::Unsupported("core memory detail"))
+    }
+
+    async fn release_core_memory(&self) -> Result<(), BackendError> {
+        Err(BackendError::Unsupported("core release memory"))
+    }
+
     async fn export_backup(
         &self,
         _request: BackupExportRequest,

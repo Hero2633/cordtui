@@ -6,11 +6,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use cordtui_concord_ipc::types as ipc;
 use cordtui_concord_ipc::{IpcError, RpcErrorData};
 use cordtui_domain::{
-    BackendCapabilities, BackendError, ConnectionItem, DnsAnswer, DnsQueryRecord, DnsQueryResult,
-    GeneralConfig, GeneralPatch, LogEntry, LogLevel, MitmCaInfo, MitmExchangeSummary,
-    ProviderCatalog, ProviderItem, ProxyCatalog, ProxyGroup, ProxyGroupType, ProxyNode, RuleItem,
-    SubscriptionUserInfo, TailnetLoginState, TailnetPeer, TailnetPingPath, TailnetPingResult,
-    TailnetState, TailnetStatus, TunConfig, TunnelMode,
+    BackendCapabilities, BackendError, ConnectionItem, CoreMemoryDetail, DnsAnswer, DnsQueryRecord,
+    DnsQueryResult, GeneralConfig, GeneralPatch, LogEntry, LogLevel, MemoryBudget, MitmCaInfo,
+    MitmExchangeSummary, ProviderCatalog, ProviderItem, ProxyCatalog, ProxyGroup, ProxyGroupType,
+    ProxyNode, RuleItem, SubscriptionUserInfo, TailnetLoginState, TailnetPeer, TailnetPingPath,
+    TailnetPingResult, TailnetState, TailnetStatus, TunConfig, TunnelMode,
 };
 
 /// 获取当前 Unix 秒级时间戳。
@@ -583,6 +583,55 @@ pub fn mitm_summary_from_ipc(summary: &ipc::MitmExchangeSummary) -> MitmExchange
     }
 }
 
+/// 将上游 `core.stats(view: "detail")` 转换为纯领域 `CoreMemoryDetail`，仅映射实际存在的字段。
+pub fn core_stats_to_memory_detail(stats: &ipc::CoreStats) -> CoreMemoryDetail {
+    let map_budget = |b: &ipc::Budget| MemoryBudget {
+        used: b.used,
+        limit: b.limit,
+    };
+    let process = stats.process.as_ref();
+    let mitm = stats.mitm.as_ref();
+    let conns = stats.connections.as_ref();
+    let dns = stats.dns.as_ref();
+    let rules = stats.rules.as_ref();
+    let runtime = stats.runtime.as_ref();
+    CoreMemoryDetail {
+        rss_bytes: stats.rss,
+        rss_anon_bytes: process.and_then(|p| p.rss_anon_bytes),
+        rss_file_bytes: process.and_then(|p| p.rss_file_bytes),
+        rss_shmem_bytes: process.and_then(|p| p.rss_shmem_bytes),
+        physical_footprint_bytes: process.and_then(|p| p.physical_footprint_bytes),
+        private_commit_bytes: process.and_then(|p| p.private_commit_bytes),
+        native_heap_in_use_bytes: process.and_then(|p| p.native_heap_in_use_bytes),
+        native_heap_reserved_bytes: process.and_then(|p| p.native_heap_reserved_bytes),
+        shared_idle_bytes: stats.shared_idle_bytes,
+        mitm_capture: mitm.and_then(|m| m.capture_bytes.as_ref()).map(map_budget),
+        mitm_body: mitm.and_then(|m| m.body_bytes.as_ref()).map(map_budget),
+        mitm_cached_leaf_count: mitm.and_then(|m| m.cached_leaf_count),
+        mitm_cached_leaf_der_bytes: mitm.and_then(|m| m.cached_leaf_der_bytes),
+        connections_open: conns.map(|c| c.open),
+        udp_flows: conns.map(|c| c.udp_flows),
+        nat_slots: conns.map(|c| c.nat_slots),
+        connection_record_estimated_bytes: conns.and_then(|c| c.record_estimated_bytes),
+        udp_state_estimated_bytes: conns.and_then(|c| c.udp_state_estimated_bytes),
+        dns_main_cache: dns.map(|d| map_budget(&d.main_cache)),
+        dns_cache_entries: dns.and_then(|d| d.cache_entries),
+        dns_cache_storage_estimated_bytes: dns.and_then(|d| d.cache_storage_estimated_bytes),
+        dns_fake_ip_v4: dns.and_then(|d| d.fake_ip_v4.as_ref()).map(map_budget),
+        dns_fake_ip_v6: dns.and_then(|d| d.fake_ip_v6.as_ref()).map(map_budget),
+        dns_fake_ip_storage_estimated_bytes: dns.and_then(|d| d.fake_ip_storage_estimated_bytes),
+        rules_main_table_bytes: rules.map(|r| r.main_table_bytes),
+        rules_main_count: rules.and_then(|r| r.main_count),
+        rules_program_estimated_bytes: rules.and_then(|r| r.program_estimated_bytes),
+        rules_provider_estimated_bytes: rules.and_then(|r| r.provider_estimated_bytes),
+        rules_provider_count: rules.and_then(|r| r.provider_count),
+        tailscale_go_bytes: stats.tailscale.as_ref().map(|t| t.go_bytes),
+        runtime_workers: runtime.map(|r| r.workers),
+        runtime_alive_tasks: runtime.map(|r| r.alive_tasks),
+        runtime_global_queue_depth: runtime.map(|r| r.global_queue_depth),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -657,5 +706,63 @@ mod tests {
         assert_eq!(ping.latency_us, 2_350);
         assert_eq!(ping.path, TailnetPingPath::Relay);
         assert_eq!(ping.via, "tok");
+    }
+
+    #[test]
+    fn core_stats_detail_converts_only_present_fields() {
+        let stats = ipc::CoreStats {
+            rss: 4096,
+            process: Some(ipc::ProcessStats {
+                rss_anon_bytes: Some(2048),
+                physical_footprint_bytes: Some(5120),
+                ..ipc::ProcessStats::default()
+            }),
+            mitm: Some(ipc::MitmStats {
+                capture_bytes: Some(ipc::Budget {
+                    used: 100,
+                    limit: 1024,
+                }),
+                body_bytes: None,
+                cached_leaf_count: Some(3),
+                cached_leaf_der_bytes: Some(900),
+            }),
+            dns: Some(ipc::DnsStats {
+                main_cache: ipc::Budget {
+                    used: 10,
+                    limit: 500,
+                },
+                cache_entries: Some(10),
+                ..ipc::DnsStats::default()
+            }),
+            tailscale: Some(ipc::TailscaleStats { go_bytes: 256 }),
+            runtime: Some(ipc::RuntimeStats {
+                workers: 2,
+                alive_tasks: 7,
+                global_queue_depth: 1,
+            }),
+            ..ipc::CoreStats::default()
+        };
+        let detail = core_stats_to_memory_detail(&stats);
+        assert_eq!(detail.rss_bytes, 4096);
+        assert_eq!(detail.rss_anon_bytes, Some(2048));
+        assert_eq!(detail.rss_file_bytes, None);
+        assert_eq!(
+            detail.mitm_capture,
+            Some(MemoryBudget {
+                used: 100,
+                limit: 1024
+            })
+        );
+        assert_eq!(detail.mitm_body, None);
+        assert_eq!(
+            detail.dns_main_cache,
+            Some(MemoryBudget {
+                used: 10,
+                limit: 500
+            })
+        );
+        assert_eq!(detail.tailscale_go_bytes, Some(256));
+        assert_eq!(detail.connections_open, None);
+        assert_eq!(detail.runtime_alive_tasks, Some(7));
     }
 }

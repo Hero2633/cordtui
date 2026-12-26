@@ -238,6 +238,32 @@ impl EffectExecutor {
             Effect::ProbeServiceDelays => {
                 self.spawn_service_probes();
             }
+            Effect::ProbeSingleService(target) => {
+                let backend = Arc::clone(&self.backend);
+                let tx = self.event_tx.clone();
+                let timeout_ms = self.config.delay_test_timeout_ms;
+                tokio::spawn(async move {
+                    let result = backend.probe_service_delay(&target, timeout_ms).await;
+                    let _ = tx.send(BackendEvent::ServiceProbeUpdated(result)).await;
+                    let _ = tx.send(BackendEvent::ServiceProbesFinished).await;
+                });
+            }
+            Effect::LoadCoreMemoryDetail => {
+                let backend = Arc::clone(&self.backend);
+                let tx = self.event_tx.clone();
+                tokio::spawn(async move {
+                    let result = backend.core_memory_detail().await.map(Box::new);
+                    let _ = tx.send(BackendEvent::CoreMemoryDetailLoaded(result)).await;
+                });
+            }
+            Effect::ReleaseCoreMemory => {
+                let backend = Arc::clone(&self.backend);
+                let tx = self.event_tx.clone();
+                tokio::spawn(async move {
+                    let result = backend.release_core_memory().await;
+                    let _ = tx.send(BackendEvent::CoreMemoryReleased(result)).await;
+                });
+            }
             Effect::LoadSystemProxy => {
                 self.spawn_sysproxy_load();
             }

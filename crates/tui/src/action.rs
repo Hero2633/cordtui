@@ -5,14 +5,14 @@ use std::collections::HashMap;
 use cordtui_domain::{
     BackendError, BackupExportReport, BackupExportRequest, BackupInspectReport,
     BackupRestoreReport, BackupRestoreRequest, BackupScope, CaptureOverview, ConfigReloadSource,
-    ConnectionSnapshot, CoreRuntimeInfo, CoreVersion, DaemonSettings, DnsQueryRecord,
-    DnsQueryResult, ExitIpInfo, GeneralConfig, GeneralPatch, LogEntry, LogLevel, MemorySample,
-    MitmCaInfo, MitmConfig, MitmModuleStatus, MitmScriptRunResult, MitmStatus, MitmTrustCheck,
-    MitmValidationIssue, ProfileEntry, ProfileExportResult, ProfilePatch, ProfilePreview,
-    ProfileValidationReport, ProviderCatalog, ProxyCatalog, RestoreStrategy, RuleItem,
-    ServiceProbeResult, StreamEvent, SystemProxyStatus, TailnetConfig, TailnetConfigUpdate,
-    TailnetPingResult, TailnetStatus, TrafficRange, TrafficSample, TrafficStatsReport, TunnelMode,
-    UiLanguage, ValidationWarning,
+    ConnectionSnapshot, CoreMemoryDetail, CoreRuntimeInfo, CoreVersion, DaemonSettings,
+    DnsQueryRecord, DnsQueryResult, ExitIpInfo, GeneralConfig, GeneralPatch, LogEntry, LogLevel,
+    MemorySample, MitmCaInfo, MitmConfig, MitmModuleStatus, MitmScriptRunResult, MitmStatus,
+    MitmTrustCheck, MitmValidationIssue, ProfileEntry, ProfileExportResult, ProfilePatch,
+    ProfilePreview, ProfileValidationReport, ProviderCatalog, ProxyCatalog, RestoreStrategy,
+    RuleItem, ServiceProbeResult, ServiceProbeTarget, StreamEvent, SystemProxyStatus,
+    TailnetConfig, TailnetConfigUpdate, TailnetPingResult, TailnetStatus, TrafficRange,
+    TrafficSample, TrafficStatsReport, TunnelMode, UiLanguage, ValidationWarning,
 };
 
 use crate::hit_map::ScrollRegion;
@@ -474,6 +474,18 @@ pub enum ModalState {
         selected: usize,
         scroll: usize,
     },
+    /// Dashboard 内存详情弹窗（含 `core.stats(detail)` 拆解与释放内存）。
+    MemoryDetail {
+        scroll: usize,
+    },
+    /// Dashboard 配置详情弹窗。
+    ProfileDetail {
+        scroll: usize,
+    },
+    /// Dashboard 服务状态全量详情弹窗（含单条复测）。
+    ServiceStatusDetail {
+        scroll: usize,
+    },
 }
 
 /// 命令面板中的内置命令标识。
@@ -698,6 +710,13 @@ pub enum Action {
     RefreshProbes,
     RefreshExitIp,
     RefreshServiceProbes,
+    OpenMemoryDetailModal,
+    RefreshCoreMemoryDetail,
+    ReleaseCoreMemory,
+    OpenProfileDetailModal,
+    OpenServiceStatusModal,
+    RetestServiceProbe(usize),
+    ScrollDashboardGroups(isize),
     DismissOverlay,
     Quit,
     ForceQuit,
@@ -1012,6 +1031,8 @@ pub enum BackendEvent {
     IntranetIpLoaded(Option<String>),
     ServiceProbeUpdated(ServiceProbeResult),
     ServiceProbesFinished,
+    CoreMemoryDetailLoaded(Result<Box<CoreMemoryDetail>, BackendError>),
+    CoreMemoryReleased(Result<(), BackendError>),
     SystemProxyUpdated(SystemProxyStatus),
     SystemProxyFailed(BackendError),
     TrafficStream(StreamEvent<TrafficSample>),
@@ -1094,6 +1115,9 @@ pub enum Effect {
     LoadDashboardProbes,
     ProbeExitIp,
     ProbeServiceDelays,
+    ProbeSingleService(ServiceProbeTarget),
+    LoadCoreMemoryDetail,
+    ReleaseCoreMemory,
     LoadSystemProxy,
     SetSystemProxy(bool),
     PatchGeneral(GeneralPatch),

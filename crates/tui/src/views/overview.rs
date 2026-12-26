@@ -4,8 +4,6 @@
 //! - Row 3 (23:25:28:24): 内网 IP/局域网代理卡 + 配置进度卡 + 2x2 服务状态卡 + 内存双色卡
 //! - Row 4 (60:40): 3 胶囊连接/请求/DNS 切换卡 + 2 列策略组快捷卡
 
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use cordtui_domain::TunnelMode;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
@@ -16,7 +14,7 @@ use ratatui::widgets::canvas::{Canvas, Line as CanvasLine};
 use ratatui::widgets::{Block, Paragraph};
 
 use crate::action::DashboardActivityTab;
-use crate::hit_map::{HitMap, MouseTarget};
+use crate::hit_map::{HitMap, MouseTarget, ScrollRegion};
 use crate::i18n::{self, t};
 use crate::state::AppState;
 use crate::theme::{self, icons};
@@ -702,7 +700,7 @@ fn render_row3(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_map: &mu
     render_intranet_card(frame, cols[0], state, hit_map);
     render_profile_card(frame, cols[1], state, hit_map);
     render_services_card(frame, cols[2], state, hit_map);
-    render_memory_card(frame, cols[3], state);
+    render_memory_card(frame, cols[3], state, hit_map);
 }
 
 fn render_intranet_card(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_map: &mut HitMap) {
@@ -732,6 +730,30 @@ fn render_intranet_card(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit
             ))
             .style(theme::card_style()),
             Rect::new(inner.x, inner.y + 1, inner.width, 1),
+        );
+    }
+
+    if inner.height >= 4 {
+        let port_text = if state.general.mixed_port > 0 {
+            match lang {
+                crate::UiLanguage::ZhCn => format!("混合端口 {}", state.general.mixed_port),
+                crate::UiLanguage::EnUs => format!("Mixed port {}", state.general.mixed_port),
+            }
+        } else {
+            t(lang, "混合端口已禁用", "Mixed port disabled").to_owned()
+        };
+        let port_style = if state.general.mixed_port > 0 {
+            theme::muted_style()
+        } else {
+            Style::default().fg(theme::WARNING).bg(theme::BG_CARD)
+        };
+        frame.render_widget(
+            Paragraph::new(Span::styled(
+                theme::truncate_display(&port_text, usize::from(inner.width)),
+                port_style,
+            ))
+            .style(theme::card_style()),
+            Rect::new(inner.x, inner.y + 2, inner.width, 1),
         );
     }
 
@@ -813,6 +835,9 @@ fn render_profile_card(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_
         return;
     }
 
+    // 先注册整卡打开详情弹窗，再注册右上 `[ 更新 ]` 保证按钮优先命中。
+    hit_map.register(area, MouseTarget::OverviewProfileCard);
+
     let refresh_label = format!("[ {} ]", t(lang, "更新", "Upd"));
     let refresh_w = theme::display_width(&refresh_label) as u16;
     if inner.width > refresh_w + 4 {
@@ -842,23 +867,28 @@ fn render_profile_card(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_
     );
 
     if inner.height >= 2 {
-        let sub = active
+        let (sub, sub_color) = active
             .and_then(|p| {
                 p.subscription_info
                     .as_ref()
                     .and_then(|i| i.expire_unix)
-                    .map(|exp| format_expire_days(exp, lang))
+                    .map(|exp| crate::views::overview_modals::expire_status(exp, lang))
                     .or_else(|| {
                         p.updated_at_rfc3339
                             .as_deref()
-                            .map(|ts| ts.chars().take(16).collect())
+                            .map(|ts| (ts.chars().take(16).collect(), theme::TEXT_MUTED))
                     })
             })
-            .unwrap_or_else(|| t(lang, "本地 / 默认", "Local / Default").to_owned());
+            .unwrap_or_else(|| {
+                (
+                    t(lang, "本地 / 默认", "Local / Default").to_owned(),
+                    theme::TEXT_MUTED,
+                )
+            });
         frame.render_widget(
             Paragraph::new(Span::styled(
                 theme::truncate_display(&sub, usize::from(inner.width)),
-                theme::muted_style(),
+                Style::default().fg(sub_color).bg(theme::BG_CARD),
             ))
             .style(theme::card_style()),
             Rect::new(inner.x, inner.y + 1, inner.width, 1),
@@ -882,11 +912,25 @@ fn render_profile_card(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_
         })
         .unwrap_or_else(|| (0.0, t(lang, "无流量配额信息", "No quota info").to_owned()));
 
+    let quota_color = if ratio >= 0.90 {
+        theme::DANGER
+    } else {
+        theme::ACCENT
+    };
+
     if inner.height >= 3 {
+        let txt_style = if ratio >= 0.90 {
+            Style::default()
+                .fg(theme::DANGER)
+                .bg(theme::BG_CARD)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            theme::secondary_text_style()
+        };
         frame.render_widget(
             Paragraph::new(Span::styled(
                 theme::truncate_display(&quota_text, usize::from(inner.width)),
-                theme::secondary_text_style(),
+                txt_style,
             ))
             .style(theme::card_style()),
             Rect::new(inner.x, inner.y + 2, inner.width, 1),
@@ -895,7 +939,7 @@ fn render_profile_card(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_
 
     if inner.height >= 4 {
         let bar_y = inner.y + inner.height - 1;
-        let bar = theme::progress_bar_line(ratio, usize::from(inner.width), theme::ACCENT);
+        let bar = theme::progress_bar_line(ratio, usize::from(inner.width), quota_color);
         frame.render_widget(
             Paragraph::new(bar).style(theme::card_style()),
             Rect::new(inner.x, bar_y, inner.width, 1),
@@ -925,6 +969,9 @@ fn render_services_card(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit
     } else {
         (t(lang, "待探测", "Pending"), theme::TEXT_MUTED)
     };
+
+    // 先注册整卡打开全量服务详情弹窗，再注册右上 `[ 测速 ]` 保证按钮优先命中。
+    hit_map.register(area, MouseTarget::OverviewServicesCard);
 
     let btn = format!("[ {} ]", t(lang, "测速", "Test"));
     let btn_w = theme::display_width(&btn) as u16;
@@ -1056,11 +1103,12 @@ fn render_services_card(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit
     }
 }
 
-fn render_memory_card(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
+fn render_memory_card(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_map: &mut HitMap) {
     let lang = state.language;
     let block = theme::card_block();
     let inner = block.inner(area);
     frame.render_widget(block, area);
+    hit_map.register(area, MouseTarget::OverviewMemoryCard);
     if inner.height == 0 || inner.width == 0 {
         return;
     }
@@ -1203,7 +1251,7 @@ fn render_memory_card(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
 }
 
 /// Row 4 (60:40)：左 3 胶囊活动卡（实时连接 / 最近请求 / DNS查询）+ 右 2 列策略组快捷卡
-fn render_row4(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_map: &mut HitMap) {
+fn render_row4(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map: &mut HitMap) {
     if area.height < 3 || area.width < 16 {
         return;
     }
@@ -1456,7 +1504,7 @@ fn render_compact_conn_row(
 fn render_groups_shortcut_card(
     frame: &mut Frame<'_>,
     area: Rect,
-    state: &AppState,
+    state: &mut AppState,
     hit_map: &mut HitMap,
 ) {
     let lang = state.language;
@@ -1467,18 +1515,23 @@ fn render_groups_shortcut_card(
         return;
     }
 
-    let groups = &state.proxies.catalog.groups;
-    let header = format!("{} {}", t(lang, "策略组", "Groups"), groups.len());
-    frame.render_widget(
-        Paragraph::new(Span::styled(header, theme::heading_style())).style(theme::card_style()),
-        Rect::new(inner.x, inner.y, inner.width, 1),
-    );
+    let groups_len = state.proxies.catalog.groups.len();
+    let header_left = format!("{} {groups_len}", t(lang, "策略组", "Groups"));
 
-    if inner.height < 2 || groups.is_empty() {
+    if inner.height < 2 || groups_len == 0 {
+        frame.render_widget(
+            Paragraph::new(Span::styled(header_left, theme::heading_style()))
+                .style(theme::card_style()),
+            Rect::new(inner.x, inner.y, inner.width, 1),
+        );
         return;
     }
 
     let grid_area = Rect::new(inner.x, inner.y + 1, inner.width, inner.height - 1);
+    hit_map.register(
+        grid_area,
+        MouseTarget::ScrollArea(ScrollRegion::DashboardGroups),
+    );
     let cols = if grid_area.width >= 30 {
         2usize
     } else {
@@ -1491,11 +1544,73 @@ fn render_groups_shortcut_card(
         card_h
     };
     let rows_fit = usize::from(grid_area.height.saturating_add(1) / stride.max(1)).max(1);
+    let total_rows = groups_len.div_ceil(cols);
+    let max_row_scroll = total_rows.saturating_sub(rows_fit);
+    let row_scroll = state.overview.groups_scroll.min(max_row_scroll);
+    state.overview.groups_scroll = row_scroll;
+
+    // 当策略组超出一屏时在标题栏右侧渲染翻页箭头与范围，不丢弃后续分组。
+    if max_row_scroll > 0 && inner.width >= 16 {
+        let first_idx = row_scroll * cols + 1;
+        let last_idx = ((row_scroll + rows_fit) * cols).min(groups_len);
+        let range_txt = format!("{first_idx}-{last_idx}/{groups_len}");
+        let prev_lbl = format!("[{}]", icons::CHEVRON_LEFT);
+        let next_lbl = format!("[{}]", icons::CHEVRON_RIGHT);
+        let prev_w = theme::display_width(&prev_lbl) as u16;
+        let next_w = theme::display_width(&next_lbl) as u16;
+        let range_w = theme::display_width(&range_txt) as u16;
+        let ctrl_w = prev_w + 1 + range_w + 1 + next_w;
+        let left_w = inner.width.saturating_sub(ctrl_w + 1);
+        frame.render_widget(
+            Paragraph::new(Span::styled(
+                theme::truncate_display(&header_left, usize::from(left_w)),
+                theme::heading_style(),
+            ))
+            .style(theme::card_style()),
+            Rect::new(inner.x, inner.y, left_w, 1),
+        );
+        let next_x = inner.x + inner.width - next_w;
+        let range_x = next_x - range_w - 1;
+        let prev_x = range_x - prev_w - 1;
+        let prev_rect = Rect::new(prev_x, inner.y, prev_w, 1);
+        let next_rect = Rect::new(next_x, inner.y, next_w, 1);
+        frame.render_widget(
+            Paragraph::new(Span::styled(prev_lbl, theme::pill_subtle_style())),
+            prev_rect,
+        );
+        frame.render_widget(
+            Paragraph::new(Span::styled(range_txt, theme::muted_style()))
+                .style(theme::card_style()),
+            Rect::new(range_x, inner.y, range_w, 1),
+        );
+        frame.render_widget(
+            Paragraph::new(Span::styled(next_lbl, theme::pill_subtle_style())),
+            next_rect,
+        );
+        hit_map.register(prev_rect, MouseTarget::OverviewGroupsScrollPrev);
+        hit_map.register(next_rect, MouseTarget::OverviewGroupsScrollNext);
+    } else {
+        frame.render_widget(
+            Paragraph::new(Span::styled(header_left, theme::heading_style()))
+                .style(theme::card_style()),
+            Rect::new(inner.x, inner.y, inner.width, 1),
+        );
+    }
+
+    let start_idx = row_scroll * cols;
     let max_cards = rows_fit * cols;
 
-    for (idx, group) in groups.iter().take(max_cards).enumerate() {
-        let r = idx / cols;
-        let c = idx % cols;
+    for (slot, group) in state
+        .proxies
+        .catalog
+        .groups
+        .iter()
+        .skip(start_idx)
+        .take(max_cards)
+        .enumerate()
+    {
+        let r = slot / cols;
+        let c = slot % cols;
         let y = grid_area.y + (r as u16) * stride;
         if y >= grid_area.y + grid_area.height {
             break;
@@ -1522,14 +1637,19 @@ fn render_groups_shortcut_card(
             .to_string();
         let badge = format!(" {initial} ");
         let now_name = group.now.as_deref().unwrap_or("-");
-        let delay_opt = state
-            .proxies
-            .catalog
-            .node(now_name)
-            .and_then(|n| n.delay_ms);
+        let node_opt = state.proxies.catalog.node(now_name);
+        let is_timeout = node_opt.is_some_and(|n| !n.alive || n.delay_ms == Some(0));
+        let delay_opt = node_opt.and_then(|n| n.delay_ms);
 
-        let name_budget = usize::from(col_w).saturating_sub(theme::display_width(&badge) + 1);
-        let line1 = Line::from(vec![
+        let warn_tag = if is_timeout {
+            format!(" {}", t(lang, "超时", "TO"))
+        } else {
+            String::new()
+        };
+        let warn_w = theme::display_width(&warn_tag);
+        let name_budget =
+            usize::from(col_w).saturating_sub(theme::display_width(&badge) + warn_w + 1);
+        let mut line1_spans = vec![
             Span::styled(badge, theme::pill_soft_accent_style()),
             Span::styled(" ", theme::inner_card_style()),
             Span::styled(
@@ -1539,14 +1659,36 @@ fn render_groups_shortcut_card(
                     .bg(theme::BG_CARD_INNER)
                     .add_modifier(Modifier::BOLD),
             ),
-        ]);
+        ];
+        if is_timeout {
+            line1_spans.push(Span::styled(
+                warn_tag,
+                Style::default()
+                    .fg(theme::DANGER)
+                    .bg(theme::BG_CARD_INNER)
+                    .add_modifier(Modifier::BOLD),
+            ));
+        }
         frame.render_widget(
-            Paragraph::new(line1).style(theme::inner_card_style()),
+            Paragraph::new(Line::from(line1_spans)).style(theme::inner_card_style()),
             Rect::new(card_rect.x, card_rect.y, card_rect.width, 1),
         );
 
         if card_rect.height >= 2 {
-            let delay_str = delay_opt.map(|ms| format!(" {ms}ms")).unwrap_or_default();
+            let (delay_str, delay_color) = if is_timeout {
+                (format!(" {}", t(lang, "超时", "TO")), theme::DANGER)
+            } else if let Some(ms) = delay_opt {
+                let col = if ms < 150 {
+                    theme::SUCCESS
+                } else if ms <= 400 {
+                    theme::WARNING
+                } else {
+                    theme::DANGER
+                };
+                (format!(" {ms}ms"), col)
+            } else {
+                (String::new(), theme::SUCCESS)
+            };
             let now_budget =
                 usize::from(col_w).saturating_sub(theme::display_width(&delay_str) + 2);
             let line2 = Line::from(vec![
@@ -1558,7 +1700,7 @@ fn render_groups_shortcut_card(
                 ),
                 Span::styled(
                     delay_str,
-                    Style::default().fg(theme::SUCCESS).bg(theme::BG_CARD_INNER),
+                    Style::default().fg(delay_color).bg(theme::BG_CARD_INNER),
                 ),
             ]);
             frame.render_widget(
@@ -1571,20 +1713,5 @@ fn render_groups_shortcut_card(
             card_rect,
             MouseTarget::OverviewProxyGroupCard(group.name.clone()),
         );
-    }
-}
-
-fn format_expire_days(expire_unix: u64, lang: crate::UiLanguage) -> String {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    if expire_unix <= now {
-        return t(lang, "已到期", "Expired").to_owned();
-    }
-    let days = (expire_unix - now) / 86_400;
-    match lang {
-        crate::UiLanguage::ZhCn => format!("剩余 {days} 天"),
-        crate::UiLanguage::EnUs => format!("{days}d left"),
     }
 }

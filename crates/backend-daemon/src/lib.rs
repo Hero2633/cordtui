@@ -16,13 +16,13 @@ use async_trait::async_trait;
 use cordtui_domain::{
     BackendCapabilities, BackendError, BackupExportReport, BackupExportRequest,
     BackupInspectReport, BackupRestoreReport, BackupRestoreRequest, CaptureOverview,
-    ConfigReloadSource, ConnectionSnapshot, CoreBackend, CoreRuntimeInfo, CoreVersion, CtlRequest,
-    CtlResponse, CtlStreamFrame, CtlStreamKind, DaemonSettings, DnsQueryRecord, DnsQueryResult,
-    ExitIpInfo, GeneralConfig, GeneralPatch, LogEntry, LogLevel, MemorySample, MitmCaInfo,
-    MitmConfig, MitmModuleStatus, MitmScriptRunResult, MitmStatus, MitmTrustCheck,
-    MitmValidationIssue, ProviderCatalog, ProxyCatalog, RuleItem, ServiceProbeResult,
-    ServiceProbeTarget, StreamSubscription, TailnetConfig, TailnetConfigUpdate, TailnetPingResult,
-    TailnetStatus, TrafficRange, TrafficSample, TrafficStatsReport,
+    ConfigReloadSource, ConnectionSnapshot, CoreBackend, CoreMemoryDetail, CoreRuntimeInfo,
+    CoreVersion, CtlRequest, CtlResponse, CtlStreamFrame, CtlStreamKind, DaemonSettings,
+    DnsQueryRecord, DnsQueryResult, ExitIpInfo, GeneralConfig, GeneralPatch, LogEntry, LogLevel,
+    MemorySample, MitmCaInfo, MitmConfig, MitmModuleStatus, MitmScriptRunResult, MitmStatus,
+    MitmTrustCheck, MitmValidationIssue, ProviderCatalog, ProxyCatalog, RuleItem,
+    ServiceProbeResult, ServiceProbeTarget, StreamSubscription, TailnetConfig, TailnetConfigUpdate,
+    TailnetPingResult, TailnetStatus, TrafficRange, TrafficSample, TrafficStatsReport,
 };
 use tracing::warn;
 
@@ -688,6 +688,17 @@ impl CoreBackend for DaemonBackend {
     async fn set_daemon_settings(&self, settings: DaemonSettings) -> Result<(), BackendError> {
         self.call_ack(CtlRequest::SetDaemonSettings { settings })
             .await
+    }
+
+    async fn core_memory_detail(&self) -> Result<CoreMemoryDetail, BackendError> {
+        match self.call(CtlRequest::CoreMemoryDetail).await? {
+            CtlResponse::CoreMemoryDetail(detail) => Ok(*detail),
+            other => Err(frame::unexpected_response("CoreMemoryDetail", &other)),
+        }
+    }
+
+    async fn release_core_memory(&self) -> Result<(), BackendError> {
+        self.call_ack(CtlRequest::ReleaseCoreMemory).await
     }
 
     async fn export_backup(

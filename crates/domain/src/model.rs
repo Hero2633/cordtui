@@ -329,6 +329,85 @@ pub struct MemorySample {
     pub os_limit_bytes: u64,
 }
 
+/// 内存/缓存预算使用量（严格对齐上游 `concord` `core.stats` 的 `Budget`）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemoryBudget {
+    pub used: u64,
+    pub limit: u64,
+}
+
+/// 内核 `core.stats(view: "detail")` 实报的分项内存与运行资源拆解。
+/// 仅包含上游实际存在的字段，缺失项保持 `None`，禁止前端杜撰占位数值。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CoreMemoryDetail {
+    #[serde(default)]
+    pub rss_bytes: u64,
+    #[serde(default)]
+    pub rss_anon_bytes: Option<u64>,
+    #[serde(default)]
+    pub rss_file_bytes: Option<u64>,
+    #[serde(default)]
+    pub rss_shmem_bytes: Option<u64>,
+    #[serde(default)]
+    pub physical_footprint_bytes: Option<u64>,
+    #[serde(default)]
+    pub private_commit_bytes: Option<u64>,
+    #[serde(default)]
+    pub native_heap_in_use_bytes: Option<u64>,
+    #[serde(default)]
+    pub native_heap_reserved_bytes: Option<u64>,
+    #[serde(default)]
+    pub shared_idle_bytes: Option<u64>,
+    #[serde(default)]
+    pub mitm_capture: Option<MemoryBudget>,
+    #[serde(default)]
+    pub mitm_body: Option<MemoryBudget>,
+    #[serde(default)]
+    pub mitm_cached_leaf_count: Option<u64>,
+    #[serde(default)]
+    pub mitm_cached_leaf_der_bytes: Option<u64>,
+    #[serde(default)]
+    pub connections_open: Option<u64>,
+    #[serde(default)]
+    pub udp_flows: Option<u64>,
+    #[serde(default)]
+    pub nat_slots: Option<u64>,
+    #[serde(default)]
+    pub connection_record_estimated_bytes: Option<u64>,
+    #[serde(default)]
+    pub udp_state_estimated_bytes: Option<u64>,
+    #[serde(default)]
+    pub dns_main_cache: Option<MemoryBudget>,
+    #[serde(default)]
+    pub dns_cache_entries: Option<u64>,
+    #[serde(default)]
+    pub dns_cache_storage_estimated_bytes: Option<u64>,
+    #[serde(default)]
+    pub dns_fake_ip_v4: Option<MemoryBudget>,
+    #[serde(default)]
+    pub dns_fake_ip_v6: Option<MemoryBudget>,
+    #[serde(default)]
+    pub dns_fake_ip_storage_estimated_bytes: Option<u64>,
+    #[serde(default)]
+    pub rules_main_table_bytes: Option<u64>,
+    #[serde(default)]
+    pub rules_main_count: Option<u64>,
+    #[serde(default)]
+    pub rules_program_estimated_bytes: Option<u64>,
+    #[serde(default)]
+    pub rules_provider_estimated_bytes: Option<u64>,
+    #[serde(default)]
+    pub rules_provider_count: Option<u64>,
+    #[serde(default)]
+    pub tailscale_go_bytes: Option<u64>,
+    #[serde(default)]
+    pub runtime_workers: Option<u64>,
+    #[serde(default)]
+    pub runtime_alive_tasks: Option<u64>,
+    #[serde(default)]
+    pub runtime_global_queue_depth: Option<u64>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConnectionItem {
     #[serde(default)]

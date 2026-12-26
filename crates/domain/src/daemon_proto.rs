@@ -108,6 +108,8 @@ fn static_capability_label(capability: &str) -> &'static str {
         "mitm run script" => "mitm run script",
         "engine control" => "engine control",
         "daemon settings" => "daemon settings",
+        "core memory detail" => "core memory detail",
+        "core release memory" => "core release memory",
         "backup & restore" => "backup & restore",
         "profile edit" => "profile edit",
         "profile reorder" => "profile reorder",
@@ -330,6 +332,8 @@ pub enum CtlRequest {
     SetDaemonSettings {
         settings: DaemonSettings,
     },
+    CoreMemoryDetail,
+    ReleaseCoreMemory,
 
     // 本地备份与恢复
     BackupExport {
@@ -430,6 +434,7 @@ pub enum CtlResponse {
     MitmModules(Vec<MitmModuleStatus>),
     MitmScriptOutput(MitmScriptRunResult),
     DaemonSettings(DaemonSettings),
+    CoreMemoryDetail(Box<CoreMemoryDetail>),
     BackupExported(BackupExportReport),
     BackupInspected(BackupInspectReport),
     BackupRestored(BackupRestoreReport),
@@ -611,6 +616,8 @@ mod tests {
                     subscription_update_interval_secs: 21_600,
                 },
             },
+            CtlRequest::CoreMemoryDetail,
+            CtlRequest::ReleaseCoreMemory,
             CtlRequest::BackupExport {
                 request: BackupExportRequest {
                     path: PathBuf::from("backups/cordtui-backup.json"),
@@ -689,6 +696,17 @@ mod tests {
             CtlResponse::DaemonSettings(DaemonSettings {
                 subscription_update_interval_secs: 43_200,
             }),
+            CtlResponse::CoreMemoryDetail(Box::new(CoreMemoryDetail {
+                rss_bytes: 64 * 1024 * 1024,
+                rss_anon_bytes: Some(32 * 1024 * 1024),
+                dns_main_cache: Some(MemoryBudget {
+                    used: 120,
+                    limit: 4096,
+                }),
+                tailscale_go_bytes: Some(4 * 1024 * 1024),
+                runtime_workers: Some(4),
+                ..CoreMemoryDetail::default()
+            })),
             CtlResponse::CaptureOverview(CaptureOverview {
                 http_requests: 120,
                 failed_requests: 3,

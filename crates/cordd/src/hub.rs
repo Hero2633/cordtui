@@ -26,9 +26,9 @@ use tracing::{debug, info, warn};
 
 use crate::cli::CorddPaths;
 use crate::convert::{
-    apply_proxy_delta, catalog_from_ipc, connection_from_ipc, derive_capabilities,
-    dns_entry_to_record, dns_query_result_from_ipc, engine_state_label, format_fault,
-    general_from_ipc, ipc_error_to_backend, log_entry_from_ipc, log_level_to_ipc,
+    apply_proxy_delta, catalog_from_ipc, connection_from_ipc, core_stats_to_memory_detail,
+    derive_capabilities, dns_entry_to_record, dns_query_result_from_ipc, engine_state_label,
+    format_fault, general_from_ipc, ipc_error_to_backend, log_entry_from_ipc, log_level_to_ipc,
     mesh_ping_from_ipc, mesh_status_to_tailnet, mitm_cert_to_ca_info, mitm_summary_from_ipc,
     patch_to_ipc, providers_from_ipc, rules_from_ipc, unix_now_secs,
 };
@@ -1893,6 +1893,26 @@ impl DaemonHub {
                     .map_err(|err| BackendError::Internal {
                         message: format!("failed to persist cordd settings: {err}"),
                     })?;
+                Ok(CtlResponse::Ack)
+            }
+            CtlRequest::CoreMemoryDetail => {
+                let client = self.require_client().await?;
+                let stats = client
+                    .core_stats(&ipc::CoreStatsParams {
+                        view: Some(ipc::StatsView::Detail),
+                    })
+                    .await
+                    .map_err(ipc_error_to_backend)?;
+                Ok(CtlResponse::CoreMemoryDetail(Box::new(
+                    core_stats_to_memory_detail(&stats),
+                )))
+            }
+            CtlRequest::ReleaseCoreMemory => {
+                let client = self.require_client().await?;
+                client
+                    .core_release_memory()
+                    .await
+                    .map_err(ipc_error_to_backend)?;
                 Ok(CtlResponse::Ack)
             }
             CtlRequest::BackupExport { request } => {

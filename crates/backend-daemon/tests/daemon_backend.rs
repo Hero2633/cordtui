@@ -470,6 +470,10 @@ async fn handle_unary(
         CtlRequest::SetDaemonSettings { settings } => {
             to_ack(backend.set_daemon_settings(settings).await)
         }
+        CtlRequest::CoreMemoryDetail => to_resp(backend.core_memory_detail().await, |detail| {
+            CtlResponse::CoreMemoryDetail(Box::new(detail))
+        }),
+        CtlRequest::ReleaseCoreMemory => to_ack(backend.release_core_memory().await),
         CtlRequest::BackupExport { request } => to_resp(
             backend.export_backup(request).await,
             CtlResponse::BackupExported,
@@ -582,6 +586,11 @@ async fn unary_rpc_capabilities_errors_and_profile_store_proxy() -> Result<(), B
     };
     backend.set_daemon_settings(updated_settings).await?;
     assert_eq!(backend.daemon_settings().await?, updated_settings);
+    let mem_detail_before = backend.core_memory_detail().await?;
+    assert!(mem_detail_before.rss_bytes > 0);
+    backend.release_core_memory().await?;
+    let mem_detail_after = backend.core_memory_detail().await?;
+    assert!(mem_detail_after.rss_bytes <= mem_detail_before.rss_bytes);
     assert_eq!(restarted_runtime.engine_state, "running");
     assert!(restarted_runtime.started_at_unix.is_some());
 

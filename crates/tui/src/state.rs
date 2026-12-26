@@ -8,13 +8,14 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use cordtui_domain::{
     AgeKeyPatch, AuthKeyUpdate, BackendCapabilities, BackupExportRequest, BackupRestoreRequest,
     BackupScope, CaptureOverview, ConfigReloadSource, ConnectionItem, ConnectionSnapshot,
-    ConnectionSortField, CoreRuntimeInfo, CoreVersion, DaemonSettings, DnsQueryRecord, ExitIpInfo,
-    GeneralConfig, GeneralPatch, LogEntry, LogLevel, MemorySample, MitmConfig, MitmModuleStatus,
-    MitmScriptRunResult, MitmStatus, MitmTrustCheck, MitmValidationIssue, ProfileEntry,
-    ProfilePatch, ProviderCatalog, ProviderItem, ProxyCatalog, ProxyMemberView, ProxySortOrder,
-    RestoreStrategy, RuleItem, ServiceProbeResult, StreamEvent, SystemProxyStatus, TailnetConfig,
-    TailnetConfigUpdate, TailnetInboundPorts, TailnetPingResult, TailnetStatus, TrafficRange,
-    TrafficSample, TrafficStatsReport, TunPatch, TunnelMode, UiLanguage, parse_tailnet_port_list,
+    ConnectionSortField, CoreMemoryDetail, CoreRuntimeInfo, CoreVersion, DaemonSettings,
+    DnsQueryRecord, ExitIpInfo, GeneralConfig, GeneralPatch, LogEntry, LogLevel, MemorySample,
+    MitmConfig, MitmModuleStatus, MitmScriptRunResult, MitmStatus, MitmTrustCheck,
+    MitmValidationIssue, ProfileEntry, ProfilePatch, ProviderCatalog, ProviderItem, ProxyCatalog,
+    ProxyMemberView, ProxySortOrder, RestoreStrategy, RuleItem, ServiceProbeResult,
+    ServiceProbeTarget, StreamEvent, SystemProxyStatus, TailnetConfig, TailnetConfigUpdate,
+    TailnetInboundPorts, TailnetPingResult, TailnetStatus, TrafficRange, TrafficSample,
+    TrafficStatsReport, TunPatch, TunnelMode, UiLanguage, parse_tailnet_port_list,
     validate_tailnet_control_url, validate_tailnet_dialer_proxy, validate_tailnet_inbound,
 };
 
@@ -106,6 +107,11 @@ pub struct OverviewState {
     pub service_probes: Vec<ServiceProbeResult>,
     pub service_probing: bool,
     pub activity_tab: DashboardActivityTab,
+    pub memory_detail: Option<CoreMemoryDetail>,
+    pub memory_detail_loading: bool,
+    pub memory_detail_error: Option<String>,
+    pub releasing_memory: bool,
+    pub groups_scroll: usize,
 }
 
 impl OverviewState {
@@ -976,6 +982,52 @@ impl AppState {
                     "Probing service latencies...",
                 )));
                 effects.push(Effect::ProbeServiceDelays);
+            }
+            Action::OpenMemoryDetailModal => {
+                self.overview.memory_detail_loading = true;
+                self.overview.memory_detail_error = None;
+                self.modal = Some(ModalState::MemoryDetail { scroll: 0 });
+                effects.push(Effect::LoadCoreMemoryDetail);
+            }
+            Action::RefreshCoreMemoryDetail => {
+                self.overview.memory_detail_loading = true;
+                self.overview.memory_detail_error = None;
+                effects.push(Effect::LoadCoreMemoryDetail);
+            }
+            Action::ReleaseCoreMemory => {
+                self.overview.releasing_memory = true;
+                self.status = Some(StatusMessage::info(t(
+                    lang,
+                    "正在请求内核释放内存...",
+                    "Requesting core memory release...",
+                )));
+                effects.push(Effect::ReleaseCoreMemory);
+            }
+            Action::OpenProfileDetailModal => {
+                self.modal = Some(ModalState::ProfileDetail { scroll: 0 });
+            }
+            Action::OpenServiceStatusModal => {
+                self.modal = Some(ModalState::ServiceStatusDetail { scroll: 0 });
+            }
+            Action::RetestServiceProbe(idx) => {
+                if let Some(item) = self.overview.service_probes.get_mut(idx) {
+                    item.delay_ms = None;
+                    let target = ServiceProbeTarget {
+                        name: item.name.clone(),
+                        url: item.url.clone(),
+                    };
+                    self.overview.service_probing = true;
+                    self.status = Some(StatusMessage::info(match lang {
+                        UiLanguage::ZhCn => format!("正在复测服务 {}...", target.name),
+                        UiLanguage::EnUs => format!("Retesting {}...", target.name),
+                    }));
+                    effects.push(Effect::ProbeSingleService(target));
+                }
+            }
+            Action::ScrollDashboardGroups(delta) => {
+                let total_rows = self.proxies.catalog.groups.len().max(1);
+                self.overview.groups_scroll =
+                    shift_scroll(self.overview.groups_scroll, total_rows, delta);
             }
             Action::ToggleEngine => {
                 if !self.capabilities.supports_engine_control {
@@ -3355,6 +3407,39 @@ impl AppState {
             BackendEvent::ServiceProbesFinished => {
                 self.overview.service_probing = false;
             }
+            BackendEvent::CoreMemoryDetailLoaded(result) => {
+                self.overview.memory_detail_loading = false;
+                match result {
+                    Ok(detail) => {
+                        self.overview.current_memory.in_use_bytes = detail.rss_bytes;
+                        self.overview.memory_detail = Some(*detail);
+                        self.overview.memory_detail_error = None;
+                    }
+                    Err(err) => {
+                        self.overview.memory_detail_error = Some(err.to_string());
+                    }
+                }
+            }
+            BackendEvent::CoreMemoryReleased(result) => {
+                self.overview.releasing_memory = false;
+                match result {
+                    Ok(()) => {
+                        self.overview.memory_detail_loading = true;
+                        self.status = Some(StatusMessage::success(t(
+                            lang,
+                            "已触发内核释放内存，正在刷新统计...",
+                            "Core memory release triggered; refreshing stats...",
+                        )));
+                        effects.push(Effect::LoadCoreMemoryDetail);
+                    }
+                    Err(err) => {
+                        self.status = Some(StatusMessage::error(match lang {
+                            UiLanguage::ZhCn => format!("释放内存失败：{err}"),
+                            UiLanguage::EnUs => format!("Failed to release memory: {err}"),
+                        }));
+                    }
+                }
+            }
             BackendEvent::SystemProxyUpdated(status) => {
                 let was_pending = matches!(
                     &self.status,
@@ -4735,7 +4820,11 @@ impl AppState {
                     let count = Self::filtered_commands(query).len();
                     shift_index(selected, count, delta);
                 }
-                ModalState::Help { scroll } | ModalState::TrafficRankDetail { scroll, .. } => {
+                ModalState::Help { scroll }
+                | ModalState::TrafficRankDetail { scroll, .. }
+                | ModalState::MemoryDetail { scroll }
+                | ModalState::ProfileDetail { scroll }
+                | ModalState::ServiceStatusDetail { scroll } => {
                     *scroll = shift_scroll(*scroll, 64, delta);
                 }
                 ModalState::ValidationWarnings {
@@ -4947,7 +5036,11 @@ impl AppState {
                     let count = Self::filtered_commands(query).len();
                     *selected = if top || count == 0 { 0 } else { count - 1 };
                 }
-                ModalState::Help { scroll } | ModalState::TrafficRankDetail { scroll, .. } => {
+                ModalState::Help { scroll }
+                | ModalState::TrafficRankDetail { scroll, .. }
+                | ModalState::MemoryDetail { scroll }
+                | ModalState::ProfileDetail { scroll }
+                | ModalState::ServiceStatusDetail { scroll } => {
                     *scroll = if top { 0 } else { 64 };
                 }
                 ModalState::ValidationWarnings {
@@ -5148,6 +5241,12 @@ impl AppState {
             ScrollRegion::RequestsDns => {
                 let len = self.filtered_dns_records().len();
                 shift_index(&mut self.requests.dns_selected, len, delta);
+            }
+            ScrollRegion::DashboardGroups => {
+                let total = self.proxies.catalog.groups.len().max(1);
+                let step = if delta > 0 { 1 } else { -1 };
+                self.overview.groups_scroll =
+                    shift_scroll(self.overview.groups_scroll, total, step);
             }
             ScrollRegion::ToolsMenu => {
                 shift_index(&mut self.tools.menu_selected, TOOLS_MENU_COUNT, delta);
@@ -5549,7 +5648,10 @@ impl AppState {
             | ModalState::ValidationWarnings { .. }
             | ModalState::ProfilePreview { .. }
             | ModalState::TailnetPeerDetail { .. }
-            | ModalState::TailnetLoginUrl { .. } => {
+            | ModalState::TailnetLoginUrl { .. }
+            | ModalState::MemoryDetail { .. }
+            | ModalState::ProfileDetail { .. }
+            | ModalState::ServiceStatusDetail { .. } => {
                 self.modal = None;
             }
             ModalState::ProxyGroupPicker { selected, .. } => {

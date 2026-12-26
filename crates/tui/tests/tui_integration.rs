@@ -331,6 +331,9 @@ async fn zero_forbidden_chars_across_all_six_pages_tools_subpages_and_modals() {
                 selected: 0,
                 scroll: 0,
             },
+            ModalState::MemoryDetail { scroll: 0 },
+            ModalState::ProfileDetail { scroll: 0 },
+            ModalState::ServiceStatusDetail { scroll: 0 },
         ];
         state.active_tab = Tab::Dashboard;
         for modal in modals {
@@ -577,6 +580,199 @@ async fn proxies_adaptive_columns_nested_group_single_click_locate_and_modal_int
     );
     assert_eq!(click_behind, Action::DismissOverlay);
     assert_eq!(hit_map.scroll_target(tab4_x, tab4_y), None);
+
+    executor.shutdown();
+}
+
+#[tokio::test]
+async fn dashboard_fc7_detail_modals_release_memory_intranet_port_and_group_scroll() {
+    use cordtui_domain::{
+        ProfileEntry, ProxyGroup, ProxyGroupType, ProxyNode, SubscriptionUserInfo,
+    };
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let backend = Arc::new(MockBackend::with_sample_data());
+    let mut config = TuiConfig::default();
+    // 配置 5 个服务探测目标，验证弹窗展示全量服务而非仅首页 2x2 前 4 项。
+    config
+        .service_probes
+        .push(cordtui_domain::ServiceProbeTarget {
+            name: "ExtraSvc".into(),
+            url: "https://extra.example.com".into(),
+        });
+    let mut state = AppState::new(&config, true, backend.capabilities());
+    let (tx, mut rx) = mpsc::channel(128);
+    let executor = EffectExecutor::new(backend.clone(), None, config, tx);
+    executor.dispatch(Effect::LoadInitialData);
+    drain_events(&mut state, &executor, &mut rx, 80).await;
+
+    // 注入高用量（>=90%）且即将到期（<=7 天）的激活订阅，以及一个超时策略组和额外多组触发滚动。
+    let now_secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(1_700_000_000);
+    state.profiles.entries = vec![ProfileEntry {
+        id: "p-warn".into(),
+        name: "WarnSub".into(),
+        source_url: Some("https://example.com/sub?token=secret-value".into()),
+        updated_at_rfc3339: Some("2025-01-01T00:00:00Z".into()),
+        active: true,
+        subscription_info: Some(SubscriptionUserInfo {
+            upload_bytes: 5 * 1024 * 1024 * 1024,
+            download_bytes: 90 * 1024 * 1024 * 1024,
+            total_bytes: 100 * 1024 * 1024 * 1024,
+            expire_unix: Some(now_secs + 3 * 86_400),
+        }),
+        auto_update: None,
+        auto_update_interval_minutes: None,
+        has_age_key: false,
+    }];
+    state.general.mixed_port = 7890;
+    state.proxies.catalog.nodes.push(ProxyNode {
+        name: "DEAD-NODE".into(),
+        node_type: "Trojan".into(),
+        alive: false,
+        delay_ms: None,
+        udp: false,
+    });
+    state.proxies.catalog.groups.push(ProxyGroup {
+        name: "TIMEOUT-GRP".into(),
+        group_type: ProxyGroupType::Selector,
+        now: Some("DEAD-NODE".into()),
+        fixed: None,
+        members: vec!["DEAD-NODE".into()],
+    });
+    for i in 1..=8 {
+        state.proxies.catalog.groups.push(ProxyGroup {
+            name: format!("G-MORE-{i}"),
+            group_type: ProxyGroupType::Selector,
+            now: Some("DIRECT".into()),
+            fixed: None,
+            members: vec!["DIRECT".into()],
+        });
+    }
+
+    let mut hit_map = HitMap::new();
+    let mut dbl = DoubleClickTracker::new();
+    let t0 = Instant::now();
+    let mut term = Terminal::new(TestBackend::new(140, 40)).expect("term");
+
+    // 1) IntranetIpCard 显示混合端口；mixed_port=0 时显示已禁用
+    let screen = render_test_frame(&mut term, &mut state, &mut hit_map);
+    assert!(
+        screen.contains("7890"),
+        "intranet card should show mixed port:\n{screen}"
+    );
+    assert!(
+        screen.contains("超时") || screen.contains("TO"),
+        "dashboard group card should warn on timeout:\n{screen}"
+    );
+    state.general.mixed_port = 0;
+    let disabled_screen = render_test_frame(&mut term, &mut state, &mut hit_map);
+    assert!(
+        disabled_screen.contains("混合端口已禁用")
+            || disabled_screen.contains("Mixed port disabled")
+    );
+    state.general.mixed_port = 7890;
+
+    // 2) Dashboard 策略组卡片翻页滚动
+    render_test_frame(&mut term, &mut state, &mut hit_map);
+    let (next_x, next_y) = hit_map
+        .center_of(&MouseTarget::OverviewGroupsScrollNext)
+        .expect("OverviewGroupsScrollNext must be registered when groups overflow");
+    let scroll_act = map_mouse_event(&hit_map, &mut dbl, mouse_click(next_x, next_y), t0);
+    assert_eq!(scroll_act, Action::ScrollDashboardGroups(1));
+    state.reduce(scroll_act);
+    assert!(state.overview.groups_scroll >= 1);
+
+    // 3) 点击内存卡打开 MemoryDetailSheet 并点击 [ 释放内存 ]
+    let (mem_x, mem_y) = hit_map
+        .center_of(&MouseTarget::OverviewMemoryCard)
+        .expect("OverviewMemoryCard registered");
+    let mem_act = map_mouse_event(
+        &hit_map,
+        &mut dbl,
+        mouse_click(mem_x, mem_y),
+        t0 + Duration::from_millis(400),
+    );
+    assert_eq!(mem_act, Action::OpenMemoryDetailModal);
+    executor.dispatch_all(state.reduce(mem_act));
+    drain_events(&mut state, &executor, &mut rx, 80).await;
+    assert!(matches!(state.modal, Some(ModalState::MemoryDetail { .. })));
+    let mem_screen = render_test_frame(&mut term, &mut state, &mut hit_map);
+    assert!(mem_screen.contains("RSS"));
+    assert_buffer_has_zero_forbidden_chars(&term, "MemoryDetailModal");
+
+    let (rel_x, rel_y) = hit_map
+        .center_of(&MouseTarget::OverviewReleaseMemoryButton)
+        .expect("OverviewReleaseMemoryButton registered");
+    let rel_act = map_mouse_event(
+        &hit_map,
+        &mut dbl,
+        mouse_click(rel_x, rel_y),
+        t0 + Duration::from_millis(800),
+    );
+    assert_eq!(rel_act, Action::ReleaseCoreMemory);
+    executor.dispatch_all(state.reduce(rel_act));
+    drain_events(&mut state, &executor, &mut rx, 100).await;
+    assert!(
+        backend
+            .recorded_calls()
+            .iter()
+            .any(|c| matches!(c, MockCall::ReleaseCoreMemory))
+    );
+    state.reduce(Action::DismissOverlay);
+
+    // 4) 点击配置卡打开 ProfileDetailSheet（脱敏 URL + >=90% 高用量提示）
+    render_test_frame(&mut term, &mut state, &mut hit_map);
+    let (prof_x, prof_y) = hit_map
+        .center_of(&MouseTarget::OverviewProfileCard)
+        .expect("OverviewProfileCard registered");
+    let prof_act = map_mouse_event(
+        &hit_map,
+        &mut dbl,
+        mouse_click(prof_x, prof_y),
+        t0 + Duration::from_millis(1200),
+    );
+    assert_eq!(prof_act, Action::OpenProfileDetailModal);
+    state.reduce(prof_act);
+    let prof_screen = render_test_frame(&mut term, &mut state, &mut hit_map);
+    assert!(prof_screen.contains("WarnSub"));
+    assert!(!prof_screen.contains("secret-value"));
+    assert!(prof_screen.contains("95%") || prof_screen.contains("90%"));
+    assert_buffer_has_zero_forbidden_chars(&term, "ProfileDetailModal");
+    state.reduce(Action::DismissOverlay);
+
+    // 5) 点击服务状态卡打开 ServiceStatusSheet 并单条复测第 5 项服务
+    render_test_frame(&mut term, &mut state, &mut hit_map);
+    let (svc_x, svc_y) = hit_map
+        .center_of(&MouseTarget::OverviewServicesCard)
+        .expect("OverviewServicesCard registered");
+    let svc_act = map_mouse_event(
+        &hit_map,
+        &mut dbl,
+        mouse_click(svc_x, svc_y),
+        t0 + Duration::from_millis(1600),
+    );
+    assert_eq!(svc_act, Action::OpenServiceStatusModal);
+    state.reduce(svc_act);
+    let svc_screen = render_test_frame(&mut term, &mut state, &mut hit_map);
+    assert!(svc_screen.contains("ExtraSvc"));
+    assert!(svc_screen.contains("未提供") || svc_screen.contains("N/A"));
+    assert_buffer_has_zero_forbidden_chars(&term, "ServiceStatusModal");
+
+    let (retest_x, retest_y) = hit_map
+        .center_of(&MouseTarget::OverviewRetestService(4))
+        .expect("OverviewRetestService(4) registered");
+    let retest_act = map_mouse_event(
+        &hit_map,
+        &mut dbl,
+        mouse_click(retest_x, retest_y),
+        t0 + Duration::from_millis(2000),
+    );
+    assert_eq!(retest_act, Action::RetestServiceProbe(4));
+    executor.dispatch_all(state.reduce(retest_act));
+    drain_events(&mut state, &executor, &mut rx, 80).await;
 
     executor.shutdown();
 }

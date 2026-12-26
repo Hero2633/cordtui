@@ -288,6 +288,21 @@ pub fn render(frame: &mut Frame<'_>, full_area: Rect, state: &AppState, hit_map:
                 frame, full_area, state, *selected, *scroll, lang, hit_map,
             );
         }
+        ModalState::MemoryDetail { scroll } => {
+            crate::views::overview_modals::render_memory_detail_modal(
+                frame, full_area, state, *scroll, hit_map,
+            );
+        }
+        ModalState::ProfileDetail { scroll } => {
+            crate::views::overview_modals::render_profile_detail_modal(
+                frame, full_area, state, *scroll, hit_map,
+            );
+        }
+        ModalState::ServiceStatusDetail { scroll } => {
+            crate::views::overview_modals::render_service_status_modal(
+                frame, full_area, state, *scroll, hit_map,
+            );
+        }
     }
 }
 

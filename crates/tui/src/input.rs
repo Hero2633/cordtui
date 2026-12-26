@@ -234,7 +234,11 @@ fn map_modal_key(modal: &ModalState, key: KeyEvent) -> Action {
             }
             _ => Action::Noop,
         },
-        ModalState::Help { .. } | ModalState::TrafficRankDetail { .. } => match key.code {
+        ModalState::Help { .. }
+        | ModalState::TrafficRankDetail { .. }
+        | ModalState::MemoryDetail { .. }
+        | ModalState::ProfileDetail { .. }
+        | ModalState::ServiceStatusDetail { .. } => match key.code {
             KeyCode::Esc | KeyCode::Char('?') | KeyCode::Enter | KeyCode::Char('q') => {
                 Action::ModalCancel
             }
@@ -519,6 +523,14 @@ pub fn map_mouse_event(
                 MouseTarget::OverviewTunToggle => Action::ToggleTun,
                 MouseTarget::OverviewUpdateActiveProfile => Action::UpdateActiveProfile,
                 MouseTarget::OverviewRefreshProbes => Action::RefreshServiceProbes,
+                MouseTarget::OverviewProfileCard => Action::OpenProfileDetailModal,
+                MouseTarget::OverviewServicesCard => Action::OpenServiceStatusModal,
+                MouseTarget::OverviewMemoryCard => Action::OpenMemoryDetailModal,
+                MouseTarget::OverviewReleaseMemoryButton => Action::ReleaseCoreMemory,
+                MouseTarget::OverviewRefreshMemoryDetailButton => Action::RefreshCoreMemoryDetail,
+                MouseTarget::OverviewRetestService(idx) => Action::RetestServiceProbe(*idx),
+                MouseTarget::OverviewGroupsScrollPrev => Action::ScrollDashboardGroups(-1),
+                MouseTarget::OverviewGroupsScrollNext => Action::ScrollDashboardGroups(1),
                 MouseTarget::DashboardActivityTab(tab) => Action::SetDashboardActivityTab(*tab),
                 MouseTarget::OverviewConnectionsCard => Action::JumpToRequests { dns_tab: false },
                 MouseTarget::OverviewDnsCard => Action::JumpToRequests { dns_tab: true },

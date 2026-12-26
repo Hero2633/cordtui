@@ -22,6 +22,7 @@ pub enum ScrollRegion {
     Profiles,
     RequestsConnections,
     RequestsDns,
+    DashboardGroups,
     ToolsMenu,
     ToolsNetwork,
     ToolsRules,
@@ -74,6 +75,14 @@ pub enum MouseTarget {
     OverviewTunToggle,
     OverviewUpdateActiveProfile,
     OverviewRefreshProbes,
+    OverviewProfileCard,
+    OverviewServicesCard,
+    OverviewMemoryCard,
+    OverviewReleaseMemoryButton,
+    OverviewRefreshMemoryDetailButton,
+    OverviewRetestService(usize),
+    OverviewGroupsScrollPrev,
+    OverviewGroupsScrollNext,
     DashboardActivityTab(DashboardActivityTab),
     OverviewConnectionsCard,
     OverviewDnsCard,
@@ -274,6 +283,9 @@ impl HitMap {
                 }
                 MouseTarget::ScrollArea(region) => return Some(*region),
                 MouseTarget::ProxyGroupRow(_) => return Some(ScrollRegion::ProxyGroups),
+                MouseTarget::OverviewProxyGroupCard(_) => {
+                    return Some(ScrollRegion::DashboardGroups);
+                }
                 MouseTarget::ProxyNodeRow(_)
                 | MouseTarget::ProxyGroupHeaderToggle(_)
                 | MouseTarget::ProxyGroupLocate(_)
