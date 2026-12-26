@@ -1311,3 +1311,98 @@ async fn daemon_hub_backup_export_inspect_restore_syncs_settings_watch() {
 
     let _ = std::fs::remove_dir_all(&base_dir);
 }
+
+#[tokio::test]
+async fn config_overrides_rpc_persists_losslessly_and_returns_reload_warning_without_dropping_disk()
+{
+    let unique = format!(
+        "cordd-ovr-{}-{}",
+        std::process::id(),
+        generate_session_token()
+    );
+    let base_dir = std::env::temp_dir().join(unique);
+    let config_dir = base_dir.join("config");
+    let state_dir = base_dir.join("state");
+    std::fs::create_dir_all(config_dir.join("runtime")).unwrap();
+    std::fs::create_dir_all(&state_dir).unwrap();
+
+    // 预置 overrides.yaml 含 mitm 与用户自定义键
+    std::fs::write(
+        config_dir.join("overrides.yaml"),
+        "mitm:\n  enable: true\n  hostname:\n    - api.example.com\nuser-custom: keep\n",
+    )
+    .unwrap();
+
+    let fake_concord_bin = make_fake_validator_script(&base_dir);
+    let paths = CorddPaths {
+        store: StorePaths {
+            config_dir: config_dir.clone(),
+            state_dir: state_dir.clone(),
+            active_config_path: config_dir.join("runtime").join("active.yaml"),
+        },
+        ctl_socket: base_dir.join("run").join("ctl.sock"),
+        core_socket: state_dir.join("ipc").join("core.sock"),
+        traffic_ledger_path: state_dir.join("traffic_ledger.json"),
+        settings_path: state_dir.join("cordd-settings.json"),
+        last_apply_meta_path: state_dir.join("last_apply.json"),
+    };
+    let hub = DaemonHub::new(paths.clone(), fake_concord_bin);
+
+    let CtlResponse::ConfigOverrides(mut loaded) =
+        hub.handle_request(CtlRequest::GetConfigOverrides).await
+    else {
+        panic!("expected ConfigOverrides");
+    };
+    assert!(loaded.raw_yaml.contains("api.example.com"));
+
+    // 写入 General/Network/TUN/DNS/Sniffer/NTP 覆写（此时无激活配置，应持久化并返回明确告警）
+    loaded.general.mixed_port = Some(7890);
+    loaded.general.unified_delay = Some(true);
+    loaded.network.routing_mark = Some(6666);
+    loaded.tun.mtu = Some(1500);
+    loaded.dns.enable = Some(true);
+    loaded.sniffer.enable = Some(true);
+    loaded.ntp.enable = Some(true);
+
+    let CtlResponse::ConfigOverrideSaved(saved) = hub
+        .handle_request(CtlRequest::SaveConfigOverrides { overrides: loaded })
+        .await
+    else {
+        panic!("expected ConfigOverrideSaved");
+    };
+    assert!(!saved.reload_applied);
+    assert!(saved.reload_warning.is_some());
+    let disk_yaml = std::fs::read_to_string(paths.store.overrides_path()).unwrap();
+    assert!(disk_yaml.contains("api.example.com"));
+    assert!(disk_yaml.contains("user-custom: keep"));
+    assert!(disk_yaml.contains("routing-mark: 6666"));
+
+    // 端口冲突被拒绝且不破坏磁盘现有文件
+    let mut bad = saved.overrides.clone();
+    bad.general.port = Some(7890);
+    let CtlResponse::Error(err) = hub
+        .handle_request(CtlRequest::SaveConfigOverrides {
+            overrides: Box::new(bad),
+        })
+        .await
+    else {
+        panic!("expected port conflict error");
+    };
+    assert!(matches!(err, cordtui_domain::CtlError::Rejected { .. }));
+
+    // 原始 YAML 保存自动剥离外部控制器键
+    let CtlResponse::ConfigOverrideSaved(raw_saved) = hub
+        .handle_request(CtlRequest::SaveRawOverridesYaml {
+            raw_yaml: "mixed-port: 7891\nexternal-controller: 0.0.0.0:9090\nsecret: s3cr3t\n"
+                .into(),
+        })
+        .await
+    else {
+        panic!("expected ConfigOverrideSaved for raw yaml");
+    };
+    assert_eq!(raw_saved.overrides.general.mixed_port, Some(7891));
+    assert!(!raw_saved.overrides.raw_yaml.contains("external-controller"));
+    assert!(!raw_saved.overrides.raw_yaml.contains("s3cr3t"));
+
+    let _ = std::fs::remove_dir_all(&base_dir);
+}

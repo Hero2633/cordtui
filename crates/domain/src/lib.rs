@@ -3,6 +3,7 @@
 
 pub mod backend;
 pub mod backup;
+pub mod config_override;
 pub mod daemon_proto;
 pub mod error;
 pub mod mock;
@@ -15,6 +16,11 @@ pub use backend::{BackendCapabilities, CoreBackend, StreamEvent, StreamSubscript
 pub use backup::{
     BackupExportReport, BackupExportRequest, BackupInspectReport, BackupRestoreReport,
     BackupRestoreRequest, BackupScope, RestoreStrategy,
+};
+pub use config_override::{
+    ConfigOverrideSaveResult, ConfigOverrides, DnsOverrides, GeneralOverrides, NetworkOverrides,
+    NtpOverrides, SnifferOverrides, TunOverrides, format_masked_auth_list, mask_auth_entry,
+    redact_auth_secrets, validate_port_conflicts,
 };
 pub use daemon_proto::{
     CTL_PROTOCOL_VERSION, CtlEnvelope, CtlError, CtlMessage, CtlRequest, CtlResponse,

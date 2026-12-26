@@ -1841,6 +1841,60 @@ impl DaemonHub {
         Ok(())
     }
 
+    /// 覆写配置原子落盘后尝试重建 `active.yaml` 并热重载内核；
+    /// 若重建或重载失败，返回脱敏告警而不丢弃已落盘的 `overrides.yaml`。
+    async fn reload_active_after_override_save(
+        &self,
+        auth_entries: Option<&[String]>,
+    ) -> (bool, Option<String>) {
+        let active_id = match self.profile_store.list_profiles().await {
+            Ok(profiles) => profiles.into_iter().find(|p| p.active).map(|p| p.id),
+            Err(err) => {
+                let msg = cordtui_domain::redact_auth_secrets(&err.to_string(), auth_entries);
+                warn!(error = %msg, "overrides saved, but listing profiles failed");
+                return (false, Some(format!("failed to list profiles: {msg}")));
+            }
+        };
+
+        let Some(active_id) = active_id else {
+            return (
+                false,
+                Some("no active profile; saved to overrides.yaml for next activation".into()),
+            );
+        };
+
+        let path = match self.profile_store.build_active_config(&active_id).await {
+            Ok((cordtui_domain::ConfigReloadSource::Path(path), _)) => path,
+            Ok(_) => {
+                return (
+                    false,
+                    Some("active profile did not produce a file path".into()),
+                );
+            }
+            Err(err) => {
+                let msg = cordtui_domain::redact_auth_secrets(&err.to_string(), auth_entries);
+                warn!(error = %msg, "overrides saved, but rebuilding active.yaml failed");
+                return (false, Some(format!("rebuild active.yaml failed: {msg}")));
+            }
+        };
+
+        if self.mirror.read().await.engine_state == "stopped" {
+            return (
+                false,
+                Some("engine is stopped; saved to overrides.yaml and active.yaml".into()),
+            );
+        }
+
+        match self.apply_active_config_path(&path, None).await {
+            Ok(()) => (true, None),
+            Err(err) => {
+                let msg = cordtui_domain::redact_auth_secrets(&err.to_string(), auth_entries);
+                warn!(error = %msg, "overrides saved, but live reload failed");
+                (false, Some(format!("live reload failed: {msg}")))
+            }
+        }
+    }
+
     /// 处理全部控制面 unary 请求并映射为 `CtlResponse`。
     pub async fn handle_request(&self, request: CtlRequest) -> CtlResponse {
         match self.dispatch_request(request).await {
@@ -2874,6 +2928,88 @@ impl DaemonHub {
                 Ok(CtlResponse::MitmExchangeBody(
                     res.result.as_ref().map(crate::mitm::body_preview_from_ipc),
                 ))
+            }
+
+            // 核心配置覆写（General / Network / TUN / DNS / Sniffer / NTP + 原始 YAML）
+            CtlRequest::GetConfigOverrides => {
+                let config_dir = self.paths.store.config_dir.clone();
+                let cfg = tokio::task::spawn_blocking(move || {
+                    cordtui_profile_store::read_config_overrides_file(&config_dir)
+                })
+                .await
+                .map_err(|err| BackendError::Internal {
+                    message: format!("read config overrides task panicked: {err}"),
+                })?
+                .map_err(BackendError::from)?;
+                Ok(CtlResponse::ConfigOverrides(Box::new(cfg)))
+            }
+            CtlRequest::SaveConfigOverrides { overrides } => {
+                let conflicts = cordtui_domain::validate_port_conflicts(&overrides.general);
+                if !conflicts.is_empty() {
+                    return Err(BackendError::Rejected {
+                        status: Some(400),
+                        code: Some("port_conflict".into()),
+                        message: conflicts.join("; "),
+                    });
+                }
+                let config_dir = self.paths.store.config_dir.clone();
+                let to_write = *overrides;
+                let auth_entries = to_write.general.authentication.clone();
+                let saved = tokio::task::spawn_blocking(move || {
+                    cordtui_profile_store::write_config_overrides_file(&config_dir, &to_write)
+                })
+                .await
+                .map_err(|err| BackendError::Internal {
+                    message: format!("write config overrides task panicked: {err}"),
+                })?
+                .map_err(|err| {
+                    let msg = cordtui_domain::redact_auth_secrets(
+                        &err.to_string(),
+                        auth_entries.as_deref(),
+                    );
+                    BackendError::Rejected {
+                        status: Some(400),
+                        code: Some("invalid_override".into()),
+                        message: msg,
+                    }
+                })?;
+
+                let (reload_applied, reload_warning) = self
+                    .reload_active_after_override_save(saved.general.authentication.as_deref())
+                    .await;
+                Ok(CtlResponse::ConfigOverrideSaved(Box::new(
+                    cordtui_domain::ConfigOverrideSaveResult {
+                        overrides: saved,
+                        reload_applied,
+                        reload_warning,
+                    },
+                )))
+            }
+            CtlRequest::SaveRawOverridesYaml { raw_yaml } => {
+                let config_dir = self.paths.store.config_dir.clone();
+                let saved = tokio::task::spawn_blocking(move || {
+                    cordtui_profile_store::write_raw_overrides_yaml_file(&config_dir, &raw_yaml)
+                })
+                .await
+                .map_err(|err| BackendError::Internal {
+                    message: format!("write raw overrides yaml task panicked: {err}"),
+                })?
+                .map_err(|err| BackendError::Rejected {
+                    status: Some(400),
+                    code: Some("invalid_yaml".into()),
+                    message: err.to_string(),
+                })?;
+
+                let (reload_applied, reload_warning) = self
+                    .reload_active_after_override_save(saved.general.authentication.as_deref())
+                    .await;
+                Ok(CtlResponse::ConfigOverrideSaved(Box::new(
+                    cordtui_domain::ConfigOverrideSaveResult {
+                        overrides: saved,
+                        reload_applied,
+                        reload_warning,
+                    },
+                )))
             }
 
             // ProfileStore 远程串行代理

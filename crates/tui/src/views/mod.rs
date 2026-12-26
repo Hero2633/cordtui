@@ -2,6 +2,7 @@
 //! 左侧固定垂直导航栏（含底部常驻遥测） + 右侧暖碳黑无硬边框主画布 + 底部极简单行提示栏 + 弹窗层。
 
 pub mod backup;
+pub mod config_overrides;
 pub mod mitm;
 pub mod modals;
 pub mod overview;

@@ -13,6 +13,7 @@ use crate::backup::{
     BackupExportReport, BackupExportRequest, BackupInspectReport, BackupRestoreReport,
     BackupRestoreRequest, BackupScope, RestoreStrategy,
 };
+use crate::config_override::{ConfigOverrideSaveResult, ConfigOverrides, validate_port_conflicts};
 use crate::error::BackendError;
 use crate::model::*;
 use crate::profile::{
@@ -89,6 +90,9 @@ pub enum MockCall {
     BackupExport(BackupExportRequest),
     BackupInspect(std::path::PathBuf),
     BackupRestore(BackupRestoreRequest),
+    ConfigOverrides,
+    SaveConfigOverrides(Box<ConfigOverrides>),
+    SaveRawOverridesYaml(String),
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -121,6 +125,8 @@ pub struct MockSnapshot {
     pub backup_export_report: Option<BackupExportReport>,
     pub backup_inspect_report: Option<BackupInspectReport>,
     pub backup_restore_report: Option<BackupRestoreReport>,
+    pub config_overrides: ConfigOverrides,
+    pub config_override_reload_warning: Option<String>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -1456,6 +1462,51 @@ impl CoreBackend for MockBackend {
             .begin(MockCall::DaemonSettings)?
             .snapshot
             .daemon_settings)
+    }
+
+    async fn config_overrides(&self) -> Result<ConfigOverrides, BackendError> {
+        Ok(self
+            .begin(MockCall::ConfigOverrides)?
+            .snapshot
+            .config_overrides
+            .clone())
+    }
+
+    async fn save_config_overrides(
+        &self,
+        overrides: ConfigOverrides,
+    ) -> Result<ConfigOverrideSaveResult, BackendError> {
+        let mut state = self.begin(MockCall::SaveConfigOverrides(Box::new(overrides.clone())))?;
+        let conflicts = validate_port_conflicts(&overrides.general);
+        if !conflicts.is_empty() {
+            return Err(BackendError::Rejected {
+                status: Some(400),
+                code: Some("port_conflict".into()),
+                message: conflicts.join("; "),
+            });
+        }
+        state.snapshot.config_overrides = overrides.clone();
+        let warning = state.snapshot.config_override_reload_warning.clone();
+        Ok(ConfigOverrideSaveResult {
+            overrides,
+            reload_applied: warning.is_none(),
+            reload_warning: warning,
+        })
+    }
+
+    async fn save_raw_overrides_yaml(
+        &self,
+        raw_yaml: String,
+    ) -> Result<ConfigOverrideSaveResult, BackendError> {
+        let mut state = self.begin(MockCall::SaveRawOverridesYaml(raw_yaml.clone()))?;
+        state.snapshot.config_overrides.raw_yaml = raw_yaml;
+        let overrides = state.snapshot.config_overrides.clone();
+        let warning = state.snapshot.config_override_reload_warning.clone();
+        Ok(ConfigOverrideSaveResult {
+            overrides,
+            reload_applied: warning.is_none(),
+            reload_warning: warning,
+        })
     }
 
     async fn set_daemon_settings(&self, settings: DaemonSettings) -> Result<(), BackendError> {

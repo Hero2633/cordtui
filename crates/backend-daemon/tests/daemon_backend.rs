@@ -533,6 +533,19 @@ async fn handle_unary(
             profiles.export_profile_yaml(&id, &path).await,
             CtlResponse::ProfileExported,
         ),
+        CtlRequest::GetConfigOverrides => to_resp(backend.config_overrides().await, |v| {
+            CtlResponse::ConfigOverrides(Box::new(v))
+        }),
+        CtlRequest::SaveConfigOverrides { overrides } => {
+            to_resp(backend.save_config_overrides(*overrides).await, |v| {
+                CtlResponse::ConfigOverrideSaved(Box::new(v))
+            })
+        }
+        CtlRequest::SaveRawOverridesYaml { raw_yaml } => {
+            to_resp(backend.save_raw_overrides_yaml(raw_yaml).await, |v| {
+                CtlResponse::ConfigOverrideSaved(Box::new(v))
+            })
+        }
         CtlRequest::Subscribe { .. } | CtlRequest::Unsubscribe { .. } => {
             CtlResponse::Error(BackendError::Unsupported("unexpected stream control").into())
         }
@@ -1015,5 +1028,46 @@ async fn slow_operations_use_dedicated_timeout_separate_from_fast_unary_rpcs()
     );
 
     handle.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn config_overrides_rpc_roundtrip_and_port_conflict_rejection() -> Result<(), BackendError> {
+    let server =
+        MockCtlServer::start("overrides", BackendCapabilities::daemon_native(), false).await;
+    let backend = DaemonBackend::connect(DaemonBackendConfig {
+        socket_path: server.sock_path.clone(),
+        request_timeout_ms: 3000,
+        fallback_capabilities: BackendCapabilities::default(),
+    })
+    .await?;
+
+    let mut cfg = backend.config_overrides().await?;
+    cfg.general.mixed_port = Some(7890);
+    cfg.general.unified_delay = Some(true);
+    cfg.network.routing_mark = Some(6666);
+    cfg.tun.mtu = Some(1500);
+    cfg.dns.enable = Some(true);
+    cfg.sniffer.enable = Some(true);
+    cfg.ntp.enable = Some(true);
+
+    let saved = backend.save_config_overrides(cfg.clone()).await?;
+    assert!(saved.reload_applied);
+    assert_eq!(saved.overrides.general.mixed_port, Some(7890));
+    assert_eq!(saved.overrides.network.routing_mark, Some(6666));
+
+    // 端口冲突应被明确拒绝
+    let mut bad = saved.overrides.clone();
+    bad.general.socks_port = Some(7890);
+    let err = backend
+        .save_config_overrides(bad)
+        .await
+        .expect_err("port conflict must be rejected");
+    assert!(matches!(err, BackendError::Rejected { .. }));
+
+    let raw_saved = backend
+        .save_raw_overrides_yaml("mixed-port: 7895\n".into())
+        .await?;
+    assert!(raw_saved.overrides.raw_yaml.contains("7895"));
     Ok(())
 }

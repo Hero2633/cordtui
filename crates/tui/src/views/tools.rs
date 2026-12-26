@@ -10,10 +10,10 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph, Wrap};
 
-use crate::action::{ResourcesTab, ToolsSubpage};
+use crate::action::{DnsTab, ResourcesTab, ToolsSubpage};
 use crate::hit_map::{HitMap, MouseTarget, ScrollRegion};
 use crate::i18n::{self, t};
-use crate::state::{AppState, NETWORK_SETTING_COUNT, ProviderKind};
+use crate::state::{AppState, NETWORK_RUNTIME_SETTING_COUNT, NETWORK_SETTING_COUNT, ProviderKind};
 use crate::theme::{self, icons};
 use crate::views::compute_scroll_offset;
 
@@ -54,6 +54,9 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map: 
         ToolsSubpage::Theme => render_theme_info(frame, area, state),
         ToolsSubpage::Keybindings => render_keybindings(frame, area, state, hit_map),
         ToolsSubpage::Backup => render_backup(frame, area, state, hit_map),
+        ToolsSubpage::General | ToolsSubpage::Tun | ToolsSubpage::Sniffer | ToolsSubpage::Ntp => {
+            super::config_overrides::render_subpage(frame, area, state, hit_map)
+        }
     }
 }
 
@@ -232,6 +235,50 @@ fn render_menu(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map:
                     lang,
                     "订阅自动更新间隔、配置重载与批量更新",
                     "Auto-update interval, reload & batch update",
+                ),
+            ),
+        ],
+    );
+
+    // 核心覆写组（索引 14..=17，保持 0..=13 原有菜单索引不变）
+    push_group(
+        &mut lines_spec,
+        t(lang, "配置覆写", "Overrides"),
+        &[
+            (
+                14,
+                t(lang, "通用设置", "General"),
+                t(
+                    lang,
+                    "多端口、统一延迟、鉴权、Hosts、UA 与测速参数",
+                    "Ports, unified-delay, auth, hosts, UA & test",
+                ),
+            ),
+            (
+                15,
+                "TUN",
+                t(
+                    lang,
+                    "MTU、拥塞控制、严格路由、UID/网卡/端口排除（14 项）",
+                    "MTU, congestion, strict route, UID/NIC/port filters",
+                ),
+            ),
+            (
+                16,
+                "Sniffer",
+                t(
+                    lang,
+                    "域名嗅探、目标覆写、HTTP/TLS/QUIC 端口（11 项）",
+                    "Domain sniffer, override-dest, HTTP/TLS/QUIC ports",
+                ),
+            ),
+            (
+                17,
+                "NTP",
+                t(
+                    lang,
+                    "NTP 服务器、端口、同步间隔与系统时钟写入（6 项）",
+                    "NTP server, port, interval & system clock sync",
                 ),
             ),
         ],
@@ -825,19 +872,30 @@ fn render_providers_list(
     }
 }
 
-/// 二级子页 2：核心 -> 网络（出站模式、TUN、系统代理、Allow LAN、IPv6、日志级别、Mixed Port、TCP 并发、进程模式）
-fn render_network(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_map: &mut HitMap) {
+/// 二级子页 2：核心 -> 网络（运行态快捷开关 0..9 + 网络覆写增强 9..15）
+fn render_network(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map: &mut HitMap) {
     let lang = state.language;
+    if area.height < 5 || area.width < 12 {
+        return;
+    }
+
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .spacing(1)
+        .constraints([Constraint::Length(3), Constraint::Min(4)])
+        .split(area);
+    super::config_overrides::render_toolbar(frame, chunks[0], state, hit_map);
+
     let block = theme::card_block();
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
+    let inner = block.inner(chunks[1]);
+    frame.render_widget(block, chunks[1]);
     hit_map.register(inner, MouseTarget::ScrollArea(ScrollRegion::ToolsNetwork));
 
     if inner.height == 0 || inner.width < 12 {
         return;
     }
 
-    let rows_meta: [(&str, &str); NETWORK_SETTING_COUNT] = [
+    let rows_meta: [(&str, &str); NETWORK_RUNTIME_SETTING_COUNT] = [
         (
             t(lang, "出站模式", "Outbound Mode"),
             t(lang, "规则 / 全局 / 直连", "Rule / Global / Direct"),
@@ -892,24 +950,35 @@ fn render_network(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_map: 
         ),
     ];
 
-    let step: u16 = if usize::from(inner.height) >= NETWORK_SETTING_COUNT * 2 {
-        2
-    } else {
-        1
-    };
+    let total = NETWORK_SETTING_COUNT;
+    let selected = state.tools.network_selected.min(total - 1);
+    state.tools.network_selected = selected;
+    let avail = usize::from(inner.height);
+    let scroll = compute_scroll_offset(selected, state.tools.network_scroll, avail, total);
+    state.tools.network_scroll = scroll;
 
-    for (idx, (label, desc)) in rows_meta.iter().enumerate() {
-        let y = inner.y.saturating_add((idx as u16).saturating_mul(step));
-        if y >= inner.y.saturating_add(inner.height) {
-            break;
+    for (vis_idx, idx) in (scroll..total).take(avail).enumerate() {
+        let row_rect = Rect::new(inner.x, inner.y + vis_idx as u16, inner.width, 1);
+        let is_selected = idx == selected;
+
+        if idx >= NETWORK_RUNTIME_SETTING_COUNT {
+            let ov_idx = idx - NETWORK_RUNTIME_SETTING_COUNT;
+            if let Some(&field) = super::config_overrides::NETWORK_OVERRIDE_FIELDS.get(ov_idx) {
+                super::config_overrides::render_override_field_row(
+                    frame,
+                    row_rect,
+                    &state.tools.config_overrides,
+                    field,
+                    is_selected,
+                    lang,
+                    MouseTarget::ToolsNetworkRow(idx),
+                    hit_map,
+                );
+            }
+            continue;
         }
-        // 双倍行距时在相邻两行间渲染 `BG_DIVIDER` 微暗色分隔带。
-        if step == 2 && idx > 0 {
-            let div_rect = Rect::new(inner.x, y.saturating_sub(1), inner.width, 1);
-            frame.render_widget(Block::default().style(theme::divider_style()), div_rect);
-        }
-        let row_rect = Rect::new(inner.x, y, inner.width, 1);
-        let is_selected = idx == state.tools.network_selected;
+
+        let (label, desc) = rows_meta[idx];
         let row_bg = if is_selected {
             theme::BG_ACTIVE_TINT
         } else {
@@ -1052,14 +1121,20 @@ fn render_right_pill(frame: &mut Frame<'_>, row_rect: Rect, span: Span<'static>)
     frame.render_widget(Paragraph::new(span), rect);
 }
 
-/// 二级子页 3：核心 -> DNS（清理 DNS / Fake-IP 缓存 + 快捷实时 DNS 查询）
+/// 二级子页 3：核心 -> DNS（清理 DNS / Fake-IP 缓存 + 快捷实时 DNS 查询 + 4 组 31 项覆写配置）
 fn render_dns(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map: &mut HitMap) {
+    let body_area = super::config_overrides::render_dns_tabs_header(frame, area, state, hit_map);
+    if state.tools.dns_tab != DnsTab::Live {
+        super::config_overrides::render_subpage(frame, body_area, state, hit_map);
+        return;
+    }
+
     let lang = state.language;
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .spacing(1)
         .constraints([Constraint::Length(3), Constraint::Min(3)])
-        .split(area);
+        .split(body_area);
 
     // 顶部操作卡
     let ops_block = theme::card_block();

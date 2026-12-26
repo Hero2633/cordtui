@@ -7,25 +7,26 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use cordtui_domain::{
     AgeKeyPatch, AuthKeyUpdate, BackendCapabilities, BackupExportRequest, BackupRestoreRequest,
-    BackupScope, CaptureOverview, ConfigReloadSource, ConnectionItem, ConnectionSnapshot,
-    ConnectionSortField, CoreMemoryDetail, CoreRuntimeInfo, CoreVersion, DaemonSettings,
-    DnsQueryRecord, ExitIpInfo, GeneralConfig, GeneralPatch, LogEntry, LogLevel, MemorySample,
-    MitmBodyPreview, MitmConfig, MitmExchangeDetail, MitmExchangeSummary, MitmModuleStatus,
-    MitmScriptRunResult, MitmStatus, MitmTrustCheck, MitmValidationIssue, ProfileEntry,
-    ProfilePatch, ProviderCatalog, ProviderItem, ProxyCatalog, ProxyMemberView, ProxySortOrder,
-    RestoreStrategy, RuleItem, ServiceProbeResult, ServiceProbeTarget, StreamEvent,
+    BackupScope, CaptureOverview, ConfigOverrides, ConfigReloadSource, ConnectionItem,
+    ConnectionSnapshot, ConnectionSortField, CoreMemoryDetail, CoreRuntimeInfo, CoreVersion,
+    DaemonSettings, DnsQueryRecord, ExitIpInfo, GeneralConfig, GeneralPatch, LogEntry, LogLevel,
+    MemorySample, MitmBodyPreview, MitmConfig, MitmExchangeDetail, MitmExchangeSummary,
+    MitmModuleStatus, MitmScriptRunResult, MitmStatus, MitmTrustCheck, MitmValidationIssue,
+    ProfileEntry, ProfilePatch, ProviderCatalog, ProviderItem, ProxyCatalog, ProxyMemberView,
+    ProxySortOrder, RestoreStrategy, RuleItem, ServiceProbeResult, ServiceProbeTarget, StreamEvent,
     SystemProxyStatus, TailnetConfig, TailnetConfigUpdate, TailnetInboundPorts, TailnetPingResult,
     TailnetStatus, TrafficRange, TrafficSample, TrafficStatsReport, TunPatch, TunnelMode,
-    UiLanguage, parse_tailnet_port_list, validate_tailnet_control_url,
+    UiLanguage, parse_tailnet_port_list, validate_port_conflicts, validate_tailnet_control_url,
     validate_tailnet_dialer_proxy, validate_tailnet_inbound,
 };
 
 use crate::TuiConfig;
 use crate::action::{
     Action, BackendEvent, BackupExportField, BackupRestoreField, BackupScopeTarget, COMMAND_SPECS,
-    CommandId, CommandSpec, ConfirmAction, DashboardActivityTab, DnsQueryField, EditProfileField,
-    Effect, ImportField, ModalState, ProxiesLayout, ProxiesViewMode, ProxyCardSize,
-    RequestsLeftTab, ResourcesTab, Tab, TailnetSettingField, TailnetTab, ToolsSubpage,
+    CommandId, CommandSpec, ConfirmAction, DashboardActivityTab, DnsQueryField, DnsTab,
+    EditProfileField, Effect, ImportField, ModalState, OverrideField, ProxiesLayout,
+    ProxiesViewMode, ProxyCardSize, RequestsLeftTab, ResourcesTab, Tab, TailnetSettingField,
+    TailnetTab, ToolsSubpage,
 };
 use crate::hit_map::ScrollRegion;
 use crate::i18n::{self, t};
@@ -33,10 +34,12 @@ use crate::theme;
 
 /// Dashboard 速率波形历史采样窗口长度。
 pub const SPARKLINE_HISTORY_CAPACITY: usize = 60;
-/// Tools 分组主菜单条目总数（资源 1 + 核心 4 + MITM 5 + 设置 4 = 14）。
-pub const TOOLS_MENU_COUNT: usize = 14;
-/// Tools -> 网络二级子页设置条目总数。
-pub const NETWORK_SETTING_COUNT: usize = 9;
+/// Tools 分组主菜单条目总数（资源 1 + 核心 4 + MITM 5 + 设置 4 + 配置覆写 4 = 18）。
+pub const TOOLS_MENU_COUNT: usize = 18;
+/// Tools -> 网络二级子页运行态快捷开关条目数（索引 `0..9`）。
+pub const NETWORK_RUNTIME_SETTING_COUNT: usize = 9;
+/// Tools -> 网络二级子页设置条目总数（运行态 9 项 + 网络覆写 6 项 = 15）。
+pub const NETWORK_SETTING_COUNT: usize = 15;
 /// 客户端内存保留的最近 DNS 查询记录上限。
 pub const MAX_DNS_RECORDS: usize = 200;
 /// Dashboard「最近请求」面板保留的观察连接上限。
@@ -452,6 +455,13 @@ pub struct ToolsState {
     pub menu_scroll: usize,
     pub resources_tab: ResourcesTab,
     pub network_selected: usize,
+    pub network_scroll: usize,
+    pub dns_tab: DnsTab,
+    pub config_overrides: ConfigOverrides,
+    pub config_overrides_dirty: bool,
+    pub config_overrides_saving: bool,
+    pub config_overrides_selected: usize,
+    pub config_overrides_scroll: usize,
     pub rules: Vec<RuleItem>,
     pub rule_selected: usize,
     pub rule_scroll: usize,
@@ -894,6 +904,8 @@ impl AppState {
                     | ModalState::BackupRestore { .. }
                     | ModalState::EditProfile { .. }
                     | ModalState::ExportProfile { .. }
+                    | ModalState::EditConfigOverride { .. }
+                    | ModalState::EditOverridesYaml { .. }
             );
         }
         self.is_searching()
@@ -2012,6 +2024,15 @@ impl AppState {
                 ToolsSubpage::MitmOptions => {
                     self.toggle_mitm_option(self.tools.mitm_option_selected);
                 }
+                ToolsSubpage::General
+                | ToolsSubpage::Tun
+                | ToolsSubpage::Sniffer
+                | ToolsSubpage::Ntp => {
+                    self.activate_selected_override_field();
+                }
+                ToolsSubpage::Dns if self.tools.dns_tab != DnsTab::Live => {
+                    self.activate_selected_override_field();
+                }
                 _ => {}
             },
             Action::UpdateSelectedProvider => {
@@ -2476,6 +2497,52 @@ impl AppState {
             Action::InspectBackupArchive => {
                 self.request_inspect_backup(&mut effects);
             }
+            Action::SwitchDnsTab(tab) => {
+                self.tools.dns_tab = tab;
+                self.tools.config_overrides_selected = 0;
+                self.tools.config_overrides_scroll = 0;
+                if tab != DnsTab::Live {
+                    effects.push(Effect::LoadConfigOverrides);
+                }
+            }
+            Action::CycleDnsTab { forward } => {
+                self.tools.dns_tab = if forward {
+                    self.tools.dns_tab.next()
+                } else {
+                    self.tools.dns_tab.prev()
+                };
+                self.tools.config_overrides_selected = 0;
+                self.tools.config_overrides_scroll = 0;
+                if self.tools.dns_tab != DnsTab::Live {
+                    effects.push(Effect::LoadConfigOverrides);
+                }
+            }
+            Action::SelectOverrideRow { index, activate } => {
+                let fields = crate::views::config_overrides::fields_for_subpage(
+                    self.tools.subpage,
+                    self.tools.dns_tab,
+                );
+                if index < fields.len() {
+                    self.tools.config_overrides_selected = index;
+                    if activate {
+                        self.activate_selected_override_field();
+                    }
+                }
+            }
+            Action::ResetSelectedOverride => {
+                self.reset_selected_override_field();
+            }
+            Action::SaveConfigOverrides => {
+                self.request_save_config_overrides(&mut effects);
+            }
+            Action::OpenOverridesYamlModal => {
+                let content = self.tools.config_overrides.raw_yaml.clone();
+                self.modal = Some(ModalState::EditOverridesYaml {
+                    content,
+                    scroll: 0,
+                    error: None,
+                });
+            }
             Action::Scroll { region, delta } => {
                 self.apply_scroll(region, delta);
             }
@@ -2878,8 +2945,21 @@ impl AppState {
             log_level: self.logs.min_level,
         });
         match subpage {
-            ToolsSubpage::Resources | ToolsSubpage::Network => {
+            ToolsSubpage::Resources => {
                 effects.push(Effect::RefreshTab(Tab::Tools));
+            }
+            ToolsSubpage::Network => {
+                effects.push(Effect::RefreshTab(Tab::Tools));
+                effects.push(Effect::LoadConfigOverrides);
+            }
+            ToolsSubpage::Dns
+            | ToolsSubpage::General
+            | ToolsSubpage::Tun
+            | ToolsSubpage::Sniffer
+            | ToolsSubpage::Ntp => {
+                self.tools.config_overrides_selected = 0;
+                self.tools.config_overrides_scroll = 0;
+                effects.push(Effect::LoadConfigOverrides);
             }
             ToolsSubpage::Tailscale if self.capabilities.supports_tailnet => {
                 effects.push(Effect::LoadTailnetStatus);
@@ -2955,6 +3035,10 @@ impl AppState {
             11 => self.set_tools_subpage(ToolsSubpage::Theme, effects),
             12 => self.set_tools_subpage(ToolsSubpage::Keybindings, effects),
             13 => self.set_tools_subpage(ToolsSubpage::Backup, effects),
+            14 => self.set_tools_subpage(ToolsSubpage::General, effects),
+            15 => self.set_tools_subpage(ToolsSubpage::Tun, effects),
+            16 => self.set_tools_subpage(ToolsSubpage::Sniffer, effects),
+            17 => self.set_tools_subpage(ToolsSubpage::Ntp, effects),
             _ => {}
         }
     }
@@ -4613,6 +4697,64 @@ impl AppState {
                     }
                 }
             },
+            BackendEvent::ConfigOverridesLoaded(result) => match result {
+                Ok(overrides) => {
+                    if !self.tools.config_overrides_dirty {
+                        self.tools.config_overrides = *overrides;
+                    }
+                }
+                Err(err) => {
+                    self.status = Some(StatusMessage::warning(match lang {
+                        UiLanguage::ZhCn => format!("读取覆写配置失败：{err}"),
+                        UiLanguage::EnUs => format!("Failed to load config overrides: {err}"),
+                    }));
+                }
+            },
+            BackendEvent::ConfigOverridesSaved(result) => {
+                self.tools.config_overrides_saving = false;
+                match result {
+                    Ok(saved) => {
+                        self.tools.config_overrides = saved.overrides;
+                        self.tools.config_overrides_dirty = false;
+                        if matches!(self.modal, Some(ModalState::EditOverridesYaml { .. })) {
+                            self.modal = None;
+                        }
+                        if saved.reload_applied {
+                            self.status = Some(StatusMessage::success(t(
+                                lang,
+                                "覆写配置已写入 overrides.yaml 并热重载生效",
+                                "Overrides saved to overrides.yaml and reloaded",
+                            )));
+                            effects.push(Effect::RefreshTab(Tab::Tools));
+                        } else if let Some(warn_msg) = saved.reload_warning {
+                            self.status = Some(StatusMessage::warning(match lang {
+                                UiLanguage::ZhCn => {
+                                    format!("已保存到 overrides.yaml（热重载提示：{warn_msg}）")
+                                }
+                                UiLanguage::EnUs => {
+                                    format!("Saved to overrides.yaml (reload notice: {warn_msg})")
+                                }
+                            }));
+                        } else {
+                            self.status = Some(StatusMessage::success(t(
+                                lang,
+                                "覆写配置已保存到 overrides.yaml",
+                                "Overrides saved to overrides.yaml",
+                            )));
+                        }
+                    }
+                    Err(err) => {
+                        let msg = match lang {
+                            UiLanguage::ZhCn => format!("保存覆写配置失败：{err}"),
+                            UiLanguage::EnUs => format!("Failed to save config overrides: {err}"),
+                        };
+                        self.status = Some(StatusMessage::error(msg.clone()));
+                        if let Some(ModalState::EditOverridesYaml { error, .. }) = &mut self.modal {
+                            *error = Some(msg);
+                        }
+                    }
+                }
+            }
         }
         effects
     }
@@ -4876,6 +5018,18 @@ impl AppState {
                         *error = None;
                     }
                 }
+                ModalState::EditConfigOverride { value, error, .. }
+                    if !ch.is_control() && value.len() < 1024 =>
+                {
+                    value.push(ch);
+                    *error = None;
+                }
+                ModalState::EditOverridesYaml { content, error, .. }
+                    if (ch == '\n' || !ch.is_control()) && content.len() < 65_536 =>
+                {
+                    content.push(ch);
+                    *error = None;
+                }
                 _ => {}
             }
             return;
@@ -4931,7 +5085,13 @@ impl AppState {
                 | ModalState::MitmExportCa { path: value, error }
                 | ModalState::MitmEditHostname { value, error, .. }
                 | ModalState::MitmRunScript { name: value, error }
-                | ModalState::TailnetEditField { value, error, .. } => {
+                | ModalState::TailnetEditField { value, error, .. }
+                | ModalState::EditConfigOverride { value, error, .. }
+                | ModalState::EditOverridesYaml {
+                    content: value,
+                    error,
+                    ..
+                } => {
                     value.pop();
                     *error = None;
                 }
@@ -5032,7 +5192,13 @@ impl AppState {
                 | ModalState::MitmExportCa { path: value, error }
                 | ModalState::MitmEditHostname { value, error, .. }
                 | ModalState::MitmRunScript { name: value, error }
-                | ModalState::TailnetEditField { value, error, .. } => {
+                | ModalState::TailnetEditField { value, error, .. }
+                | ModalState::EditConfigOverride { value, error, .. }
+                | ModalState::EditOverridesYaml {
+                    content: value,
+                    error,
+                    ..
+                } => {
                     value.clear();
                     *error = None;
                 }
@@ -5165,7 +5331,14 @@ impl AppState {
                 | ModalState::MitmRunScript { .. }
                 | ModalState::TailnetEditField { .. }
                 | ModalState::TailnetPeerDetail { .. }
-                | ModalState::TailnetLoginUrl { .. } => {}
+                | ModalState::TailnetLoginUrl { .. }
+                | ModalState::EditConfigOverride { .. } => {}
+                ModalState::EditOverridesYaml {
+                    content, scroll, ..
+                } => {
+                    let line_count = content.lines().count().max(1);
+                    *scroll = shift_scroll(*scroll, line_count, delta);
+                }
                 ModalState::BackupExport { focus, .. } => {
                     *focus = if delta < 0 {
                         focus.prev()
@@ -5263,8 +5436,28 @@ impl AppState {
                     }
                 }
                 ToolsSubpage::Dns => {
-                    let len = self.dns_records.len();
-                    shift_index(&mut self.requests.dns_selected, len, delta);
+                    if self.tools.dns_tab == DnsTab::Live {
+                        let len = self.dns_records.len();
+                        shift_index(&mut self.requests.dns_selected, len, delta);
+                    } else {
+                        let len = crate::views::config_overrides::fields_for_subpage(
+                            self.tools.subpage,
+                            self.tools.dns_tab,
+                        )
+                        .len();
+                        shift_index(&mut self.tools.config_overrides_selected, len, delta);
+                    }
+                }
+                ToolsSubpage::General
+                | ToolsSubpage::Tun
+                | ToolsSubpage::Sniffer
+                | ToolsSubpage::Ntp => {
+                    let len = crate::views::config_overrides::fields_for_subpage(
+                        self.tools.subpage,
+                        self.tools.dns_tab,
+                    )
+                    .len();
+                    shift_index(&mut self.tools.config_overrides_selected, len, delta);
                 }
                 ToolsSubpage::Tailscale => match self.tools.tailnet_tab {
                     TailnetTab::Peers => {
@@ -5423,6 +5616,27 @@ impl AppState {
                         self.logs.follow_tail = true;
                         self.logs.scroll = len.saturating_sub(1);
                     }
+                }
+                ToolsSubpage::General
+                | ToolsSubpage::Tun
+                | ToolsSubpage::Sniffer
+                | ToolsSubpage::Ntp => {
+                    let len = crate::views::config_overrides::fields_for_subpage(
+                        self.tools.subpage,
+                        self.tools.dns_tab,
+                    )
+                    .len();
+                    self.tools.config_overrides_selected =
+                        if top || len == 0 { 0 } else { len - 1 };
+                }
+                ToolsSubpage::Dns if self.tools.dns_tab != DnsTab::Live => {
+                    let len = crate::views::config_overrides::fields_for_subpage(
+                        self.tools.subpage,
+                        self.tools.dns_tab,
+                    )
+                    .len();
+                    self.tools.config_overrides_selected =
+                        if top || len == 0 { 0 } else { len - 1 };
                 }
                 _ => {
                     self.tools.info_scroll = if top { 0 } else { 32 };
@@ -5633,6 +5847,14 @@ impl AppState {
                     delta,
                 );
             }
+            ScrollRegion::ToolsOverrides => {
+                let len = crate::views::config_overrides::fields_for_subpage(
+                    self.tools.subpage,
+                    self.tools.dns_tab,
+                )
+                .len();
+                shift_index(&mut self.tools.config_overrides_selected, len, delta);
+            }
             ScrollRegion::ToolsInfo => {
                 self.tools.info_scroll = shift_scroll(self.tools.info_scroll, 64, delta);
             }
@@ -5680,6 +5902,15 @@ impl AppState {
                 ToolsSubpage::MitmCapture => self.toggle_mitm_capture(effects),
                 ToolsSubpage::MitmHostnames | ToolsSubpage::MitmOptions => {
                     effects.push(Effect::SaveMitmConfig(self.mitm_config.clone()));
+                }
+                ToolsSubpage::General
+                | ToolsSubpage::Tun
+                | ToolsSubpage::Sniffer
+                | ToolsSubpage::Ntp => {
+                    self.activate_selected_override_field();
+                }
+                ToolsSubpage::Dns if self.tools.dns_tab != DnsTab::Live => {
+                    self.activate_selected_override_field();
                 }
                 ToolsSubpage::Backup => {
                     let current_secs = self.daemon_settings.subscription_update_interval_secs;
@@ -5883,8 +6114,103 @@ impl AppState {
                 };
                 effects.push(Effect::PatchGeneral(patch));
             }
+            idx if idx >= NETWORK_RUNTIME_SETTING_COUNT => {
+                let ov_idx = idx - NETWORK_RUNTIME_SETTING_COUNT;
+                if let Some(&field) =
+                    crate::views::config_overrides::NETWORK_OVERRIDE_FIELDS.get(ov_idx)
+                {
+                    self.activate_override_field(field);
+                }
+            }
             _ => {}
         }
+    }
+
+    fn current_selected_override_field(&self) -> Option<OverrideField> {
+        match self.tools.subpage {
+            ToolsSubpage::Network => {
+                let idx = self.tools.network_selected;
+                if idx >= NETWORK_RUNTIME_SETTING_COUNT {
+                    crate::views::config_overrides::NETWORK_OVERRIDE_FIELDS
+                        .get(idx - NETWORK_RUNTIME_SETTING_COUNT)
+                        .copied()
+                } else {
+                    None
+                }
+            }
+            ToolsSubpage::General
+            | ToolsSubpage::Tun
+            | ToolsSubpage::Sniffer
+            | ToolsSubpage::Ntp
+            | ToolsSubpage::Dns => crate::views::config_overrides::fields_for_subpage(
+                self.tools.subpage,
+                self.tools.dns_tab,
+            )
+            .get(self.tools.config_overrides_selected)
+            .copied(),
+            _ => None,
+        }
+    }
+
+    fn activate_selected_override_field(&mut self) {
+        if let Some(field) = self.current_selected_override_field() {
+            self.activate_override_field(field);
+        }
+    }
+
+    fn activate_override_field(&mut self, field: OverrideField) {
+        if crate::views::config_overrides::try_cycle_inline(&mut self.tools.config_overrides, field)
+        {
+            self.tools.config_overrides_dirty = true;
+            return;
+        }
+        let value =
+            crate::views::config_overrides::initial_edit_text(&self.tools.config_overrides, field);
+        self.modal = Some(ModalState::EditConfigOverride {
+            field,
+            value,
+            error: None,
+        });
+    }
+
+    fn reset_selected_override_field(&mut self) {
+        let lang = self.language;
+        let Some(field) = self.current_selected_override_field() else {
+            return;
+        };
+        if crate::views::config_overrides::reset_field(&mut self.tools.config_overrides, field) {
+            self.tools.config_overrides_dirty = true;
+            let meta = crate::views::config_overrides::field_meta(field);
+            self.status = Some(StatusMessage::info(match lang {
+                UiLanguage::ZhCn => {
+                    format!("已重置 {}（跟随订阅，按 s 保存生效）", meta.yaml_key)
+                }
+                UiLanguage::EnUs => {
+                    format!("Reset {} to Follow (press s to save)", meta.yaml_key)
+                }
+            }));
+        }
+    }
+
+    fn request_save_config_overrides(&mut self, effects: &mut Vec<Effect>) {
+        let lang = self.language;
+        let conflicts = validate_port_conflicts(&self.tools.config_overrides.general);
+        if !conflicts.is_empty() {
+            self.status = Some(StatusMessage::error(match lang {
+                UiLanguage::ZhCn => format!("端口冲突，无法保存：{}", conflicts.join("; ")),
+                UiLanguage::EnUs => format!("Port conflict, cannot save: {}", conflicts.join("; ")),
+            }));
+            return;
+        }
+        self.tools.config_overrides_saving = true;
+        self.status = Some(StatusMessage::info(t(
+            lang,
+            "正在写入 overrides.yaml 并重建重载...",
+            "Saving overrides.yaml and reloading...",
+        )));
+        effects.push(Effect::SaveConfigOverrides(Box::new(
+            self.tools.config_overrides.clone(),
+        )));
     }
 
     fn toggle_selected_rule(&mut self, effects: &mut Vec<Effect>) {
@@ -6150,6 +6476,44 @@ impl AppState {
                         }
                     }
                 }
+            }
+            ModalState::EditConfigOverride { field, value, .. } => {
+                let res = crate::views::config_overrides::apply_edit_text(
+                    &mut self.tools.config_overrides,
+                    field,
+                    &value,
+                    lang,
+                );
+                match res {
+                    Ok(()) => {
+                        self.tools.config_overrides_dirty = true;
+                        self.modal = None;
+                        let meta = crate::views::config_overrides::field_meta(field);
+                        self.status = Some(StatusMessage::info(match lang {
+                            UiLanguage::ZhCn => {
+                                format!("已更新 {}（按 s 保存并热重载）", meta.yaml_key)
+                            }
+                            UiLanguage::EnUs => {
+                                format!("Updated {} (press s to save & reload)", meta.yaml_key)
+                            }
+                        }));
+                    }
+                    Err(msg) => {
+                        if let Some(ModalState::EditConfigOverride { error, .. }) = &mut self.modal
+                        {
+                            *error = Some(msg);
+                        }
+                    }
+                }
+            }
+            ModalState::EditOverridesYaml { content, .. } => {
+                self.tools.config_overrides_saving = true;
+                self.status = Some(StatusMessage::info(t(
+                    lang,
+                    "正在校验并保存 overrides.yaml...",
+                    "Validating and saving overrides.yaml...",
+                )));
+                effects.push(Effect::SaveRawOverridesYaml(content));
             }
             ModalState::TailnetEditField { field, value, .. } => {
                 let trimmed = value.trim();

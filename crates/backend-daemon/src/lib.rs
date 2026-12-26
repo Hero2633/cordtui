@@ -16,14 +16,14 @@ use async_trait::async_trait;
 use cordtui_domain::{
     BackendCapabilities, BackendError, BackupExportReport, BackupExportRequest,
     BackupInspectReport, BackupRestoreReport, BackupRestoreRequest, CaptureOverview,
-    ConfigReloadSource, ConnectionSnapshot, CoreBackend, CoreMemoryDetail, CoreRuntimeInfo,
-    CoreVersion, CtlRequest, CtlResponse, CtlStreamFrame, CtlStreamKind, DaemonSettings,
-    DnsQueryRecord, DnsQueryResult, ExitIpInfo, GeneralConfig, GeneralPatch, LogEntry, LogLevel,
-    MemorySample, MitmBodyPreview, MitmCaInfo, MitmConfig, MitmExchangeDetail, MitmModuleStatus,
-    MitmScriptRunResult, MitmStatus, MitmTrustCheck, MitmValidationIssue, ProviderCatalog,
-    ProxyCatalog, RuleItem, ServiceProbeResult, ServiceProbeTarget, StreamSubscription,
-    TailnetConfig, TailnetConfigUpdate, TailnetPingResult, TailnetStatus, TrafficRange,
-    TrafficSample, TrafficStatsReport,
+    ConfigOverrideSaveResult, ConfigOverrides, ConfigReloadSource, ConnectionSnapshot, CoreBackend,
+    CoreMemoryDetail, CoreRuntimeInfo, CoreVersion, CtlRequest, CtlResponse, CtlStreamFrame,
+    CtlStreamKind, DaemonSettings, DnsQueryRecord, DnsQueryResult, ExitIpInfo, GeneralConfig,
+    GeneralPatch, LogEntry, LogLevel, MemorySample, MitmBodyPreview, MitmCaInfo, MitmConfig,
+    MitmExchangeDetail, MitmModuleStatus, MitmScriptRunResult, MitmStatus, MitmTrustCheck,
+    MitmValidationIssue, ProviderCatalog, ProxyCatalog, RuleItem, ServiceProbeResult,
+    ServiceProbeTarget, StreamSubscription, TailnetConfig, TailnetConfigUpdate, TailnetPingResult,
+    TailnetStatus, TrafficRange, TrafficSample, TrafficStatsReport,
 };
 use tracing::warn;
 
@@ -755,6 +755,42 @@ impl CoreBackend for DaemonBackend {
         match self.call(CtlRequest::BackupRestore { request }).await? {
             CtlResponse::BackupRestored(report) => Ok(report),
             other => Err(frame::unexpected_response("BackupRestored", &other)),
+        }
+    }
+
+    async fn config_overrides(&self) -> Result<ConfigOverrides, BackendError> {
+        match self.call(CtlRequest::GetConfigOverrides).await? {
+            CtlResponse::ConfigOverrides(cfg) => Ok(*cfg),
+            other => Err(frame::unexpected_response("ConfigOverrides", &other)),
+        }
+    }
+
+    async fn save_config_overrides(
+        &self,
+        overrides: ConfigOverrides,
+    ) -> Result<ConfigOverrideSaveResult, BackendError> {
+        // 保存覆写后会触发 active.yaml 重建与慢超时热重载（CONFIG_APPLY_TIMEOUT），因此走慢 RPC 超时。
+        match self
+            .call_slow(CtlRequest::SaveConfigOverrides {
+                overrides: Box::new(overrides),
+            })
+            .await?
+        {
+            CtlResponse::ConfigOverrideSaved(result) => Ok(*result),
+            other => Err(frame::unexpected_response("ConfigOverrideSaved", &other)),
+        }
+    }
+
+    async fn save_raw_overrides_yaml(
+        &self,
+        raw_yaml: String,
+    ) -> Result<ConfigOverrideSaveResult, BackendError> {
+        match self
+            .call_slow(CtlRequest::SaveRawOverridesYaml { raw_yaml })
+            .await?
+        {
+            CtlResponse::ConfigOverrideSaved(result) => Ok(*result),
+            other => Err(frame::unexpected_response("ConfigOverrideSaved", &other)),
         }
     }
 }

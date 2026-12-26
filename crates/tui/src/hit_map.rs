@@ -7,7 +7,7 @@ use cordtui_domain::{LogLevel, RestoreStrategy, TrafficRange, TunnelMode, UiLang
 use ratatui::layout::Rect;
 
 use crate::action::{
-    BackupScopeTarget, DashboardActivityTab, DnsQueryField, EditProfileField, ImportField,
+    BackupScopeTarget, DashboardActivityTab, DnsQueryField, DnsTab, EditProfileField, ImportField,
     RequestsLeftTab, ResourcesTab, Tab, TailnetTab, TrafficRankDimension,
 };
 
@@ -35,6 +35,7 @@ pub enum ScrollRegion {
     ToolsMitmExchanges,
     ToolsMitmModules,
     ToolsMitmHostnames,
+    ToolsOverrides,
     ToolsInfo,
     ModalList,
 }
@@ -235,6 +236,13 @@ pub enum MouseTarget {
     BackupScopeToggle(BackupScopeTarget),
     BackupStrategyOption(RestoreStrategy),
     BackupInspectButton,
+
+    /// Tools -> 核心覆写配置子页（General / Network / TUN / DNS / Sniffer / NTP）交互目标。
+    ToolsDnsTab(DnsTab),
+    ToolsOverrideRow(usize),
+    ToolsOverrideSaveButton,
+    ToolsOverrideResetButton,
+    ToolsOverrideYamlButton,
 }
 
 impl From<ImportField> for MouseTarget {

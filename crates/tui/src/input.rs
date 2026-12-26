@@ -62,7 +62,9 @@ pub fn map_key_event(state: &AppState, key: KeyEvent) -> Action {
         KeyCode::Char(':') => return Action::OpenCommandPalette,
         KeyCode::Char('?') => return Action::ToggleHelpModal,
         KeyCode::Char('m') => return Action::CycleMode,
-        KeyCode::Char('r') => return Action::RefreshCurrentView,
+        KeyCode::Char('r') if !is_override_editor_active(state) => {
+            return Action::RefreshCurrentView;
+        }
         KeyCode::Esc => return Action::DismissOverlay,
         KeyCode::Char('q') => return Action::Quit,
         _ => {}
@@ -133,13 +135,34 @@ fn map_modal_key(modal: &ModalState, key: KeyEvent) -> Action {
         | ModalState::MitmExportCa { .. }
         | ModalState::MitmEditHostname { .. }
         | ModalState::MitmRunScript { .. }
-        | ModalState::TailnetEditField { .. } => {
+        | ModalState::TailnetEditField { .. }
+        | ModalState::EditConfigOverride { .. } => {
             if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('u') {
                 return Action::InputClear;
             }
             match key.code {
                 KeyCode::Esc => Action::ModalCancel,
                 KeyCode::Enter => Action::ModalConfirm,
+                KeyCode::Backspace => Action::InputBackspace,
+                KeyCode::Char(ch) => Action::InputChar(ch),
+                _ => Action::Noop,
+            }
+        }
+        ModalState::EditOverridesYaml { .. } => {
+            if key.modifiers.contains(KeyModifiers::CONTROL) {
+                return match key.code {
+                    KeyCode::Char('s') | KeyCode::Char('S') => Action::ModalConfirm,
+                    KeyCode::Char('u') => Action::InputClear,
+                    _ => Action::Noop,
+                };
+            }
+            match key.code {
+                KeyCode::Esc => Action::ModalCancel,
+                KeyCode::Enter => Action::InputChar('\n'),
+                KeyCode::Up => Action::MoveUp,
+                KeyCode::Down => Action::MoveDown,
+                KeyCode::PageUp => Action::PageUp,
+                KeyCode::PageDown => Action::PageDown,
                 KeyCode::Backspace => Action::InputBackspace,
                 KeyCode::Char(ch) => Action::InputChar(ch),
                 _ => Action::Noop,
@@ -389,6 +412,14 @@ fn map_page_specific_key(state: &AppState, key: KeyEvent) -> Action {
             ToolsSubpage::Dns => match key.code {
                 KeyCode::Char('n') => Action::OpenDnsQueryModal,
                 KeyCode::Char('f') => Action::FlushAllCaches,
+                KeyCode::Char('h') | KeyCode::Left => Action::CycleDnsTab { forward: false },
+                KeyCode::Char('l') | KeyCode::Right => Action::CycleDnsTab { forward: true },
+                KeyCode::Char(' ') => Action::ToggleCurrentToolItem,
+                KeyCode::Char('r') | KeyCode::Backspace | KeyCode::Delete => {
+                    Action::ResetSelectedOverride
+                }
+                KeyCode::Char('s') => Action::SaveConfigOverrides,
+                KeyCode::Char('y') => Action::OpenOverridesYamlModal,
                 _ => Action::Noop,
             },
             ToolsSubpage::Resources => match key.code {
@@ -406,6 +437,23 @@ fn map_page_specific_key(state: &AppState, key: KeyEvent) -> Action {
                 KeyCode::Char(' ') => Action::ToggleCurrentToolItem,
                 KeyCode::Char('f') => Action::FlushAllCaches,
                 KeyCode::Char('g') => Action::UpdateGeo,
+                KeyCode::Char('r') | KeyCode::Backspace | KeyCode::Delete => {
+                    Action::ResetSelectedOverride
+                }
+                KeyCode::Char('s') => Action::SaveConfigOverrides,
+                KeyCode::Char('y') => Action::OpenOverridesYamlModal,
+                _ => Action::Noop,
+            },
+            ToolsSubpage::General
+            | ToolsSubpage::Tun
+            | ToolsSubpage::Sniffer
+            | ToolsSubpage::Ntp => match key.code {
+                KeyCode::Char(' ') => Action::ToggleCurrentToolItem,
+                KeyCode::Char('r') | KeyCode::Backspace | KeyCode::Delete => {
+                    Action::ResetSelectedOverride
+                }
+                KeyCode::Char('s') => Action::SaveConfigOverrides,
+                KeyCode::Char('y') => Action::OpenOverridesYamlModal,
                 _ => Action::Noop,
             },
             ToolsSubpage::Menu => match key.code {
@@ -744,9 +792,33 @@ pub fn map_mouse_event(
                     Action::SetRestoreStrategy(*strategy)
                 }
                 MouseTarget::BackupInspectButton => Action::InspectBackupArchive,
+                MouseTarget::ToolsDnsTab(tab) => Action::SwitchDnsTab(*tab),
+                MouseTarget::ToolsOverrideRow(index) => Action::SelectOverrideRow {
+                    index: *index,
+                    activate: true,
+                },
+                MouseTarget::ToolsOverrideSaveButton => Action::SaveConfigOverrides,
+                MouseTarget::ToolsOverrideResetButton => Action::ResetSelectedOverride,
+                MouseTarget::ToolsOverrideYamlButton => Action::OpenOverridesYamlModal,
                 MouseTarget::ScrollArea(_) => Action::Noop,
             }
         }
         _ => Action::Noop,
+    }
+}
+
+fn is_override_editor_active(state: &AppState) -> bool {
+    if state.active_tab != Tab::Tools {
+        return false;
+    }
+    match state.tools.subpage {
+        ToolsSubpage::General | ToolsSubpage::Tun | ToolsSubpage::Sniffer | ToolsSubpage::Ntp => {
+            true
+        }
+        ToolsSubpage::Dns => state.tools.dns_tab != crate::action::DnsTab::Live,
+        ToolsSubpage::Network => {
+            state.tools.network_selected >= crate::state::NETWORK_RUNTIME_SETTING_COUNT
+        }
+        _ => false,
     }
 }

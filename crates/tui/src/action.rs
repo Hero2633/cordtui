@@ -4,15 +4,16 @@ use std::collections::HashMap;
 
 use cordtui_domain::{
     BackendError, BackupExportReport, BackupExportRequest, BackupInspectReport,
-    BackupRestoreReport, BackupRestoreRequest, BackupScope, CaptureOverview, ConfigReloadSource,
-    ConnectionSnapshot, CoreMemoryDetail, CoreRuntimeInfo, CoreVersion, DaemonSettings,
-    DnsQueryRecord, DnsQueryResult, ExitIpInfo, GeneralConfig, GeneralPatch, LogEntry, LogLevel,
-    MemorySample, MitmBodyPreview, MitmCaInfo, MitmConfig, MitmExchangeDetail, MitmModuleStatus,
-    MitmScriptRunResult, MitmStatus, MitmTrustCheck, MitmValidationIssue, ProfileEntry,
-    ProfileExportResult, ProfilePatch, ProfilePreview, ProfileValidationReport, ProviderCatalog,
-    ProxyCatalog, RestoreStrategy, RuleItem, ServiceProbeResult, ServiceProbeTarget, StreamEvent,
-    SystemProxyStatus, TailnetConfig, TailnetConfigUpdate, TailnetPingResult, TailnetStatus,
-    TrafficRange, TrafficSample, TrafficStatsReport, TunnelMode, UiLanguage, ValidationWarning,
+    BackupRestoreReport, BackupRestoreRequest, BackupScope, CaptureOverview,
+    ConfigOverrideSaveResult, ConfigOverrides, ConfigReloadSource, ConnectionSnapshot,
+    CoreMemoryDetail, CoreRuntimeInfo, CoreVersion, DaemonSettings, DnsQueryRecord, DnsQueryResult,
+    ExitIpInfo, GeneralConfig, GeneralPatch, LogEntry, LogLevel, MemorySample, MitmBodyPreview,
+    MitmCaInfo, MitmConfig, MitmExchangeDetail, MitmModuleStatus, MitmScriptRunResult, MitmStatus,
+    MitmTrustCheck, MitmValidationIssue, ProfileEntry, ProfileExportResult, ProfilePatch,
+    ProfilePreview, ProfileValidationReport, ProviderCatalog, ProxyCatalog, RestoreStrategy,
+    RuleItem, ServiceProbeResult, ServiceProbeTarget, StreamEvent, SystemProxyStatus,
+    TailnetConfig, TailnetConfigUpdate, TailnetPingResult, TailnetStatus, TrafficRange,
+    TrafficSample, TrafficStatsReport, TunnelMode, UiLanguage, ValidationWarning,
 };
 
 use crate::hit_map::ScrollRegion;
@@ -140,6 +141,157 @@ pub enum ToolsSubpage {
     Theme,
     Keybindings,
     Backup,
+    General,
+    Tun,
+    Sniffer,
+    Ntp,
+}
+
+/// Tools -> DNS 子页顶部分段页签（保留实时缓存/查询 + 4 组 31 项覆写配置）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum DnsTab {
+    #[default]
+    Live,
+    Core,
+    FakeIp,
+    Nameserver,
+    FallbackFilter,
+}
+
+impl DnsTab {
+    pub const ALL: [Self; 5] = [
+        Self::Live,
+        Self::Core,
+        Self::FakeIp,
+        Self::Nameserver,
+        Self::FallbackFilter,
+    ];
+
+    pub fn next(self) -> Self {
+        let idx = Self::ALL.iter().position(|t| *t == self).unwrap_or(0);
+        Self::ALL[(idx + 1) % Self::ALL.len()]
+    }
+
+    pub fn prev(self) -> Self {
+        let idx = Self::ALL.iter().position(|t| *t == self).unwrap_or(0);
+        Self::ALL[(idx + Self::ALL.len() - 1) % Self::ALL.len()]
+    }
+}
+
+/// 统一核心配置覆写字段标识（对应 `overrides.yaml` 中 General / Network / TUN / DNS / Sniffer / NTP 各键）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum OverrideField {
+    // General (21)
+    GenMixedPort,
+    GenPort,
+    GenSocksPort,
+    GenRedirPort,
+    GenTproxyPort,
+    GenAllowLan,
+    GenBindAddress,
+    GenIpv6,
+    GenTcpConcurrent,
+    GenUnifiedDelay,
+    GenFindProcessMode,
+    GenGlobalUa,
+    GenAppendSystemDns,
+    GenHosts,
+    GenAuthentication,
+    GenSkipAuthPrefixes,
+    GenTestUrl,
+    GenDelayTestTimeout,
+    GenCloseConnections,
+    GenCheckCertificate,
+    GenLogLevel,
+
+    // Network (6)
+    NetRoutingMark,
+    NetInterfaceName,
+    NetDisableKeepAlive,
+    NetKeepAliveIdle,
+    NetKeepAliveInterval,
+    NetBypassDomain,
+
+    // TUN (5 基础 + 14 关键覆写 = 19)
+    TunEnable,
+    TunDevice,
+    TunStack,
+    TunAutoRoute,
+    TunAutoDetectInterface,
+    TunMtu,
+    TunCongestionController,
+    TunStrictRoute,
+    TunRouteAddress,
+    TunRouteExcludeAddress,
+    TunDnsHijack,
+    TunUdpTimeout,
+    TunDisableIcmpForwarding,
+    TunIncludeInterface,
+    TunExcludeInterface,
+    TunIncludeUid,
+    TunExcludeUid,
+    TunExcludeSrcPort,
+    TunExcludeDstPort,
+
+    // DNS Core (12)
+    DnsEnable,
+    DnsListen,
+    DnsListenRoutingMark,
+    DnsUseHosts,
+    DnsUseSystemHosts,
+    DnsIpv6,
+    DnsIpv6Timeout,
+    DnsRespectRules,
+    DnsPreferH3,
+    DnsCacheAlgorithm,
+    DnsCacheMaxSize,
+    DnsEnhancedMode,
+
+    // DNS Fake-IP (5)
+    DnsFakeIpRange,
+    DnsFakeIpRange6,
+    DnsFakeIpFilter,
+    DnsFakeIpFilterMode,
+    DnsFakeIpTtl,
+
+    // DNS Nameserver (9)
+    DnsDefaultNameserver,
+    DnsNameserverPolicy,
+    DnsNameserver,
+    DnsFallback,
+    DnsFallbackLazyQuery,
+    DnsProxyServerNameserver,
+    DnsProxyServerNameserverPolicy,
+    DnsDirectNameserver,
+    DnsDirectNameserverFollowPolicy,
+
+    // DNS Fallback Filter (5)
+    DnsFallbackFilterGeoip,
+    DnsFallbackFilterGeoipCode,
+    DnsFallbackFilterGeosite,
+    DnsFallbackFilterIpcidr,
+    DnsFallbackFilterDomain,
+
+    // Sniffer (11)
+    SnifferEnable,
+    SnifferOverrideDestination,
+    SnifferForceDnsMapping,
+    SnifferParsePureIp,
+    SnifferForceDomain,
+    SnifferSkipDomain,
+    SnifferSkipSrcAddress,
+    SnifferSkipDstAddress,
+    SnifferHttpPorts,
+    SnifferTlsPorts,
+    SnifferQuicPorts,
+
+    // NTP (6)
+    NtpEnable,
+    NtpServer,
+    NtpPort,
+    NtpInterval,
+    NtpDialerProxy,
+    NtpWriteToSystem,
 }
 
 /// Tools -> 资源二级页内的子切换（规则列表 / 代理集 & 规则集）。
@@ -499,6 +651,18 @@ pub enum ModalState {
     /// Dashboard 服务状态全量详情弹窗（含单条复测）。
     ServiceStatusDetail {
         scroll: usize,
+    },
+    /// 核心配置覆写单键文本/数字/列表/Map 编辑弹窗。
+    EditConfigOverride {
+        field: OverrideField,
+        value: String,
+        error: Option<String>,
+    },
+    /// `overrides.yaml` 原始 YAML 多行快速编辑与校验弹窗。
+    EditOverridesYaml {
+        content: String,
+        scroll: usize,
+        error: Option<String>,
     },
 }
 
@@ -960,6 +1124,19 @@ pub enum Action {
     ToggleRestoreStrategy,
     InspectBackupArchive,
 
+    // Tools -> 核心覆写配置（General / Network / TUN / DNS / Sniffer / NTP）
+    SwitchDnsTab(DnsTab),
+    CycleDnsTab {
+        forward: bool,
+    },
+    SelectOverrideRow {
+        index: usize,
+        activate: bool,
+    },
+    ResetSelectedOverride,
+    SaveConfigOverrides,
+    OpenOverridesYamlModal,
+
     // 通用滚动与终端事件
     Scroll {
         region: ScrollRegion,
@@ -1137,6 +1314,8 @@ pub enum BackendEvent {
     ProfilesReordered(Result<Vec<ProfileEntry>, BackendError>),
     ProfilePreviewLoaded(Result<ProfilePreview, BackendError>),
     ProfileExported(Result<ProfileExportResult, BackendError>),
+    ConfigOverridesLoaded(Result<Box<ConfigOverrides>, BackendError>),
+    ConfigOverridesSaved(Result<Box<ConfigOverrideSaveResult>, BackendError>),
 }
 
 /// 状态机归约产生的异步副作用指令，由 `EffectExecutor` 在后台任务执行。
@@ -1279,4 +1458,7 @@ pub enum Effect {
         id: String,
         path: std::path::PathBuf,
     },
+    LoadConfigOverrides,
+    SaveConfigOverrides(Box<ConfigOverrides>),
+    SaveRawOverridesYaml(String),
 }

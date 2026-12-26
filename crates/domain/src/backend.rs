@@ -9,6 +9,7 @@ use crate::backup::{
     BackupExportReport, BackupExportRequest, BackupInspectReport, BackupRestoreReport,
     BackupRestoreRequest,
 };
+use crate::config_override::{ConfigOverrideSaveResult, ConfigOverrides};
 use crate::error::BackendError;
 use crate::model::*;
 use crate::stats::{DnsQueryRecord, TrafficRange, TrafficStatsReport};
@@ -350,5 +351,23 @@ pub trait CoreBackend: Send + Sync {
         _request: BackupRestoreRequest,
     ) -> Result<BackupRestoreReport, BackendError> {
         Err(BackendError::Unsupported("backup & restore"))
+    }
+
+    async fn config_overrides(&self) -> Result<ConfigOverrides, BackendError> {
+        Err(BackendError::Unsupported("config overrides"))
+    }
+
+    async fn save_config_overrides(
+        &self,
+        _overrides: ConfigOverrides,
+    ) -> Result<ConfigOverrideSaveResult, BackendError> {
+        Err(BackendError::Unsupported("config overrides"))
+    }
+
+    async fn save_raw_overrides_yaml(
+        &self,
+        _raw_yaml: String,
+    ) -> Result<ConfigOverrideSaveResult, BackendError> {
+        Err(BackendError::Unsupported("config overrides"))
     }
 }

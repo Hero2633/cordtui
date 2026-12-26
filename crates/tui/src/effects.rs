@@ -844,6 +844,36 @@ impl EffectExecutor {
                     });
                 }
             }
+            Effect::LoadConfigOverrides => {
+                let backend = Arc::clone(&self.backend);
+                let tx = self.event_tx.clone();
+                tokio::spawn(async move {
+                    let result = backend.config_overrides().await.map(Box::new);
+                    let _ = tx.send(BackendEvent::ConfigOverridesLoaded(result)).await;
+                });
+            }
+            Effect::SaveConfigOverrides(overrides) => {
+                let backend = Arc::clone(&self.backend);
+                let tx = self.event_tx.clone();
+                tokio::spawn(async move {
+                    let result = backend
+                        .save_config_overrides(*overrides)
+                        .await
+                        .map(Box::new);
+                    let _ = tx.send(BackendEvent::ConfigOverridesSaved(result)).await;
+                });
+            }
+            Effect::SaveRawOverridesYaml(raw_yaml) => {
+                let backend = Arc::clone(&self.backend);
+                let tx = self.event_tx.clone();
+                tokio::spawn(async move {
+                    let result = backend
+                        .save_raw_overrides_yaml(raw_yaml)
+                        .await
+                        .map(Box::new);
+                    let _ = tx.send(BackendEvent::ConfigOverridesSaved(result)).await;
+                });
+            }
         }
     }
 

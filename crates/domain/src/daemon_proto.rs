@@ -11,6 +11,7 @@ use crate::backup::{
     BackupExportReport, BackupExportRequest, BackupInspectReport, BackupRestoreReport,
     BackupRestoreRequest,
 };
+use crate::config_override::{ConfigOverrideSaveResult, ConfigOverrides};
 use crate::error::BackendError;
 use crate::model::*;
 use crate::profile::{
@@ -113,6 +114,7 @@ fn static_capability_label(capability: &str) -> &'static str {
         "core memory detail" => "core memory detail",
         "core release memory" => "core release memory",
         "backup & restore" => "backup & restore",
+        "config overrides" => "config overrides",
         "profile edit" => "profile edit",
         "profile reorder" => "profile reorder",
         "profile preview" => "profile preview",
@@ -355,6 +357,15 @@ pub enum CtlRequest {
         request: BackupRestoreRequest,
     },
 
+    // 核心配置覆写（General / Network / TUN / DNS / Sniffer / NTP + 原始 YAML）
+    GetConfigOverrides,
+    SaveConfigOverrides {
+        overrides: Box<ConfigOverrides>,
+    },
+    SaveRawOverridesYaml {
+        raw_yaml: String,
+    },
+
     // ProfileStore 远程代理
     ProfileList,
     ProfileImportUrl {
@@ -449,6 +460,8 @@ pub enum CtlResponse {
     BackupExported(BackupExportReport),
     BackupInspected(BackupInspectReport),
     BackupRestored(BackupRestoreReport),
+    ConfigOverrides(Box<ConfigOverrides>),
+    ConfigOverrideSaved(Box<ConfigOverrideSaveResult>),
     Profiles(Vec<ProfileEntry>),
     Profile(ProfileEntry),
     ProfileValidation(ProfileValidationReport),

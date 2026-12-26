@@ -76,6 +76,10 @@ pub fn tools_subpage_title(subpage: ToolsSubpage, lang: UiLanguage) -> &'static 
         (ToolsSubpage::Theme, UiLanguage::ZhCn) => "外观主题",
         (ToolsSubpage::Keybindings, UiLanguage::ZhCn) => "快捷键管理",
         (ToolsSubpage::Backup, UiLanguage::ZhCn) => "备份与恢复",
+        (ToolsSubpage::General, UiLanguage::ZhCn) => "通用设置 (覆写)",
+        (ToolsSubpage::Tun, UiLanguage::ZhCn) => "TUN 覆写配置",
+        (ToolsSubpage::Sniffer, UiLanguage::ZhCn) => "Sniffer 嗅探覆写",
+        (ToolsSubpage::Ntp, UiLanguage::ZhCn) => "NTP 时间同步覆写",
 
         (ToolsSubpage::Menu, UiLanguage::EnUs) => "Tools",
         (ToolsSubpage::Resources, UiLanguage::EnUs) => "Resources",
@@ -91,6 +95,10 @@ pub fn tools_subpage_title(subpage: ToolsSubpage, lang: UiLanguage) -> &'static 
         (ToolsSubpage::Theme, UiLanguage::EnUs) => "Theme",
         (ToolsSubpage::Keybindings, UiLanguage::EnUs) => "Keybindings",
         (ToolsSubpage::Backup, UiLanguage::EnUs) => "Backup & Restore",
+        (ToolsSubpage::General, UiLanguage::EnUs) => "General Overrides",
+        (ToolsSubpage::Tun, UiLanguage::EnUs) => "TUN Overrides",
+        (ToolsSubpage::Sniffer, UiLanguage::EnUs) => "Sniffer Overrides",
+        (ToolsSubpage::Ntp, UiLanguage::EnUs) => "NTP Overrides",
     }
 }
 
@@ -269,7 +277,14 @@ pub fn bottom_hint(tab: Tab, tools_subpage: ToolsSubpage, lang: UiLanguage) -> &
         (Tab::Tools, ToolsSubpage::Resources, UiLanguage::ZhCn) => {
             "Esc 返回工具  h/l 规则与提供者  Enter/Space 切换  u 更新  t 检查  / 搜索  g Geo"
         }
-        (Tab::Tools, ToolsSubpage::Dns, UiLanguage::ZhCn) => "Esc 返回工具  n DNS查询  f 清缓存",
+        (Tab::Tools, ToolsSubpage::Dns, UiLanguage::ZhCn) => {
+            "Esc 返回  h/l 切页签  Enter 编辑  r 重置单键  s 保存重载  y YAML  n 查询"
+        }
+        (
+            Tab::Tools,
+            ToolsSubpage::General | ToolsSubpage::Tun | ToolsSubpage::Sniffer | ToolsSubpage::Ntp,
+            UiLanguage::ZhCn,
+        ) => "Esc 返回  j/k 选择  Enter/Space 切换或编辑  r 重置单键  s 保存重载  y YAML",
         (Tab::Tools, ToolsSubpage::Tailscale, UiLanguage::ZhCn) => {
             "Esc 返回工具  j/k 选节点  Enter/Space 切换 Exit Node  c 清除出口  r 刷新"
         }
@@ -313,7 +328,14 @@ pub fn bottom_hint(tab: Tab, tools_subpage: ToolsSubpage, lang: UiLanguage) -> &
         (Tab::Tools, ToolsSubpage::Resources, UiLanguage::EnUs) => {
             "Esc Back  h/l Rules/Providers  Enter/Space Toggle  u Upd  t Check  / Filter  g Geo"
         }
-        (Tab::Tools, ToolsSubpage::Dns, UiLanguage::EnUs) => "Esc Back  n DNS Query  f Flush Cache",
+        (Tab::Tools, ToolsSubpage::Dns, UiLanguage::EnUs) => {
+            "Esc Back  h/l Tabs  Enter Edit  r Reset  s Save & Reload  y YAML  n Query"
+        }
+        (
+            Tab::Tools,
+            ToolsSubpage::General | ToolsSubpage::Tun | ToolsSubpage::Sniffer | ToolsSubpage::Ntp,
+            UiLanguage::EnUs,
+        ) => "Esc Back  j/k Move  Enter/Space Edit  r Reset Key  s Save & Reload  y YAML",
         (Tab::Tools, ToolsSubpage::Tailscale, UiLanguage::EnUs) => {
             "Esc Back  j/k Select Peer  Enter/Space Toggle Exit Node  c Clear Exit  r Refresh"
         }

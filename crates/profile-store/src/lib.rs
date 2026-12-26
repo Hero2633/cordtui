@@ -2,6 +2,7 @@
 //! 实现 `cordtui_domain::ProfileStore`，具体实现计划见 `docs/roadmap.md`（Phase 2 T8）。
 
 mod backup;
+mod config_override;
 mod error;
 mod fs_ops;
 mod merge;
@@ -16,6 +17,10 @@ use std::path::PathBuf;
 pub use backup::{
     BACKUP_FORMAT_MAGIC, BACKUP_FORMAT_VERSION, MAX_BACKUP_ARCHIVE_BYTES, RestoreOutcome,
     export_backup_sync, inspect_backup_sync, restore_backup_sync,
+};
+pub use config_override::{
+    apply_config_overrides_yaml, parse_config_overrides_yaml, read_config_overrides_file,
+    sanitize_raw_overrides_yaml, write_config_overrides_file, write_raw_overrides_yaml_file,
 };
 pub use error::ProfileStoreError;
 pub use fs_ops::{compute_file_sha256, compute_file_sha256_async, compute_sha256_hex};

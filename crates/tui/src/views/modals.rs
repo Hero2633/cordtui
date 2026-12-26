@@ -303,6 +303,36 @@ pub fn render(frame: &mut Frame<'_>, full_area: Rect, state: &AppState, hit_map:
                 frame, full_area, state, *scroll, hit_map,
             );
         }
+        ModalState::EditConfigOverride {
+            field,
+            value,
+            error,
+        } => {
+            crate::views::config_overrides::render_edit_override_modal(
+                frame,
+                full_area,
+                *field,
+                value,
+                error.as_deref(),
+                lang,
+                hit_map,
+            );
+        }
+        ModalState::EditOverridesYaml {
+            content,
+            scroll,
+            error,
+        } => {
+            crate::views::config_overrides::render_edit_yaml_modal(
+                frame,
+                full_area,
+                content,
+                *scroll,
+                error.as_deref(),
+                lang,
+                hit_map,
+            );
+        }
     }
 }
 
