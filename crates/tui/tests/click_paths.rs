@@ -446,10 +446,10 @@ fn repeated_rendering() {
         .collect();
     let mut term = Terminal::new(TestBackend::new(120, 36)).unwrap();
     let mut hits = HitMap::new();
-    let mut samples = Vec::new();
+    let mut samples = [const { Vec::new() }; 4];
     for i in 0..1000 {
         let tab = Tab::ALL[(i + 1) % 6];
-        for action in [
+        for (stage, action) in [
             Action::SwitchTab(tab),
             Action::OpenCommandPalette,
             Action::DismissOverlay,
@@ -457,22 +457,36 @@ fn repeated_rendering() {
         ]
         .into_iter()
         .take(3 + usize::from(i % 2 == 0))
+        .enumerate()
         {
             let start = Instant::now();
             s.reduce(action);
             term.draw(|frame| render(frame, &mut s, &mut hits)).unwrap();
-            samples.push(start.elapsed().as_micros());
+            samples[stage].push(start.elapsed().as_micros());
             assert!(hits.entries().len() < 300);
         }
         assert_eq!(s.active_tab, tab);
         assert!(s.modal.is_none());
     }
+    let mut all = Vec::new();
+    for (label, times) in ["page", "open", "dismiss", "palette"]
+        .into_iter()
+        .zip(&mut samples)
+    {
+        report_frames(label, times);
+        all.extend_from_slice(times);
+    }
+    assert_eq!(all.len(), 3500);
+    report_frames("all", &mut all);
+}
+
+fn report_frames(label: &str, samples: &mut [u128]) {
     samples.sort_unstable();
     println!(
-        "{} frames p50={}us p95={}us",
+        "{label} {} frames p50={}us p95={}us",
         samples.len(),
-        samples[samples.len() / 2],
-        samples[samples.len() * 95 / 100]
+        samples[(samples.len() - 1) / 2],
+        samples[(samples.len() * 95 - 1) / 100]
     );
 }
 

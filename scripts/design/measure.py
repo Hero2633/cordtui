@@ -1,10 +1,12 @@
 """Sample an installed Linux TUI through a private PTY. Never persist screen contents."""
+from contextlib import contextmanager
 import argparse
 import fcntl
 import json
 import os
 from pathlib import Path
 import pty
+import re
 import select
 import struct
 import subprocess
@@ -56,9 +58,87 @@ def sample(fd, process, page, seconds, preview=None):
                           terminal_bytes_per_sec=round(count / elapsed, 2))), flush=True)
 
 
+@contextmanager
+def client(command, latency=False):
+    with tempfile.TemporaryDirectory() as home:
+        env = dict(HOME=home, TERM="xterm-256color", COLORTERM="truecolor",
+                   LANG="C.UTF-8", PATH=os.environ["PATH"])
+        master, slave = pty.openpty()
+        try:
+            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 36, 120, 0, 0))
+            if latency:
+                env["CORDTUI_LANGUAGE"] = "zh-CN"
+            start = time.monotonic()
+            with subprocess.Popen(command, stdin=slave, stdout=slave, stderr=slave, env=env) as proc:
+                try:
+                    yield master, proc, start
+                    os.write(master, b"q")
+                    if proc.wait(timeout=4):
+                        raise RuntimeError("nonzero TUI exit")
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+        finally:
+            os.close(master)
+            os.close(slave)
+
+
+# Ratatui resets styling and hides the cursor after each frame. Verify the
+# requested change within that frame so background traffic cannot stop a timer.
+FRAME_END = b"\x1b[0m\x1b[?25l"
+CSI = re.compile(rb"\x1b\[[0-9;?]*[a-zA-Z]")
+
+
+def wait_frame(fd, proc, start, marker, timeout=5):
+    pending = bytearray()
+    while (remaining := start + timeout - time.monotonic()) > 0:
+        if not select.select([fd], [], [], min(remaining, .1))[0]:
+            if proc.poll() is not None:
+                raise RuntimeError("client exited before drawing the requested frame")
+            continue
+        data = os.read(fd, 65536)
+        received = time.monotonic()
+        if not data:
+            raise RuntimeError("client closed PTY")
+        pending.extend(data)
+        while (end := pending.find(FRAME_END)) >= 0:
+            if marker in CSI.sub(b"", pending[:end]):
+                return 1000 * (received - start)
+            del pending[:end + len(FRAME_END)]
+        if len(pending) > 2**20:
+            raise RuntimeError("unexpected terminal frame format")
+    raise RuntimeError("timed out waiting for the requested frame")
+
+
+def latency(command, runs):
+    samples = {k: [] for k in ("first_screen", "switch_tab", "open_palette", "input")}
+    for _ in range(runs):
+        with client(command, latency=True) as (fd, proc, start):
+            samples["first_screen"].append(wait_frame(fd, proc, start, b"cordtui"))
+            drain(fd, .2)
+            for name, key, marker in (
+                ("switch_tab", b"6", "更新 Geo"),
+                ("open_palette", b"\x10", "命令面板"),
+                ("input", b"x", "x_"),
+            ):
+                start = time.monotonic()
+                os.write(fd, key)
+                samples[name].append(wait_frame(fd, proc, start, marker.encode()))
+            os.write(fd, b"\x1b")
+            wait_frame(fd, proc, time.monotonic(), "工具".encode())
+    for name, values in samples.items():
+        values.sort()
+        print(json.dumps(dict(metric=name, size="120x36", runs=runs,
+                              p50_ms=round(values[(runs - 1) // 2], 3),
+                              p95_ms=round(values[(runs * 95 - 1) // 100], 3),
+                              max_ms=round(values[-1], 3))), flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seconds", type=int, default=120, help="seconds per screen")
+    parser.add_argument("--latency", type=int, metavar="RUNS",
+                        help="measure startup and local input instead of idle resource use")
     parser.add_argument("--binary", default="cordtui")
     parser.add_argument("--socket")
     parser.add_argument("--preview", choices=("baseline", "A", "B", "C"),
@@ -73,26 +153,15 @@ def main():
         command.append(args.preview)
     if args.socket:
         command.extend(["--socket", args.socket])
-    with tempfile.TemporaryDirectory() as home:
-        env = dict(HOME=home, TERM="xterm-256color", COLORTERM="truecolor",
-                   LANG="C.UTF-8", PATH=os.environ["PATH"])
-        master, slave = pty.openpty()
-        try:
-            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 36, 120, 0, 0))
-            with subprocess.Popen(command, stdin=slave, stdout=slave, stderr=slave, env=env) as proc:
-                try:
-                    pages = (b"1", b"2", b"3", b"4", b"5", b"6", b"\r") if args.preview else (b"1", b"6")
-                    for page in pages:
-                        sample(master, proc, page, args.seconds, args.preview)
-                    os.write(master, b"q")
-                    if proc.wait(timeout=4):
-                        raise RuntimeError("nonzero TUI exit")
-                finally:
-                    if proc.poll() is None:
-                        proc.kill()
-        finally:
-            os.close(master)
-            os.close(slave)
+    if args.latency is not None:
+        if args.preview or args.latency < 1:
+            parser.error("--latency needs a positive run count and a live client")
+        latency(command, args.latency)
+        return
+    with client(command) as (master, proc, _):
+        pages = (b"1", b"2", b"3", b"4", b"5", b"6", b"\r") if args.preview else (b"1", b"6")
+        for page in pages:
+            sample(master, proc, page, args.seconds, args.preview)
 
 
 if __name__ == "__main__":

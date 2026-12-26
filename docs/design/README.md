@@ -27,6 +27,8 @@
 
 [本地配置节点同步](node-sync.md)记录来源选择、状态隔离、真实代理、千节点、故障回滚和重启校验。
 
+[性能基线与调度验证](performance.md)列出首屏、按键、切页及单帧耗时的测试命令与数据。
+
 ## 可复制的接手任务
 
 > 使用 $cordtui-design，检查分支与工作树，阅读 AGENTS.md、docs/design/obsidian.md 和 docs/roadmap.md。优先复核未勾选的稳定性与终端兼容性工作。保留已安装服务和其他工作树。

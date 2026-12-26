@@ -31,6 +31,8 @@ python3 scripts/design/measure.py --binary target/release/cordtui --seconds 600
 ssh "$TEST_HOST" 'python3 - --seconds 600' < scripts/design/measure.py
 ```
 
+传入 `--latency 30` 可独立执行 30 次启动、切页和输入测量，见[采样定义及结果](performance.md)。
+
 `--seconds` 为每页采样秒数。CPU 取进程 user+system ticks 增量除以时钟频率和实际秒数，100% 代表一核。RSS 取每秒驻留页数乘页大小。B/s 统计 PTY 产生的原始字节，不等于 SSH 实际带宽。对 cordd 与 Concord 分别采样，不将进程树简单相加。新旧版本在同样背景负载下比对。
 
 | 等级 | 判断标准 |
