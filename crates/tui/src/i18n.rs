@@ -303,6 +303,9 @@ pub fn bottom_hint(tab: Tab, tools_subpage: ToolsSubpage, lang: UiLanguage) -> &
         (Tab::Tools, ToolsSubpage::MitmOptions, UiLanguage::ZhCn) => {
             "Esc 返回工具  j/k 选择  Space 切换  Enter 应用并重载"
         }
+        (Tab::Tools, ToolsSubpage::Theme, UiLanguage::ZhCn) => {
+            "Esc 返回  c 密度  d 仪表盘  Enter 配色"
+        }
         (Tab::Tools, ToolsSubpage::Backup, UiLanguage::ZhCn) => {
             "Esc 返回工具  h/l 切换更新间隔  e 导出备份  i 恢复备份  Enter 自定义间隔"
         }
@@ -354,6 +357,7 @@ pub fn bottom_hint(tab: Tab, tools_subpage: ToolsSubpage, lang: UiLanguage) -> &
         (Tab::Tools, ToolsSubpage::MitmOptions, UiLanguage::EnUs) => {
             "Esc Back  j/k Select  Space Toggle  Enter Apply & Reload"
         }
+        (Tab::Tools, ToolsSubpage::Theme, UiLanguage::EnUs) => "Esc Back  c Density  d Dashboard",
         (Tab::Tools, ToolsSubpage::Backup, UiLanguage::EnUs) => {
             "Esc Back  h/l Interval  e Export Backup  i Restore Backup  Enter Custom"
         }

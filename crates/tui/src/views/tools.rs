@@ -149,8 +149,8 @@ fn render_menu(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map:
             t(lang, "主题", "Theme"),
             t(
                 lang,
-                "切换色板、OLED 纯黑与今日流量卡片",
-                "Palette, OLED and daily usage card",
+                "色板、界面密度与仪表盘显示",
+                "Colors, density and dashboard options",
             ),
         ),
         (
@@ -225,7 +225,7 @@ fn render_menu(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map:
             _ => t(lang, "信息", "Info"),
         };
         let start = matches!(offset, 0 | 5 | 10 | 13 | 18);
-        if start && viewport >= 24 {
+        if start && viewport >= 24 && !state.preferences.density.compact() {
             y += 1;
         }
         if start || offset == scroll {
@@ -244,7 +244,11 @@ fn render_menu(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map:
             subtitle,
             hit_map,
         );
-        y += 1;
+        y += if viewport >= 43 && state.preferences.density.comfortable() {
+            2
+        } else {
+            1
+        };
     }
 }
 fn render_menu_item_row(
@@ -1570,63 +1574,191 @@ fn render_logs(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map:
 
 /// 二级子页 7：设置 -> 主题
 fn render_theme_info(frame: &mut Frame<'_>, area: Rect, state: &AppState, hits: &mut HitMap) {
+    use crate::preferences::{Density, Palette};
     let lang = state.language;
-    let block = theme::card_block();
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    for (i, p) in crate::preferences::Palette::ALL.into_iter().enumerate() {
-        if i >= usize::from(inner.height) {
-            return;
-        }
-        let mut x = inner.x;
-        button(
-            frame,
-            hits,
-            &mut x,
-            Rect::new(inner.x, inner.y + i as u16, inner.width, 1),
-            &format!(
-                " {} {:<12} ",
-                if p == state.preferences.palette {
-                    "✓"
-                } else {
-                    " "
-                },
-                p.label()
-            ),
-            MouseTarget::Palette(p),
-            p == state.preferences.palette,
+    let prefs = &state.preferences;
+    let tall = area.height >= 23 && !prefs.density.compact();
+    let wide = area.width >= 87;
+    let cols = if wide { 4 } else { 2 };
+    let rows = 8 / cols;
+    let card_h = if tall { if wide { 4 } else { 2 } } else { 1 };
+    let gap = if tall || wide { 1 } else { 0 };
+    let top = 1 + u16::from(tall);
+    let grid_h = rows * (card_h + gap) - gap;
+    let grid = Rect::new(area.x, area.y + top, area.width, grid_h).intersection(area);
+    hits.register(grid, MouseTarget::ScrollArea(ScrollRegion::ThemeColors));
+    frame.render_widget(
+        Paragraph::new(t(lang, "配色", "Color scheme")).style(theme::heading_style()),
+        super::row(area, 0),
+    );
+    let hint = t(
+        lang,
+        "j/k 选择   Enter 应用或轮换",
+        "j/k Focus   Enter apply or cycle",
+    );
+    if area.width >= 52 {
+        frame.render_widget(
+            Paragraph::new(hint)
+                .right_aligned()
+                .style(theme::muted_style()),
+            super::section(super::row(area, 0), 16, area.width - 16),
         );
     }
-    if inner.height >= 10 {
-        let mut x = inner.x;
+
+    for (i, palette) in Palette::ALL.into_iter().enumerate() {
+        let n = i as u16;
+        let x = (n % cols) * area.width / cols;
+        let y = top + (n / cols) * (card_h + gap);
+        let end = (n % cols + 1) * area.width / cols;
+        let spacing = if n % cols == cols - 1 {
+            0
+        } else {
+            prefs.density.columns().min(2)
+        };
+        let card = Rect::new(
+            area.x + x,
+            area.y + y,
+            (end - x).saturating_sub(spacing),
+            card_h,
+        )
+        .intersection(area);
+        if card.width < 12 || card.height == 0 {
+            continue;
+        }
+        let colors = palette.colors();
+        let applied = prefs.palette == palette;
+        let focused = state.tools.theme_cursor == Some(i);
+        let bg = if focused || applied {
+            colors.bg_active_tint
+        } else {
+            colors.bg_card_inner
+        };
+        frame.render_widget(Block::default().style(Style::default().bg(bg)), card);
+        let marker = if applied { "✓" } else { " " };
+        let cursor = if focused { ">" } else { " " };
+        let text = format!("{cursor}{marker} {}", palette.label());
+        let style = Style::default().fg(if applied || focused {
+            colors.accent
+        } else {
+            colors.text_primary
+        });
+        frame.render_widget(
+            Paragraph::new(text).style(style.add_modifier(Modifier::BOLD)),
+            super::row(card, u16::from(card_h >= 4)),
+        );
+        let sample_row = super::row(card, card.height - 1);
+        let sample_row = if card_h == 1 {
+            super::section(sample_row, 13, sample_row.width.saturating_sub(14))
+        } else {
+            sample_row
+        };
+        let shades = [
+            colors.bg_canvas,
+            colors.bg_card,
+            colors.bg_active_tint,
+            colors.accent,
+            colors.text_primary,
+        ];
+        for (j, shade) in shades.iter().enumerate() {
+            let start = j as u16 * sample_row.width / shades.len() as u16;
+            let end = (j + 1) as u16 * sample_row.width / shades.len() as u16;
+            frame.render_widget(
+                Block::default().style(Style::default().bg(*shade)),
+                super::section(sample_row, start, end - start),
+            );
+        }
+        hits.register(card, MouseTarget::Palette(palette));
+    }
+
+    let settings_y = top + grid_h + if tall { 2 } else { 1 };
+    let settings = Rect::new(
+        area.x,
+        area.y + settings_y,
+        area.width,
+        area.height.saturating_sub(settings_y),
+    );
+    let stride = if settings.height >= 12 && prefs.density.comfortable() {
+        4
+    } else if settings.height >= 9 {
+        3
+    } else {
+        2
+    };
+    let row = |i| super::row(settings, i * stride);
+    let label_w = if area.width >= 70 { 22 } else { 14 };
+    let label = |frame: &mut Frame<'_>, n, text: &str| {
+        frame.render_widget(
+            Paragraph::new(text).style(theme::heading_style()),
+            super::section(row(n), 0, label_w),
+        );
+    };
+    label(frame, 0, t(lang, "c  界面密度", "c  Density"));
+    let mut x = area.x + label_w;
+    for density in Density::ALL {
+        let active = density == prefs.density;
+        let name = format!(
+            " {} {} ",
+            if active { "✓" } else { " " },
+            density.label(lang)
+        );
         button(
             frame,
             hits,
             &mut x,
-            Rect::new(inner.x, inner.y + 9, inner.width, 1),
-            &format!(
-                "[d] {}  {}",
+            row(0),
+            &name,
+            MouseTarget::Density(density),
+            active,
+        );
+    }
+    label(frame, 1, t(lang, "d  仪表盘", "d  Dashboard"));
+    let mut x = area.x + label_w;
+    for (today, text) in [
+        (false, t(lang, "内网地址", "Local IP")),
+        (true, t(lang, "今日流量", "Today")),
+    ] {
+        let active = prefs.today == today;
+        let name = format!(" {} {} ", if active { "✓" } else { " " }, text);
+        button(
+            frame,
+            hits,
+            &mut x,
+            row(1),
+            &name,
+            MouseTarget::ShowToday(today),
+            active,
+        );
+    }
+    if stride >= 3 {
+        for (n, note) in [
+            (
+                0,
                 t(
                     lang,
-                    "仪表盘显示今日流量",
-                    "Show today's usage on dashboard"
+                    "不改变代理页的网格和卡片大小",
+                    "Keeps your proxy grid and card size.",
                 ),
-                if state.preferences.today { "ON" } else { "OFF" }
             ),
-            MouseTarget::ToggleToday,
-            state.preferences.today,
-        );
-    }
-    if inner.height >= 12 {
-        frame.render_widget(
-            Paragraph::new(t(
-                lang,
-                "Enter 切换色板，d 切换今日流量与内网地址",
-                "Enter cycles themes. Press d to swap daily usage and local IP.",
-            ))
-            .style(theme::muted_style()),
-            Rect::new(inner.x, inner.y + 11, inner.width, 1),
-        );
+            (
+                1,
+                t(
+                    lang,
+                    "切换仪表盘摘要行的内容",
+                    "Choose what appears below the traffic chart.",
+                ),
+            ),
+        ] {
+            let line = super::section(
+                super::row(settings, n * stride + 1),
+                label_w,
+                settings.width.saturating_sub(label_w),
+            );
+            frame.render_widget(
+                Paragraph::new(theme::truncate_display(note, line.width.into()))
+                    .style(theme::muted_style()),
+                line,
+            );
+        }
     }
 }
 

@@ -40,6 +40,52 @@ impl Palette {
     }
 }
 
+/// 页面密度独立于代理页已经保存的网格列数和卡片大小。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Density {
+    #[default]
+    Comfortable,
+    Balanced,
+    Compact,
+}
+
+impl Density {
+    pub const ALL: [Self; 3] = [Self::Comfortable, Self::Balanced, Self::Compact];
+
+    pub fn label(self, lang: cordtui_domain::UiLanguage) -> &'static str {
+        use crate::i18n::t;
+        match self {
+            Self::Comfortable => t(lang, "舒适", "Comfortable"),
+            Self::Balanced => t(lang, "均衡", "Balanced"),
+            Self::Compact => t(lang, "紧凑", "Compact"),
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::Comfortable => Self::Balanced,
+            Self::Balanced => Self::Compact,
+            Self::Compact => Self::Comfortable,
+        }
+    }
+
+    pub(crate) fn columns(self) -> u16 {
+        match self {
+            Self::Comfortable => 3,
+            Self::Balanced => 2,
+            Self::Compact => 1,
+        }
+    }
+
+    pub(crate) fn compact(self) -> bool {
+        self == Self::Compact
+    }
+    pub(crate) fn comfortable(self) -> bool {
+        self == Self::Comfortable
+    }
+}
+
 pub const SHORTCUTS: [&str; 10] = [
     "dashboard",
     "proxies",
@@ -70,6 +116,7 @@ pub struct Preferences {
     pub show_region_code: bool,
     pub proxies: ProxyPreferences,
     pub palette: Palette,
+    pub density: Density,
     pub today: bool,
     pub shortcuts: std::collections::BTreeMap<String, String>,
 }

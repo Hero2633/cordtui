@@ -25,7 +25,9 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map: 
 
     match state.proxies.view_mode {
         ProxiesViewMode::Tab => {
-            let (tab_gap, sub_gap) = if area.height >= 22 { (1, 1) } else { (0, 0) };
+            let density = state.preferences.density;
+            let tab_gap = u16::from(area.height >= 22 && density.comfortable());
+            let sub_gap = u16::from(area.height >= 22 && !density.compact());
             let sections = Layout::default()
                 .direction(Direction::Vertical)
                 .constraints([
@@ -42,7 +44,7 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map: 
             render_node_grid(frame, sections[4], state, hit_map);
         }
         ProxiesViewMode::List => {
-            let sub_gap = u16::from(area.height >= 10);
+            let sub_gap = u16::from(area.height >= 10 && !state.preferences.density.compact());
             let sections = Layout::default()
                 .direction(Direction::Vertical)
                 .constraints([

@@ -2,7 +2,7 @@
 
 ## 视觉基线
 
-在仓库根目录执行。Rust 采集器使用 `MockBackend`、`AppState` 与 `TestBackend`，不访问用户配置或守护进程。输出目录应为新目录。两个语言各七种尺寸，包含六个首页、18 个工具子页、请求的 HTTP/DNS、帮助和命令面板，共 392 个文件。每行记录坐标、字符列宽、前后景 RGB、粗体和字符。不同终端字体、斜体、下划线、硬件光标和原生色彩回退需另作实机检查。
+在仓库根目录执行。Rust 采集器使用 `MockBackend`、`AppState` 与 `TestBackend`，不访问用户配置或守护进程。输出目录应为新目录。两个语言各七种尺寸，包含六个首页、18 个工具子页、请求的 HTTP/DNS、帮助和命令面板，共 392 个文件。可用第二个参数 `comfortable`、`balanced`、`compact` 指定界面密度。详见[三档复测](density.md)。每行记录坐标、字符列宽、前后景 RGB、粗体和字符。不同终端字体、斜体、下划线、硬件光标和原生色彩回退需另作实机检查。
 
 ```bash
 scripts/design/capture.sh target/design/before

@@ -498,3 +498,67 @@ fn proxy_latency_keeps_its_color_next_to_protocol_text() {
         }
     }
 }
+
+#[test]
+fn appearance_controls_survive_resizes_and_preserve_the_proxy_grid() {
+    use crossterm::event::{KeyCode, KeyEvent};
+    use preferences::{Density, Palette};
+    let mut audit = Audit::default();
+    let mut hits = HitMap::new();
+    for lang in [UiLanguage::ZhCn, UiLanguage::EnUs] {
+        let mut app = support::sample(lang);
+        app.reduce(Action::CycleProxiesLayout);
+        let grid = app.proxies.layout;
+        app.reduce(Action::OpenToolsSubpage(ToolsSubpage::Theme));
+        for size in [
+            (120, 36),
+            (60, 20),
+            (200, 55),
+            (80, 24),
+            (160, 45),
+            (100, 30),
+            (140, 42),
+        ] {
+            let mut term = Terminal::new(TestBackend::new(size.0, size.1)).unwrap();
+            for density in Density::ALL {
+                app.reduce(Action::SetDensity(density));
+                term.draw(|frame| render(frame, &mut app, &mut hits))
+                    .unwrap();
+                for target in Density::ALL
+                    .into_iter()
+                    .map(MouseTarget::Density)
+                    .chain(Palette::ALL.into_iter().map(MouseTarget::Palette))
+                    .chain([MouseTarget::ShowToday(false), MouseTarget::ShowToday(true)])
+                {
+                    let (x, y) = hits.center_of(&target).unwrap();
+                    assert_eq!(hits.hit_test(x, y), Some(&target));
+                }
+                let (x, y) = hits
+                    .center_of(&MouseTarget::Palette(Palette::Aurora))
+                    .unwrap();
+                assert_eq!(hits.scroll_target(x, y), Some(ScrollRegion::ThemeColors));
+                let previous = app.preferences.palette;
+                app.reduce(Action::Scroll {
+                    region: ScrollRegion::ThemeColors,
+                    delta: 3,
+                });
+                assert_eq!(app.preferences.palette, previous);
+                assert!(app.tools.theme_cursor.is_some());
+                let action =
+                    map_key_event(&app, KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE));
+                let effects = app.reduce(action);
+                assert!(
+                    matches!(effects.as_slice(),[Effect::Persist(p)] if p.density==density.next())
+                );
+                assert_eq!(app.proxies.layout, grid);
+                audit.screen(app.clone(), size);
+                for tab in Tab::ALL {
+                    let mut page = app.clone();
+                    page.reduce(Action::SwitchTab(tab));
+                    audit.screen(page, size);
+                }
+            }
+        }
+    }
+    eprintln!("{} responsive clicks", audit.clicks);
+}

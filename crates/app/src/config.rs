@@ -403,6 +403,12 @@ fn parse_preferences(table: &toml::Table) -> Result<cordtui_tui::preferences::Pr
         today: optional_bool(table, "preferences", "today")?.unwrap_or(false),
         ..Default::default()
     };
+    if let Some(value) = table.get("density") {
+        prefs.density = value
+            .clone()
+            .try_into()
+            .context("invalid preferences.density")?;
+    }
     if let Some(proxies) = table.get("proxies") {
         prefs.proxies = proxies
             .clone()
@@ -426,6 +432,7 @@ fn preference_value(p: &cordtui_tui::preferences::Preferences) -> Result<toml::V
         table.insert("modern_theme".into(), p.palette.label().into());
     }
     table.insert("today".into(), p.today.into());
+    table.insert("density".into(), toml::Value::try_from(p.density)?);
     if let Some(language) = p.language {
         table.insert("language".into(), language.as_str().into());
     }
@@ -932,6 +939,7 @@ mod tests {
         let base = Preferences::default();
         let mut a = base.clone();
         a.palette = Palette::Jade;
+        a.density = cordtui_tui::preferences::Density::Compact;
         a.language = Some(UiLanguage::EnUs);
         a.bind("proxies", "F7").unwrap();
         let mut b = base.clone();
@@ -945,6 +953,7 @@ mod tests {
         assert_eq!(table["future_key"].as_integer(), Some(5));
         let saved = parse_preferences(&table).unwrap();
         assert_eq!(saved.palette, Palette::Jade);
+        assert_eq!(saved.density, a.density);
         assert_eq!(saved.language, Some(UiLanguage::EnUs));
         assert_eq!(saved.shortcuts, a.shortcuts);
         assert!(saved.show_region_code && saved.proxies.hide_timeout_proxies);
@@ -952,6 +961,19 @@ mod tests {
         assert!(update_preferences(&path, &base, &a).is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), "malformed=[");
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn density_round_trips_and_old_preferences_keep_comfortable_spacing() {
+        use cordtui_tui::preferences::Density;
+        let mut prefs = parse_preferences(&"theme='Ocean'".parse().unwrap()).unwrap();
+        assert_eq!(prefs.density, Density::Comfortable);
+        for d in Density::ALL {
+            prefs.density = d;
+            let saved = preference_value(&prefs).unwrap();
+            assert_eq!(parse_preferences(saved.as_table().unwrap()).unwrap(), prefs);
+        }
+        assert!(parse_preferences(&"density='unknown'".parse().unwrap()).is_err());
     }
 
     #[test]

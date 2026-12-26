@@ -572,6 +572,7 @@ pub struct ToolsState {
     pub mitm_option_selected: usize,
     pub mitm_config_dirty: bool,
     pub info_scroll: usize,
+    pub theme_cursor: Option<usize>,
     pub last_backup_notice: Option<String>,
     pub last_backup_is_error: bool,
 }
@@ -1106,7 +1107,14 @@ impl AppState {
                 self.release_status = t(lang, "正在查询...", "Checking...").into();
                 effects.push(Effect::CheckRelease(self.general.mixed_port));
             }
+            Action::SetDensity(density) => {
+                if self.preferences.density != density {
+                    self.preferences.density = density;
+                    effects.push(Effect::Persist(self.preferences.clone()));
+                }
+            }
             Action::SetPalette(palette) => {
+                self.tools.theme_cursor = None;
                 self.preferences.palette = palette;
                 effects.push(Effect::Persist(self.preferences.clone()));
             }
@@ -1116,13 +1124,18 @@ impl AppState {
                     .iter()
                     .position(|p| *p == self.preferences.palette)
                     .unwrap_or_default();
-                return self.reduce(Action::SetPalette(all[(i + 1) % all.len()]));
+                let pos = self.tools.theme_cursor.unwrap_or((i + 1) % all.len());
+                return self.reduce(Action::SetPalette(all[pos % all.len()]));
             }
             Action::ToggleExitFlag => {
                 self.overview.show_region_code = !self.overview.show_region_code
             }
-            Action::ToggleToday => {
-                self.preferences.today = !self.preferences.today;
+            Action::ToggleToday => return self.reduce(Action::ShowToday(!self.preferences.today)),
+            Action::ShowToday(today) => {
+                if self.preferences.today == today {
+                    return effects;
+                }
+                self.preferences.today = today;
                 effects.push(Effect::Persist(self.preferences.clone()));
                 if self.preferences.today {
                     effects.push(Effect::LoadTrafficReport {
@@ -3622,6 +3635,7 @@ impl AppState {
         self.recording = None;
         self.tools.subpage = subpage;
         self.tools.info_scroll = 0;
+        self.tools.theme_cursor = None;
         effects.push(Effect::SyncStreams {
             tab: self.active_tab,
             tools_subpage: subpage,
@@ -6301,6 +6315,16 @@ impl AppState {
         }
     }
 
+    fn move_theme_cursor(&mut self, delta: isize) {
+        let all = crate::preferences::Palette::ALL;
+        let pos = self.tools.theme_cursor.get_or_insert_with(|| {
+            all.iter()
+                .position(|p| *p == self.preferences.palette)
+                .unwrap_or_default()
+        });
+        shift_index(pos, all.len(), delta);
+    }
+
     fn move_cursor(&mut self, delta: isize) {
         if let Some(modal) = &mut self.modal {
             match modal {
@@ -6568,9 +6592,9 @@ impl AppState {
                 ToolsSubpage::MitmOptions => {
                     shift_index(&mut self.tools.mitm_option_selected, 4, delta);
                 }
+                ToolsSubpage::Theme => self.move_theme_cursor(delta),
                 ToolsSubpage::MitmCertificate
                 | ToolsSubpage::About
-                | ToolsSubpage::Theme
                 | ToolsSubpage::Keybindings
                 | ToolsSubpage::Backup => {
                     self.tools.info_scroll = shift_scroll(self.tools.info_scroll, 64, delta);
@@ -6870,6 +6894,7 @@ impl AppState {
             ScrollRegion::RequestsDetail => {
                 self.requests.detail_scroll = shift_scroll(self.requests.detail_scroll, 256, delta);
             }
+            ScrollRegion::ThemeColors => self.move_theme_cursor(delta.signum()),
             ScrollRegion::ToolsMenu => {
                 self.tools.move_menu(delta);
             }

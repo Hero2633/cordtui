@@ -106,11 +106,12 @@ fn render_frame(frame: &mut Frame<'_>, state: &mut AppState, hit_map: &mut HitMa
     }
 
     let side = area.width >= 100;
-    let width = if side { 19 } else { 0 };
-    let pad = if area.width >= 100 { 3 } else { 1 };
+    let density = state.preferences.density;
+    let width = if side { 16 + density.columns() } else { 0 };
+    let pad = if side { density.columns() } else { 1 };
     let nav_h = if side { 0 } else { 1 };
-    let margin = u16::from(area.height >= 30);
-    let gap = u16::from(area.height >= 22);
+    let margin = u16::from(area.height >= 30 && density.comfortable());
+    let gap = u16::from(area.height >= 22 && !density.compact());
     let body = Rect::new(
         area.x + width + pad,
         area.y + nav_h + margin,
@@ -172,7 +173,11 @@ fn render_navigation(
             row(area, 1),
         );
     }
-    let step = if area.height >= 21 { 2 } else { 1 };
+    let step = if area.height >= 21 && !state.preferences.density.compact() {
+        2
+    } else {
+        1
+    };
     for (i, tab) in Tab::ALL.into_iter().enumerate() {
         let i = i as u16;
         let r = if side {
@@ -189,7 +194,12 @@ fn render_navigation(
         let text = if r.width < 9 {
             (i + 1).to_string()
         } else {
-            format!("{} {label}", if active { "▸" } else { " " })
+            let marker = if active { "▸" } else { " " };
+            if theme::display_width(label) + 2 >= usize::from(r.width) {
+                format!("{marker}{label}")
+            } else {
+                format!("{marker} {label}")
+            }
         };
         let style = if active {
             theme::pill_active_tint_style()
@@ -673,18 +683,29 @@ fn render_bottom_bar(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_ma
         let text = theme::truncate_display(&status.text, usize::from(left_w.saturating_sub(2)));
         Line::from(Span::styled(format!(" {text}"), style))
     } else {
-        let hint = theme::truncate_display(
-            if state.active_tab == Tab::Requests && state.connections.showing_closed() {
-                t(
-                    lang,
-                    "b 切换历史  i 详情  / 过滤  s 排序  Space 暂停",
-                    "b History  i Details  / Filter  s Sort  Space Pause",
-                )
-            } else {
-                i18n::bottom_hint(state.active_tab, state.tools.subpage, lang)
-            },
-            usize::from(left_w.saturating_sub(2)),
-        );
+        let hint = if state.active_tab == Tab::Requests && state.connections.showing_closed() {
+            t(
+                lang,
+                "b 切换历史  i 详情  / 过滤  s 排序  Space 暂停",
+                "b History  i Details  / Filter  s Sort  Space Pause",
+            )
+        } else {
+            i18n::bottom_hint(state.active_tab, state.tools.subpage, lang)
+        };
+        let budget = usize::from(left_w.saturating_sub(2));
+        let mut shown = String::new();
+        for group in hint.split("  ").filter(|g| !g.is_empty()) {
+            if theme::display_width(&shown) + 2 + theme::display_width(group) > budget
+                && !shown.is_empty()
+            {
+                break;
+            }
+            if !shown.is_empty() {
+                shown.push_str("  ");
+            }
+            shown.push_str(group);
+        }
+        let hint = theme::truncate_display(&shown, budget);
         Line::from(Span::styled(
             format!(" {hint}"),
             Style::default()

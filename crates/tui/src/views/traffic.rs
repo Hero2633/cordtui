@@ -25,7 +25,7 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map: 
 
     let rows = Layout::default()
         .direction(Direction::Vertical)
-        .spacing(1)
+        .spacing(u16::from(!state.preferences.density.compact()))
         .constraints([
             Constraint::Length((area.height / 2).clamp(5, 15)),
             Constraint::Min(1),
@@ -210,21 +210,30 @@ fn render_split_micro_card(
         return;
     }
     let w = usize::from(inner.width);
-    let line1 = Line::from(vec![
-        Span::styled(
-            format!("{} ", icons::DOT_SOLID),
-            Style::default().fg(color).bg(theme::colors().bg_card_inner),
-        ),
-        Span::styled(
-            theme::truncate_display(label, w.saturating_sub(2)),
-            Style::default()
-                .fg(theme::colors().text_secondary)
-                .bg(theme::colors().bg_card_inner),
-        ),
-    ]);
+    let line1 = if theme::display_width(label) + 2 > w {
+        Line::from(Span::styled(
+            theme::truncate_display(label, usize::from(rect.width)),
+            Style::default().fg(color),
+        ))
+    } else {
+        Line::from(vec![
+            Span::styled(
+                format!("{} ", icons::DOT_SOLID),
+                Style::default().fg(color).bg(theme::colors().bg_card_inner),
+            ),
+            Span::styled(
+                theme::truncate_display(label, w.saturating_sub(2)),
+                Style::default()
+                    .fg(theme::colors().text_secondary)
+                    .bg(theme::colors().bg_card_inner),
+            ),
+        ])
+    };
     frame.render_widget(
-        Paragraph::new(line1).style(theme::inner_card_style()),
-        Rect::new(inner.x, inner.y, inner.width, 1),
+        Paragraph::new(line1)
+            .style(theme::inner_card_style())
+            .centered(),
+        Rect::new(rect.x, inner.y, rect.width, 1),
     );
     if inner.height >= 2 {
         frame.render_widget(
@@ -300,6 +309,12 @@ fn render_stacked_bar_chart(
     let axis_y = area.y + area.height - 1;
 
     if buckets.is_empty() || plot_h == 0 {
+        frame.render_widget(
+            Paragraph::new(t(lang, "本期暂无分时记录", "No interval samples yet"))
+                .style(theme::muted_style())
+                .centered(),
+            super::row(area, area.height / 2),
+        );
         return;
     }
 
@@ -436,7 +451,11 @@ fn render_bottom_rankings(
     hit_map: &mut HitMap,
 ) {
     let lang = state.language;
-    let rank_gap = if area.width >= 110 { 2 } else { 1 };
+    let rank_gap = if area.width >= 110 {
+        state.preferences.density.columns()
+    } else {
+        1
+    };
     let cols = Layout::default()
         .direction(Direction::Horizontal)
         .spacing(rank_gap)
@@ -526,7 +545,7 @@ fn render_rank_card(
     if items.is_empty() {
         frame.render_widget(
             Paragraph::new(Span::styled(
-                t(lang, "暂无采样排行数据", "No sampled traffic yet"),
+                t(lang, "暂无排行样本", "No samples"),
                 theme::muted_style(),
             ))
             .style(theme::card_style()),

@@ -174,12 +174,17 @@ impl Palette {
             MitmOptions,
             About,
         ] {
+            let extra = if page == Theme {
+                "density\n密度\ncolor\n色板\nappearance"
+            } else {
+                ""
+            };
             self.add(
                 Target::Page(page),
                 tools_subpage_title(page, lang),
                 t(lang, "工具", "Tools"),
                 &format!(
-                    "{}\n{}",
+                    "{}\n{}\n{extra}",
                     tools_subpage_title(page, zh),
                     tools_subpage_title(page, en)
                 ),

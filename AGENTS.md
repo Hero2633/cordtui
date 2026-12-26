@@ -7,7 +7,7 @@
 - **项目名称**：`cordtui`（独立开源项目，`GPL-3.0-or-later`，与 Concord 及 FlClash 官方无隶属关系）。
 - **目标场景**：无头 Linux Server 终端代理客户端（Rust + `ratatui` + `crossterm` + `tokio`），驱动上游 Concord 内核，提供键盘快捷键 + 鼠标点击/滚轮 + 命令面板体验。
 - **单一架构**：`systemd` 托管 `cordd` 守护进程，经 Concord 原生 IPC / JSON-RPC 2.0 驱动受托管 `concord` 子进程，并通过 `/run/cordtui/ctl.sock` Unix Socket 向 `cordtui` 终端客户端提供控制面（零配置开箱即用、内置订阅定时更新、24h 持久化流量账本、实时 DNS 流、精确内核运行时长、引擎热启停、原生探针、MITM 与 Tailnet）。
-- **当前阶段**：Phase 5 已按用户确认的原型重构六页，默认 Obsidian，兼容旧主题和配置。首版 `v0.1.0` 的[终端实拍、VM 验证与边界](docs/design/obsidian.md)已记录。仪表盘与请求页共享连接流，出口和近期记录需配套升级客户端与守护进程，见[验证记录](docs/design/activity.md)。v0.1.1 的持久化、控制面同步和虚拟机重启恢复已验证，见[配置矩阵](docs/persistence.md)。[全局命令搜索和会话内最近操作](docs/design/search.md)已通过 UI-5.16 双语七尺寸和 VM 验证。后续任务按[路线图](docs/roadmap.md)未勾选项推进。
+- **当前阶段**：Phase 5 已按用户确认的原型重构六页，默认 Obsidian，兼容旧主题和配置。首版 `v0.1.0` 的[终端实拍、VM 验证与边界](docs/design/obsidian.md)已记录。仪表盘与请求页共享连接流，出口和近期记录需配套升级客户端与守护进程，见[验证记录](docs/design/activity.md)。v0.1.1 的持久化、控制面同步和虚拟机重启恢复已验证，见[配置矩阵](docs/persistence.md)。[全局命令搜索和会话内最近操作](docs/design/search.md)已通过 UI-5.16 双语七尺寸和 VM 验证。[三档自适应密度](docs/design/density.md)已通过 UI-5.12 键鼠与重启验证。后续任务按[路线图](docs/roadmap.md)未勾选项推进。
 - **稳定基线**：Phase 4 的 FC-1 至 FC-12 已实现。常规设置位于「工具 → 设置 → 常规」，配置扩展使用单条配置的 YAML 编辑器。已交付范围以[路线图](docs/roadmap.md)与[差距矩阵第九节](docs/flclash-parity-gaps.md)为准，操作说明见[用户指南](docs/user-guide.md)。
 
 ## 2. 新 Agent 按需阅读路径

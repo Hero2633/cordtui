@@ -23,6 +23,8 @@
 
 [全局命令搜索](search.md)记录 UI-5.16 的双语键鼠验收、终端图和同负载比较。
 
+[界面密度与窄屏校验](density.md)记录 UI-5.12 的前后图、键鼠与三档偏好验证。
+
 ## 可复制的接手任务
 
 > 使用 $cordtui-design，检查分支与工作树，阅读 AGENTS.md、docs/design/obsidian.md 和 docs/roadmap.md。优先复核未勾选的稳定性与终端兼容性工作。保留已安装服务和其他工作树。

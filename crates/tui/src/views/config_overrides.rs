@@ -1570,12 +1570,22 @@ pub fn render_override_editor(
         .wrap(Wrap { trim: true }),
         chunks[3],
     );
-    let avail = usize::from(inner.height);
+    // 选项少或窗口足够高才增加行间距，避免常用键被迫滚到下一屏。
+    let density = state.preferences.density;
+    let stride = if density.comfortable()
+        && inner.height >= 22
+        && usize::from(inner.height) >= total * 2 - 1
+    {
+        2
+    } else {
+        1
+    };
+    let avail = usize::from(inner.height.div_ceil(stride));
     let scroll = compute_scroll_offset(selected, state.tools.config_overrides_scroll, avail, total);
     state.tools.config_overrides_scroll = scroll;
 
     for (vis_idx, &field) in fields.iter().enumerate().skip(scroll).take(avail) {
-        let row_y = inner.y + (vis_idx - scroll) as u16;
+        let row_y = inner.y + (vis_idx - scroll) as u16 * stride;
         let gutter = if state.tools.subpage == ToolsSubpage::General && inner.width >= 69 {
             12
         } else {
@@ -1644,9 +1654,19 @@ pub fn render_toolbar(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_m
 
     let mut x = inner.x;
     let right_edge = inner.x.saturating_add(inner.width);
-    let save_lbl = format!(" s  {} ", t(lang, "保存并应用", "Save & Apply"));
-    let reset_lbl = format!(" r  {} ", t(lang, "重置单键", "Reset Key"));
-    let yaml_lbl = format!(" y  {} ", t(lang, "编辑 YAML", "Edit YAML"));
+    let (save_lbl, reset_lbl, yaml_lbl) = if inner.width < 75 {
+        (
+            format!(" s {} ", t(lang, "应用", "Apply")),
+            format!(" r {} ", t(lang, "重置", "Reset")),
+            " y YAML ".to_string(),
+        )
+    } else {
+        (
+            format!(" s  {} ", t(lang, "保存并应用", "Save & Apply")),
+            format!(" r  {} ", t(lang, "重置单键", "Reset Key")),
+            format!(" y  {} ", t(lang, "编辑 YAML", "Edit YAML")),
+        )
+    };
 
     let btns = [
         (

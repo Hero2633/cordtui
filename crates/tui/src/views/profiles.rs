@@ -168,14 +168,23 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map: 
     }
 
     let selected = state.profiles.selected.min(entries.len() - 1);
-    let stride = if grid_area.height >= 20 { 5 } else { 4 };
+    let density = state.preferences.density;
+    let stride = if density.compact() {
+        3
+    } else if grid_area.height >= 20 && density.comfortable() {
+        5
+    } else {
+        4
+    };
+    let inset = u16::from(stride > 3);
     let visible = (grid_area.height / stride).max(1) as usize;
     let scroll =
         super::compute_scroll_offset(selected, state.profiles.scroll, visible, entries.len());
 
     for (abs_idx, entry) in entries.into_iter().enumerate().skip(scroll).take(visible) {
         let y = grid_area.y + (abs_idx - scroll) as u16 * stride;
-        let card_rect = Rect::new(grid_area.x, y + 1, grid_area.width, 3).intersection(grid_area);
+        let card_rect =
+            Rect::new(grid_area.x, y + inset, grid_area.width, 3).intersection(grid_area);
         if card_rect.is_empty() {
             break;
         }
@@ -396,11 +405,33 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map: 
         }
 
         // 行 3：底部细进度条
-        if inner.height >= 3 && entry.subscription_info.is_some() {
-            let bar = theme::progress_bar_line(ratio, w.min(60), theme::colors().download);
+        if inner.height >= 3 {
+            let line = super::row(inner, 2);
+            let schedule = if entry.source_url.is_none() {
+                t(lang, "本地配置，不自动下载", "Local profile, no downloads").to_owned()
+            } else {
+                let name = t(lang, "自动更新", "Updates");
+                let value = match (entry.auto_update, entry.auto_update_interval_minutes) {
+                    (Some(false), _) => t(lang, "关闭", "Off").to_owned(),
+                    (_, Some(minutes)) => format!("{minutes} min"),
+                    _ => t(lang, "跟随全局", "Global").to_owned(),
+                };
+                format!("{name}  {value}")
+            };
+            let schedule_w = theme::display_width(&schedule).min(w);
+            if entry.subscription_info.is_some() && w > schedule_w + 8 {
+                let bar = theme::progress_bar_line(
+                    ratio,
+                    (w - schedule_w - 3).min(60),
+                    theme::colors().download,
+                );
+                frame.render_widget(Paragraph::new(bar).style(bg_style), line);
+            }
             frame.render_widget(
-                Paragraph::new(bar).style(bg_style),
-                Rect::new(inner.x, inner.y + 2, inner.width, 1),
+                Paragraph::new(schedule)
+                    .right_aligned()
+                    .style(theme::muted_style().bg(bg)),
+                super::section(line, (w - schedule_w) as u16, schedule_w as u16),
             );
         }
     }

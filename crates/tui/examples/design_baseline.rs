@@ -28,7 +28,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let dir = Path::new(&dir);
     fs::create_dir_all(dir)?;
-    let base = sample(lang);
+    let mut base = sample(lang);
+    use cordtui_tui::preferences::Density;
+    base.preferences.density = match args.next().as_deref() {
+        None | Some("comfortable") => Density::Comfortable,
+        Some("balanced") => Density::Balanced,
+        Some("compact") => Density::Compact,
+        _ => return Err("expected comfortable, balanced or compact".into()),
+    };
     let save = |name: &str, action: Action| {
         let mut state = base.clone();
         state.reduce(action);

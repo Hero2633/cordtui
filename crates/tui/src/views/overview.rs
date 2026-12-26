@@ -26,11 +26,16 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hits: &mu
         );
         return;
     }
-    let gap = if area.width >= 90 { 3 } else { 1 };
+    let density = state.preferences.density;
+    let gap = if area.width >= 90 {
+        density.columns()
+    } else {
+        1
+    };
     let controls_w = (area.width / 3).clamp(24, 48);
     let left_w = area.width - controls_w - gap;
-    let tall = area.height >= 24;
-    let spacious = area.height >= 30;
+    let tall = area.height >= 24 && !density.compact();
+    let spacious = area.height >= 30 && density.comfortable();
     let top_h = if spacious {
         9
     } else if tall {
@@ -38,8 +43,12 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hits: &mu
     } else {
         5
     };
-    let bottom_h = (area.height / 4).clamp(3, 9);
-    let space = u16::from(area.height >= 19);
+    let bottom_h = if density.compact() {
+        (area.height / 3).clamp(3, 16)
+    } else {
+        (area.height / 4).clamp(3, if density.comfortable() { 11 } else { 13 })
+    };
+    let space = u16::from(area.height >= 19 && !density.compact());
     let chart_h = area.height - top_h - bottom_h - 2 - 2 * space;
     let top = Rect::new(area.x, area.y, area.width, top_h);
     let middle = Rect::new(area.x, top.bottom() + space, area.width, chart_h);

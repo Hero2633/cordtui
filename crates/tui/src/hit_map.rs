@@ -28,6 +28,7 @@ pub enum ScrollRegion {
     DashboardGroups,
     RequestsDetail,
     ToolsMenu,
+    ThemeColors,
     ToolsNetwork,
     ToolsRules,
     ToolsProviders,
@@ -47,7 +48,8 @@ pub enum ScrollRegion {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MouseTarget {
     Palette(crate::preferences::Palette),
-    ToggleToday,
+    Density(crate::preferences::Density),
+    ShowToday(bool),
     ToggleExitFlag,
     CheckRelease,
     CopyEnv,

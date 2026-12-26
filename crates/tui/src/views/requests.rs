@@ -29,7 +29,11 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map: 
         return;
     }
 
-    let pane_gap = if area.width >= 110 { 2 } else { 1 };
+    let pane_gap = if area.width >= 110 {
+        state.preferences.density.columns().min(2)
+    } else {
+        1
+    };
     let cols = Layout::default()
         .direction(Direction::Horizontal)
         .spacing(pane_gap)
@@ -95,7 +99,7 @@ fn render_left_pane(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit
         hit_map.register(rect, MouseTarget::RequestsLeftTab(tab));
     }
 
-    let tab_gap = u16::from(inner.height >= 6);
+    let tab_gap = u16::from(inner.height >= 6 && !state.preferences.density.compact());
     let body_y = inner.y.saturating_add(1 + tab_gap);
     let body = Rect::new(
         inner.x,
@@ -180,7 +184,7 @@ fn render_left_http(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit
     if area.height < 2 {
         return;
     }
-    let list_gap = u16::from(area.height >= 5);
+    let list_gap = u16::from(area.height >= 7 && state.preferences.density.comfortable());
     let list_y = area.y.saturating_add(1 + list_gap);
     let list_area = Rect::new(
         area.x,
@@ -222,7 +226,11 @@ fn render_left_http(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit
         return;
     }
 
-    let item_h: u16 = if list_area.height >= 6 { 2 } else { 1 };
+    let item_h: u16 = if list_area.height >= 4 && !state.preferences.density.compact() {
+        2
+    } else {
+        1
+    };
     let visible = usize::from(list_area.height / item_h).max(1);
     let selected = state.requests.http_selected.min(total - 1);
     let scroll = compute_scroll_offset(selected, state.requests.http_scroll, visible, total);
@@ -402,7 +410,7 @@ fn render_left_connections(
     if area.height < 2 {
         return;
     }
-    let list_gap = u16::from(area.height >= 5);
+    let list_gap = u16::from(area.height >= 7 && state.preferences.density.comfortable());
     let list_y = area.y.saturating_add(1 + list_gap);
     let list_area = Rect::new(
         area.x,
@@ -433,13 +441,18 @@ fn render_left_connections(
         return;
     }
 
-    let item_h: u16 = if list_area.height >= 6 { 2 } else { 1 };
-    let stride: u16 = if item_h == 2 && list_area.height >= 8 {
-        3
+    let item_h: u16 = if list_area.height >= 4 && !state.preferences.density.compact() {
+        2
     } else {
-        item_h
+        1
     };
-    let visible = usize::from(list_area.height.saturating_add(1) / stride.max(1)).max(1);
+    let stride: u16 =
+        if item_h == 2 && list_area.height >= 8 && state.preferences.density.comfortable() {
+            3
+        } else {
+            item_h
+        };
+    let visible = usize::from((list_area.height + stride - item_h) / stride).max(1);
     let selected = state.connections.selected.min(total - 1);
     let scroll = compute_scroll_offset(selected, state.connections.scroll, visible, total);
 
@@ -621,7 +634,7 @@ fn render_left_dns(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_
     if area.height < 2 {
         return;
     }
-    let list_gap = u16::from(area.height >= 5);
+    let list_gap = u16::from(area.height >= 7 && state.preferences.density.comfortable());
     let list_y = area.y.saturating_add(1 + list_gap);
     let list_area = Rect::new(
         area.x,
@@ -663,13 +676,18 @@ fn render_left_dns(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_
         return;
     }
 
-    let item_h: u16 = if list_area.height >= 6 { 2 } else { 1 };
-    let stride: u16 = if item_h == 2 && list_area.height >= 8 {
-        3
+    let item_h: u16 = if list_area.height >= 4 && !state.preferences.density.compact() {
+        2
     } else {
-        item_h
+        1
     };
-    let visible = usize::from(list_area.height.saturating_add(1) / stride.max(1)).max(1);
+    let stride: u16 =
+        if item_h == 2 && list_area.height >= 8 && state.preferences.density.comfortable() {
+            3
+        } else {
+            item_h
+        };
+    let visible = usize::from((list_area.height + stride - item_h) / stride).max(1);
     let selected = state.requests.dns_selected.min(total - 1);
     let scroll = compute_scroll_offset(selected, state.requests.dns_scroll, visible, total);
 
@@ -774,6 +792,48 @@ fn render_right_pane(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_ma
     }
     if state.requests.detail_open {
         crate::views::requests_detail::render(frame, area, state, hit_map);
+        return;
+    }
+    if area.height < 12 {
+        // 短窗口仍须显示实际数值。仅保留标题的图表会让用户误判为断流。
+        let stats_h = if area.height >= 7 { 3 } else { 2 };
+        let gap = u16::from(area.height >= 9);
+        let cards = Layout::vertical([
+            Constraint::Length(stats_h),
+            Constraint::Length(1),
+            Constraint::Min(2),
+        ])
+        .spacing(gap)
+        .split(area);
+        render_capture_overview(frame, cards[0], state, hit_map);
+        let speed = state.overview.current_traffic;
+        let split = state.connections.displayed_snapshot().split_summary();
+        let route = format!(
+            "{} {}  {} {}",
+            t(state.language, "代理", "Proxy"),
+            split.proxy_count,
+            t(state.language, "直连", "Direct"),
+            split.direct_count
+        );
+        let rates = Line::from(vec![
+            Span::styled(
+                format!(
+                    " DN {}  ",
+                    theme::format_rate_compact(speed.down_bytes_per_sec)
+                ),
+                Style::default().fg(theme::colors().download),
+            ),
+            Span::styled(
+                format!(
+                    "UP {}  ",
+                    theme::format_rate_compact(speed.up_bytes_per_sec)
+                ),
+                Style::default().fg(theme::colors().upload),
+            ),
+            Span::styled(route, theme::secondary_text_style()),
+        ]);
+        frame.render_widget(Paragraph::new(rates).style(theme::card_style()), cards[1]);
+        render_hot_hosts_card(frame, cards[2], state, hit_map);
         return;
     }
     let (r1, r2) = if area.height >= 28 {
@@ -1000,6 +1060,24 @@ fn render_capture_overview(
             continue;
         }
         let cw = usize::from(pad_rect.width);
+        if pad_rect.height == 1 {
+            let gap = cw.saturating_sub(theme::display_width(&val) + 1);
+            let line = Line::from(vec![
+                Span::styled(
+                    theme::pad_left_display(short, gap),
+                    theme::secondary_text_style(),
+                ),
+                Span::styled(
+                    format!(" {val}"),
+                    Style::default().fg(color).add_modifier(Modifier::BOLD),
+                ),
+            ]);
+            frame.render_widget(
+                Paragraph::new(line).style(theme::inner_card_style()),
+                pad_rect,
+            );
+            continue;
+        }
         let label = if theme::display_width(label) > cw {
             short
         } else {
