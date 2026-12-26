@@ -12,6 +12,7 @@ use tracing::{debug, error, info, warn};
 use crate::convert::unix_now_secs;
 use crate::hub::DaemonHub;
 
+// 仅覆盖子进程拉起与 IPC 双向握手；后续 `config.apply` 冷启动受 `hub.rs` 独立慢超时控制。
 const SPAWN_TIMEOUT: Duration = Duration::from_secs(10);
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(3);
 const STABLE_RUN_RESET_SECS: u64 = 30;

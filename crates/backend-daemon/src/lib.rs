@@ -28,8 +28,12 @@ pub use profile::DaemonProfileStore;
 /// 系统级 `cordd` 控制面默认 Unix Socket 路径。
 pub const DEFAULT_DAEMON_SOCKET_SYSTEM: &str = "/run/cordtui/ctl.sock";
 
-/// 单次控制面请求默认超时（毫秒）。
+/// 单次控制面请求默认超时（毫秒，适用于轻量 unary RPC 与流建连）。
 pub const DEFAULT_DAEMON_REQUEST_TIMEOUT_MS: u64 = 10_000;
+
+/// 慢控制面操作默认超时（毫秒）：覆盖首次激活订阅时 Concord 冷下载 GeoIP（实测约 42.6s，留足余量）、
+/// `geo.update` 串行拉取三库、Provider 更新/健康检查以及订阅下载 + `concord -t` 校验链路。
+pub const DEFAULT_DAEMON_SLOW_REQUEST_TIMEOUT_MS: u64 = 120_000;
 
 /// `DaemonBackend` 连接配置。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,6 +59,7 @@ impl Default for DaemonBackendConfig {
 pub struct DaemonBackend {
     socket_path: PathBuf,
     request_timeout: Duration,
+    slow_request_timeout: Duration,
     capabilities: Arc<RwLock<BackendCapabilities>>,
 }
 
@@ -62,11 +67,33 @@ impl DaemonBackend {
     /// 构造客户端实例（不立即发网络/Socket 请求，能力集初始为 `config.fallback_capabilities`）。
     pub fn new(config: DaemonBackendConfig) -> Self {
         let timeout_ms = config.request_timeout_ms.max(1);
+        let request_timeout = Duration::from_millis(timeout_ms);
+        // 若用户显式把普通请求超时调高至超过 120s，则慢操作同步采用更大值，避免反而被截断。
+        let slow_request_timeout = request_timeout.max(Duration::from_millis(
+            DEFAULT_DAEMON_SLOW_REQUEST_TIMEOUT_MS,
+        ));
         Self {
             socket_path: config.socket_path,
-            request_timeout: Duration::from_millis(timeout_ms),
+            request_timeout,
+            slow_request_timeout,
             capabilities: Arc::new(RwLock::new(config.fallback_capabilities)),
         }
+    }
+
+    /// 覆盖慢控制面操作超时时长（毫秒，至少为 1ms）。
+    pub fn with_slow_request_timeout_ms(mut self, timeout_ms: u64) -> Self {
+        self.slow_request_timeout = Duration::from_millis(timeout_ms.max(1));
+        self
+    }
+
+    /// 返回普通 unary RPC 超时时长。
+    pub fn request_timeout(&self) -> Duration {
+        self.request_timeout
+    }
+
+    /// 返回慢控制面操作超时时长。
+    pub fn slow_request_timeout(&self) -> Duration {
+        self.slow_request_timeout
     }
 
     /// 连接 `cordd` 并通过 `GetCapabilities` 协商真实能力集；若不可达则返回错误。
@@ -107,9 +134,10 @@ impl DaemonBackend {
         &self.socket_path
     }
 
-    /// 基于同一 `ctl.sock` 与超时配置构造远程 `ProfileStore` 代理。
+    /// 基于同一 `ctl.sock` 与快/慢超时配置构造远程 `ProfileStore` 代理。
     pub fn profile_store(&self) -> DaemonProfileStore {
         DaemonProfileStore::new(self.socket_path.clone(), self.request_timeout)
+            .with_slow_request_timeout(self.slow_request_timeout)
     }
 
     async fn call(&self, request: CtlRequest) -> Result<CtlResponse, BackendError> {
@@ -118,6 +146,17 @@ impl DaemonBackend {
 
     async fn call_ack(&self, request: CtlRequest) -> Result<(), BackendError> {
         match self.call(request).await? {
+            CtlResponse::Ack => Ok(()),
+            other => Err(frame::unexpected_response("Ack", &other)),
+        }
+    }
+
+    async fn call_slow(&self, request: CtlRequest) -> Result<CtlResponse, BackendError> {
+        frame::exchange_unary(&self.socket_path, self.slow_request_timeout, request).await
+    }
+
+    async fn call_slow_ack(&self, request: CtlRequest) -> Result<(), BackendError> {
+        match self.call_slow(request).await? {
             CtlResponse::Ack => Ok(()),
             other => Err(frame::unexpected_response("Ack", &other)),
         }
@@ -152,7 +191,9 @@ impl CoreBackend for DaemonBackend {
     }
 
     async fn reload_config(&self, source: ConfigReloadSource) -> Result<(), BackendError> {
-        self.call_ack(CtlRequest::ReloadConfig { source }).await
+        // 首次激活或冷启动 `state_dir` 时上游 `config.apply` 可能触发 GeoIP 下载，使用慢操作超时。
+        self.call_slow_ack(CtlRequest::ReloadConfig { source })
+            .await
     }
 
     async fn proxies(&self) -> Result<ProxyCatalog, BackendError> {
@@ -251,28 +292,28 @@ impl CoreBackend for DaemonBackend {
     }
 
     async fn update_proxy_provider(&self, name: &str) -> Result<(), BackendError> {
-        self.call_ack(CtlRequest::UpdateProxyProvider {
+        self.call_slow_ack(CtlRequest::UpdateProxyProvider {
             name: name.to_owned(),
         })
         .await
     }
 
     async fn healthcheck_proxy_provider(&self, name: &str) -> Result<(), BackendError> {
-        self.call_ack(CtlRequest::HealthcheckProxyProvider {
+        self.call_slow_ack(CtlRequest::HealthcheckProxyProvider {
             name: name.to_owned(),
         })
         .await
     }
 
     async fn update_rule_provider(&self, name: &str) -> Result<(), BackendError> {
-        self.call_ack(CtlRequest::UpdateRuleProvider {
+        self.call_slow_ack(CtlRequest::UpdateRuleProvider {
             name: name.to_owned(),
         })
         .await
     }
 
     async fn update_geo(&self) -> Result<(), BackendError> {
-        self.call_ack(CtlRequest::UpdateGeo).await
+        self.call_slow_ack(CtlRequest::UpdateGeo).await
     }
 
     async fn dns_query(
@@ -527,5 +568,51 @@ impl CoreBackend for DaemonBackend {
     async fn set_daemon_settings(&self, settings: DaemonSettings) -> Result<(), BackendError> {
         self.call_ack(CtlRequest::SetDaemonSettings { settings })
             .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_and_custom_timeouts_separate_fast_and_slow_operations() {
+        let default_backend = DaemonBackend::new(DaemonBackendConfig::default());
+        assert_eq!(
+            default_backend.request_timeout(),
+            Duration::from_millis(DEFAULT_DAEMON_REQUEST_TIMEOUT_MS)
+        );
+        assert_eq!(
+            default_backend.slow_request_timeout(),
+            Duration::from_millis(DEFAULT_DAEMON_SLOW_REQUEST_TIMEOUT_MS)
+        );
+        let default_store = default_backend.profile_store();
+        assert_eq!(
+            default_store.request_timeout(),
+            Duration::from_millis(10_000)
+        );
+        assert_eq!(
+            default_store.slow_request_timeout(),
+            Duration::from_millis(120_000)
+        );
+
+        // 用户显式调高普通请求超时超过 120s 时，慢操作超时不应被反向压低。
+        let high_cfg = DaemonBackendConfig {
+            request_timeout_ms: 180_000,
+            ..DaemonBackendConfig::default()
+        };
+        let high_backend = DaemonBackend::new(high_cfg);
+        assert_eq!(high_backend.request_timeout(), Duration::from_secs(180));
+        assert_eq!(
+            high_backend.slow_request_timeout(),
+            Duration::from_secs(180)
+        );
+
+        // 显式覆写为 0 时钳制到至少 1ms，避免零超时异常。
+        let custom_backend = default_backend.with_slow_request_timeout_ms(0);
+        assert_eq!(
+            custom_backend.slow_request_timeout(),
+            Duration::from_millis(1)
+        );
     }
 }

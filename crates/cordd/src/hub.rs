@@ -37,6 +37,12 @@ use crate::settings::PersistentSettings;
 const RECENT_DNS_CAPACITY: usize = 500;
 const BROADCAST_CAPACITY: usize = 128;
 const CLIENT_STREAM_CAPACITY: usize = 128;
+/// `config.apply` 上限（110s）：略小于 `backend-daemon` 默认慢操作超时（120s），
+/// 既覆盖空 `state_dir` 冷下载 GeoIP（实测约 42.6s）并留足余量，又避免内核挂死时服务端无限占用任务。
+const CONFIG_APPLY_TIMEOUT: Duration = Duration::from_secs(110);
+/// `geo.update` 单项与总时长上限（55s / 110s）：防止单个数据库卡死阻断后续数据库且在客户端超时前返回明确错误。
+const GEO_UPDATE_ITEM_TIMEOUT: Duration = Duration::from_secs(55);
+const GEO_UPDATE_TOTAL_TIMEOUT: Duration = Duration::from_secs(110);
 const STREAM_RETRY_BACKOFFS: [Duration; 4] = [
     Duration::from_millis(500),
     Duration::from_secs(1),
@@ -534,11 +540,14 @@ impl DaemonHub {
             && let (Some(prev), Some((_, cur))) = (&last_sha, &active_opt)
             && prev == cur
         {
-            match client
-                .config_apply(&ipc::ConfigApplyParams {
+            match run_config_apply(
+                client,
+                &ipc::ConfigApplyParams {
                     source: ipc::ApplySource::Replay(ipc::ReplaySource::default()),
-                })
-                .await
+                },
+                CONFIG_APPLY_TIMEOUT,
+            )
+            .await
             {
                 Ok(_) => {
                     info!("restored concord configuration via replay");
@@ -560,17 +569,28 @@ impl DaemonHub {
                 sha256: checks_sha256.then(|| staged_digest.clone()).flatten(),
                 ..ipc::ApplyWholeSource::default()
             };
-            match client
-                .config_apply(&ipc::ConfigApplyParams {
+            match run_config_apply(
+                client,
+                &ipc::ConfigApplyParams {
                     source: ipc::ApplySource::Whole(whole),
-                })
-                .await
+                },
+                CONFIG_APPLY_TIMEOUT,
+            )
+            .await
             {
                 Ok(res) => {
                     if !res.warnings.is_empty() {
                         debug!(count = res.warnings.len(), "config.apply returned warnings");
                     }
                     return Ok(Some(res.digest.or(staged_digest).unwrap_or(digest)));
+                }
+                Err(BackendError::Timeout { timeout_ms }) => {
+                    // 超时多由冷下载 GeoIP/GeoSite 网络缓慢引起，返回错误交给 CoreManager 退避重试，避免误覆盖有效配置。
+                    warn!(
+                        timeout_ms,
+                        "config.apply whole timed out during startup; aborting bootstrap for retry"
+                    );
+                    return Err(BackendError::Timeout { timeout_ms });
                 }
                 Err(err) => {
                     warn!(
@@ -581,12 +601,14 @@ impl DaemonHub {
                         reason: format!("active profile apply failed: {err}"),
                         ..ipc::ApplyFallbackSource::default()
                     };
-                    client
-                        .config_apply(&ipc::ConfigApplyParams {
+                    run_config_apply(
+                        client,
+                        &ipc::ConfigApplyParams {
                             source: ipc::ApplySource::Fallback(fallback),
-                        })
-                        .await
-                        .map_err(ipc_error_to_backend)?;
+                        },
+                        CONFIG_APPLY_TIMEOUT,
+                    )
+                    .await?;
                     return Ok(None);
                 }
             }
@@ -597,12 +619,14 @@ impl DaemonHub {
             reason: "no active profile yet".to_string(),
             ..ipc::ApplyFallbackSource::default()
         };
-        client
-            .config_apply(&ipc::ConfigApplyParams {
+        run_config_apply(
+            client,
+            &ipc::ConfigApplyParams {
                 source: ipc::ApplySource::Fallback(fallback),
-            })
-            .await
-            .map_err(ipc_error_to_backend)?;
+            },
+            CONFIG_APPLY_TIMEOUT,
+        )
+        .await?;
         Ok(None)
     }
 
@@ -1761,12 +1785,14 @@ impl DaemonHub {
             sha256: if checks_sha { digest.clone() } else { None },
             ..ipc::ApplyWholeSource::default()
         };
-        let res = client
-            .config_apply(&ipc::ConfigApplyParams {
+        let res = run_config_apply(
+            &client,
+            &ipc::ConfigApplyParams {
                 source: ipc::ApplySource::Whole(whole),
-            })
-            .await
-            .map_err(ipc_error_to_backend)?;
+            },
+            CONFIG_APPLY_TIMEOUT,
+        )
+        .await?;
         self.mirror.write().await.last_applied_sha256 = res.digest.or(digest);
         self.probes.invalidate().await;
         Ok(())
@@ -2106,14 +2132,40 @@ impl DaemonHub {
             }
             CtlRequest::UpdateGeo => {
                 let client = self.require_client().await?;
+                let started = tokio::time::Instant::now();
                 let mut succeeded = 0usize;
                 let mut last_err: Option<BackendError> = None;
                 for geo_type in ["MMDB", "ASN", "GEOSITE"] {
-                    match client.geo_update(geo_type).await {
-                        Ok(()) => succeeded += 1,
-                        Err(err) => {
+                    let elapsed = started.elapsed();
+                    let Some(remaining) = GEO_UPDATE_TOTAL_TIMEOUT.checked_sub(elapsed) else {
+                        let timeout_ms = duration_timeout_ms(GEO_UPDATE_TOTAL_TIMEOUT);
+                        warn!(
+                            geo_type,
+                            timeout_ms, "geo.update total budget exhausted before item started"
+                        );
+                        last_err = Some(BackendError::Timeout { timeout_ms });
+                        break;
+                    };
+                    if remaining.is_zero() {
+                        let timeout_ms = duration_timeout_ms(GEO_UPDATE_TOTAL_TIMEOUT);
+                        warn!(
+                            geo_type,
+                            timeout_ms, "geo.update total budget exhausted before item started"
+                        );
+                        last_err = Some(BackendError::Timeout { timeout_ms });
+                        break;
+                    }
+                    let budget = remaining.min(GEO_UPDATE_ITEM_TIMEOUT);
+                    match tokio::time::timeout(budget, client.geo_update(geo_type)).await {
+                        Ok(Ok(())) => succeeded += 1,
+                        Ok(Err(err)) => {
                             debug!(geo_type, error = %err, "geo.update item skipped or failed");
                             last_err = Some(ipc_error_to_backend(err));
+                        }
+                        Err(_) => {
+                            let timeout_ms = duration_timeout_ms(budget);
+                            warn!(geo_type, timeout_ms, "geo.update item timed out");
+                            last_err = Some(BackendError::Timeout { timeout_ms });
                         }
                     }
                 }
@@ -2362,6 +2414,37 @@ impl DaemonHub {
     }
 }
 
+fn duration_timeout_ms(duration: Duration) -> u64 {
+    duration.as_millis().min(u128::from(u64::MAX)) as u64
+}
+
+async fn run_with_timeout<T, F>(timeout_duration: Duration, fut: F) -> Result<T, BackendError>
+where
+    F: std::future::Future<Output = Result<T, IpcError>>,
+{
+    tokio::time::timeout(timeout_duration, fut)
+        .await
+        .map_err(|_| BackendError::Timeout {
+            timeout_ms: duration_timeout_ms(timeout_duration),
+        })?
+        .map_err(ipc_error_to_backend)
+}
+
+async fn run_config_apply(
+    client: &IpcClient,
+    params: &ipc::ConfigApplyParams,
+    timeout_duration: Duration,
+) -> Result<ipc::ConfigApplyResult, BackendError> {
+    let result = run_with_timeout(timeout_duration, client.config_apply(params)).await;
+    if let Err(BackendError::Timeout { timeout_ms }) = &result {
+        warn!(
+            timeout_ms,
+            "config.apply timed out (cold GeoIP/GeoSite download may be slow or blocked)"
+        );
+    }
+    result
+}
+
 fn is_unrecoverable_stream_error(err: &IpcError) -> bool {
     matches!(
         err,
@@ -2427,4 +2510,36 @@ fn spawn_broadcast_forwarder<T, F>(
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn slow_rpc_timeout_helper_allows_slow_completion_and_bounds_hangs() {
+        let ok = run_with_timeout(Duration::from_millis(200), async {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            Ok::<_, IpcError>(42u32)
+        })
+        .await
+        .expect("should finish within timeout");
+        assert_eq!(ok, 42);
+
+        let err = run_with_timeout(Duration::from_millis(50), async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            Ok::<_, IpcError>(42u32)
+        })
+        .await
+        .expect_err("should time out when future exceeds budget");
+        assert_eq!(err, BackendError::Timeout { timeout_ms: 50 });
+    }
+
+    #[test]
+    fn slow_timeout_constants_leave_margin_under_client_budget() {
+        assert!(CONFIG_APPLY_TIMEOUT >= Duration::from_secs(90));
+        assert!(CONFIG_APPLY_TIMEOUT < Duration::from_secs(120));
+        assert!(GEO_UPDATE_ITEM_TIMEOUT <= GEO_UPDATE_TOTAL_TIMEOUT);
+        assert!(GEO_UPDATE_TOTAL_TIMEOUT < Duration::from_secs(120));
+    }
 }

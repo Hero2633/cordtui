@@ -16,14 +16,34 @@ use crate::frame::{exchange_unary, unexpected_response};
 pub struct DaemonProfileStore {
     socket_path: PathBuf,
     request_timeout: Duration,
+    slow_request_timeout: Duration,
 }
 
 impl DaemonProfileStore {
     pub fn new(socket_path: PathBuf, request_timeout: Duration) -> Self {
+        let request_timeout = request_timeout.max(Duration::from_millis(1));
+        let slow_request_timeout = request_timeout.max(Duration::from_millis(
+            crate::DEFAULT_DAEMON_SLOW_REQUEST_TIMEOUT_MS,
+        ));
         Self {
             socket_path,
             request_timeout,
+            slow_request_timeout,
         }
+    }
+
+    /// 覆盖涉及远端下载或 `concord -t` 校验等慢操作的超时时长（至少 1ms）。
+    pub fn with_slow_request_timeout(mut self, timeout: Duration) -> Self {
+        self.slow_request_timeout = timeout.max(Duration::from_millis(1));
+        self
+    }
+
+    pub fn request_timeout(&self) -> Duration {
+        self.request_timeout
+    }
+
+    pub fn slow_request_timeout(&self) -> Duration {
+        self.slow_request_timeout
     }
 
     pub fn socket_path(&self) -> &Path {
@@ -47,9 +67,10 @@ impl ProfileStore for DaemonProfileStore {
     }
 
     async fn import_url(&self, name: &str, url: &str) -> Result<ProfileEntry, BackendError> {
+        // 远端订阅下载（30s）叠加 `concord -t` 校验（30s），使用慢操作超时。
         match exchange_unary(
             &self.socket_path,
-            self.request_timeout,
+            self.slow_request_timeout,
             CtlRequest::ProfileImportUrl {
                 name: name.to_owned(),
                 url: url.to_owned(),
@@ -67,9 +88,10 @@ impl ProfileStore for DaemonProfileStore {
         name: &str,
         path: &Path,
     ) -> Result<ProfileEntry, BackendError> {
+        // 本地导入需执行 `concord -t` 校验（上限 30s），使用慢操作超时。
         match exchange_unary(
             &self.socket_path,
-            self.request_timeout,
+            self.slow_request_timeout,
             CtlRequest::ProfileImportLocalFile {
                 name: name.to_owned(),
                 path: path.to_path_buf(),
@@ -85,7 +107,7 @@ impl ProfileStore for DaemonProfileStore {
     async fn update_profile(&self, id: &str) -> Result<ProfileEntry, BackendError> {
         match exchange_unary(
             &self.socket_path,
-            self.request_timeout,
+            self.slow_request_timeout,
             CtlRequest::ProfileUpdate { id: id.to_owned() },
         )
         .await?
@@ -111,7 +133,7 @@ impl ProfileStore for DaemonProfileStore {
     async fn validate_profile(&self, id: &str) -> Result<ProfileValidationReport, BackendError> {
         match exchange_unary(
             &self.socket_path,
-            self.request_timeout,
+            self.slow_request_timeout,
             CtlRequest::ProfileValidate { id: id.to_owned() },
         )
         .await?
@@ -127,7 +149,7 @@ impl ProfileStore for DaemonProfileStore {
     ) -> Result<(ConfigReloadSource, ProfileValidationReport), BackendError> {
         match exchange_unary(
             &self.socket_path,
-            self.request_timeout,
+            self.slow_request_timeout,
             CtlRequest::ProfileBuildActiveConfig { id: id.to_owned() },
         )
         .await?

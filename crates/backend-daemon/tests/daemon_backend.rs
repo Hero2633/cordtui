@@ -770,3 +770,161 @@ async fn connect_reports_unreachable_and_fallback_uses_default_caps() {
         BackendCapabilities::daemon_native()
     );
 }
+
+#[tokio::test]
+async fn slow_operations_use_dedicated_timeout_separate_from_fast_unary_rpcs()
+-> Result<(), BackendError> {
+    let dir = ScopedSocketDir::new("slow-timeout");
+    let sock_path = dir.sock.clone();
+    let listener = UnixListener::bind(&sock_path).expect("bind delayed mock ctl.sock");
+    let server_delay = Arc::new(AtomicU64::new(200));
+    let delay_for_task = Arc::clone(&server_delay);
+
+    let handle = tokio::spawn(async move {
+        let backend = MockBackend::with_daemon_sample_data();
+        let profiles = MockProfileStore::new();
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let backend = backend.clone();
+            let profiles = profiles.clone();
+            let delay = Arc::clone(&delay_for_task);
+            tokio::spawn(async move {
+                let Ok(env) = read_ctl_frame(&mut stream).await else {
+                    return;
+                };
+                let req_id = env.id;
+                let CtlMessage::Request(req) = env.message else {
+                    return;
+                };
+                let ms = delay.load(Ordering::Relaxed);
+                tokio::time::sleep(Duration::from_millis(ms)).await;
+
+                let sample_profile = ProfileEntry {
+                    id: "p-slow".into(),
+                    name: "Slow Profile".into(),
+                    source_url: Some("https://example.com/sub.yaml".into()),
+                    updated_at_rfc3339: Some("2025-01-01T00:00:00Z".into()),
+                    active: true,
+                    subscription_info: None,
+                };
+                let resp = match req {
+                    CtlRequest::GetCapabilities => {
+                        CtlResponse::Capabilities(backend.capabilities())
+                    }
+                    CtlRequest::Version => CtlResponse::Version(CoreVersion {
+                        version: "mock".into(),
+                        meta: true,
+                    }),
+                    CtlRequest::General => {
+                        CtlResponse::General(backend.general().await.unwrap_or_default())
+                    }
+                    CtlRequest::Proxies => {
+                        CtlResponse::Proxies(backend.proxies().await.unwrap_or_default())
+                    }
+                    CtlRequest::ProfileList => {
+                        CtlResponse::Profiles(profiles.list_profiles().await.unwrap_or_default())
+                    }
+                    CtlRequest::ProfileImportUrl { .. }
+                    | CtlRequest::ProfileImportLocalFile { .. }
+                    | CtlRequest::ProfileUpdate { .. } => CtlResponse::Profile(sample_profile),
+                    CtlRequest::ProfileValidate { .. } => {
+                        CtlResponse::ProfileValidation(ProfileValidationReport::default())
+                    }
+                    CtlRequest::ProfileBuildActiveConfig { .. } => CtlResponse::ActiveConfig {
+                        source: ConfigReloadSource::Path("runtime/active.yaml".into()),
+                        report: ProfileValidationReport::default(),
+                    },
+                    CtlRequest::ReloadConfig { .. }
+                    | CtlRequest::UpdateProxyProvider { .. }
+                    | CtlRequest::HealthcheckProxyProvider { .. }
+                    | CtlRequest::UpdateRuleProvider { .. }
+                    | CtlRequest::UpdateGeo
+                    | CtlRequest::ProfileDelete { .. } => CtlResponse::Ack,
+                    other => CtlResponse::Error(
+                        BackendError::Protocol {
+                            message: format!("unexpected request: {other:?}"),
+                        }
+                        .into(),
+                    ),
+                };
+                let _ = write_ctl_frame(
+                    &mut stream,
+                    &CtlEnvelope::response(req_id, resp),
+                    CTL_WRITE_TIMEOUT,
+                )
+                .await;
+            });
+        }
+    });
+
+    // 1. 服务端耗时 200ms：快超时 80ms 必然超时，慢超时 600ms 应全部成功。
+    let backend = DaemonBackend::new(DaemonBackendConfig {
+        socket_path: sock_path.clone(),
+        request_timeout_ms: 80,
+        ..DaemonBackendConfig::default()
+    })
+    .with_slow_request_timeout_ms(600);
+    let store = backend.profile_store();
+
+    assert_eq!(
+        backend.version().await.unwrap_err(),
+        BackendError::Timeout { timeout_ms: 80 }
+    );
+    assert_eq!(
+        backend.general().await.unwrap_err(),
+        BackendError::Timeout { timeout_ms: 80 }
+    );
+    assert_eq!(
+        backend.proxies().await.unwrap_err(),
+        BackendError::Timeout { timeout_ms: 80 }
+    );
+    assert_eq!(
+        store.list_profiles().await.unwrap_err(),
+        BackendError::Timeout { timeout_ms: 80 }
+    );
+    assert_eq!(
+        store.delete_profile("p-slow").await.unwrap_err(),
+        BackendError::Timeout { timeout_ms: 80 }
+    );
+
+    backend
+        .reload_config(ConfigReloadSource::Path("runtime/active.yaml".into()))
+        .await?;
+    backend.update_proxy_provider("nodes").await?;
+    backend.healthcheck_proxy_provider("nodes").await?;
+    backend.update_rule_provider("rules").await?;
+    backend.update_geo().await?;
+    let _ = store
+        .import_url("slow", "https://example.com/sub.yaml")
+        .await?;
+    let _ = store
+        .import_local_file("slow", Path::new("sample.yaml"))
+        .await?;
+    let _ = store.update_profile("p-slow").await?;
+    let _ = store.validate_profile("p-slow").await?;
+    let _ = store.build_active_config("p-slow").await?;
+
+    // 2. 服务端耗时超过慢超时（320ms > 120ms）：应返回慢超时数值而非快超时数值。
+    server_delay.store(320, Ordering::Relaxed);
+    let tight_slow = DaemonBackend::new(DaemonBackendConfig {
+        socket_path: sock_path,
+        request_timeout_ms: 80,
+        ..DaemonBackendConfig::default()
+    })
+    .with_slow_request_timeout_ms(120);
+    let tight_store = tight_slow.profile_store();
+
+    assert_eq!(
+        tight_slow
+            .reload_config(ConfigReloadSource::Path("runtime/active.yaml".into()))
+            .await
+            .unwrap_err(),
+        BackendError::Timeout { timeout_ms: 120 }
+    );
+    assert_eq!(
+        tight_store.update_profile("p-slow").await.unwrap_err(),
+        BackendError::Timeout { timeout_ms: 120 }
+    );
+
+    handle.abort();
+    Ok(())
+}
