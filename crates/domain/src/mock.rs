@@ -17,8 +17,9 @@ use crate::config_override::{ConfigOverrideSaveResult, ConfigOverrides, validate
 use crate::error::BackendError;
 use crate::model::*;
 use crate::profile::{
-    AgeKeyPatch, ProfileEntry, ProfileExportResult, ProfilePatch, ProfilePreview, ProfileStore,
-    ProfileValidationReport, ValidationWarning,
+    AgeKeyPatch, NodeBinding, NodeMatch, NodeSource, NodeSourcePage, NodeSyncEdit, NodeSyncResult,
+    NodeSyncStats, NodeSyncView, ProfileEntry, ProfileExportResult, ProfilePatch, ProfilePreview,
+    ProfileStore, ProfileValidationReport, ValidationWarning,
 };
 use crate::stats::{
     DnsQueryRecord, TrafficDetailReport, TrafficDimension, TrafficRange, TrafficStatsReport,
@@ -1792,6 +1793,8 @@ fn check_provider(items: &[ProviderItem], name: &str) -> Result<(), BackendError
 
 #[derive(Default)]
 struct Profiles {
+    nodes: HashMap<String, Vec<String>>,
+    sync: HashMap<String, NodeSyncView>,
     next_id: u64,
     entries: Vec<ProfileEntry>,
     reports: HashMap<String, ProfileValidationReport>,
@@ -1818,6 +1821,10 @@ pub struct MockProfileStore {
 impl MockProfileStore {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn set_nodes(&self, id: &str, names: Vec<String>) {
+        lock(&self.profiles).nodes.insert(id.to_owned(), names);
     }
 
     pub fn set_warnings(&self, id: &str, warnings: Vec<ValidationWarning>) {
@@ -1871,11 +1878,142 @@ impl ProfileStore for MockProfileStore {
         Ok(entry.clone())
     }
 
+    async fn node_sync_view(
+        &self,
+        id: &str,
+        preview: Option<Vec<String>>,
+    ) -> Result<NodeSyncView, BackendError> {
+        let profiles = lock(&self.profiles);
+        profiles.index(id)?;
+        let mut view = profiles
+            .sync
+            .get(id)
+            .cloned()
+            .unwrap_or_else(|| NodeSyncView {
+                id: id.into(),
+                local_nodes: profiles.nodes.get(id).cloned().unwrap_or_default(),
+                version: "0".into(),
+                ..Default::default()
+            });
+        if let Some(sources) = preview {
+            view.sync.sources = sources;
+            for name in &view.local_nodes {
+                if let Some(b) = view.sync.bindings.get(name) {
+                    if !view.sync.sources.contains(&b.source_id) {
+                        view.unlinked.push(name.clone());
+                        view.sync.bindings.remove(name);
+                    }
+                } else if let Some(source) = view
+                    .sync
+                    .sources
+                    .iter()
+                    .rev()
+                    .find(|id| profiles.nodes.get(*id).is_some_and(|n| n.contains(name)))
+                {
+                    view.sync
+                        .bindings
+                        .insert(name.clone(), NodeBinding::new(source.clone(), name.clone()));
+                    view.suggested.push(name.clone());
+                }
+            }
+        }
+        Ok(view)
+    }
+
+    async fn node_sync_sources(
+        &self,
+        source: Option<String>,
+        offset: usize,
+        limit: usize,
+    ) -> Result<NodeSourcePage, BackendError> {
+        let profiles = lock(&self.profiles);
+        let sources = profiles
+            .entries
+            .iter()
+            .filter(|p| p.source_url.is_some())
+            .map(|p| NodeSource {
+                id: p.id.clone(),
+                name: p.name.clone(),
+            })
+            .collect();
+        let list = source
+            .and_then(|s| profiles.nodes.get(&s))
+            .cloned()
+            .unwrap_or_default();
+        let total = list.len();
+        Ok(NodeSourcePage {
+            sources,
+            nodes: list
+                .into_iter()
+                .skip(offset)
+                .take(limit.clamp(1, 512))
+                .collect(),
+            offset,
+            total,
+        })
+    }
+
+    async fn save_node_sync(
+        &self,
+        id: &str,
+        edit: NodeSyncEdit,
+    ) -> Result<NodeSyncResult, BackendError> {
+        let mut view = self.node_sync_view(id, None).await?;
+        if view.version != edit.version {
+            return Err(BackendError::Rejected {
+                status: Some(409),
+                code: Some("stale_node_sync".into()),
+                message: "Refresh node sync".into(),
+            });
+        }
+        view.version = (view.version.parse::<usize>().unwrap_or_default() + 1).to_string();
+        view.sync = edit.sync;
+        let enabled = view.sync.enabled;
+        lock(&self.profiles).sync.insert(id.into(), view.clone());
+        if enabled {
+            self.run_node_sync(id, None).await
+        } else {
+            Ok(NodeSyncResult {
+                view,
+                stats: Default::default(),
+            })
+        }
+    }
+
+    async fn run_node_sync(
+        &self,
+        id: &str,
+        local: Option<String>,
+    ) -> Result<NodeSyncResult, BackendError> {
+        let mut view = self.node_sync_view(id, None).await?;
+        let mut stats = NodeSyncStats::default();
+        let mut profiles = lock(&self.profiles);
+        for (name, b) in &mut view.sync.bindings {
+            if !local.as_ref().map_or(b.enabled, |n| n == name) {
+                stats.skipped += 1;
+            } else if profiles
+                .nodes
+                .get(&b.source_id)
+                .is_some_and(|nodes| nodes.contains(&b.upstream))
+            {
+                b.status = NodeMatch::Matched;
+                stats.unchanged += 1;
+            } else {
+                b.status = NodeMatch::Missing;
+                stats.missing += 1;
+            }
+        }
+        profiles.sync.insert(id.into(), view.clone());
+        Ok(NodeSyncResult { view, stats })
+    }
+
     async fn delete_profile(&self, id: &str) -> Result<(), BackendError> {
         let mut profiles = lock(&self.profiles);
         let index = profiles.index(id)?;
         profiles.entries.remove(index);
         profiles.reports.remove(id);
+        profiles.nodes.remove(id);
+        profiles.sync.remove(id);
         Ok(())
     }
 

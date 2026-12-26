@@ -1,7 +1,7 @@
 //! 持久化边界覆盖一次完整的用户操作。校验、落盘、内核确认、失败回滚都在同一写锁下。
 use std::sync::atomic::Ordering;
 
-use cordtui_domain::{ConfigOverrides, GeneralPatch, ProfileEntry, ProxyGroupType};
+use cordtui_domain::{ConfigOverrides, GeneralPatch, ProxyGroupType};
 use cordtui_profile_store::{ConfigFile, ConfigTransaction};
 
 use super::*;
@@ -25,21 +25,26 @@ impl DaemonHub {
             ProfileActivate { .. } | ProfileBuildActiveConfig { .. } => vec![Active, Index],
             ProfileDelete { id } => vec![Source(id.clone()), Active, Index],
             ProfileUpdate { id } => {
-                // 同一时刻仅下载一个更新，慢订阅不占用通用配置锁。提交时重新核对来源。
                 let _download = self.subscription_update.lock().await;
-                let update = self.profile_store.prepare_update(id).await?;
-                let _guard = self.control.write().await;
-                let result = self
-                    .change_config(vec![Source(id.clone()), Active, Index], async {
-                        let updated = self.profile_store.commit_update(update).await?;
-                        if updated.active {
-                            self.activate(id).await?;
-                        }
-                        Ok(CtlResponse::Profile(updated))
-                    })
-                    .await;
-                self.notify_change();
-                return result;
+                let updated = self.update_source(id).await?;
+                for target in self.sync_updated_sources(&[id.clone()].into()).await? {
+                    if target.error.is_some() {
+                        return Err(rejected(
+                            "node_sync_failed",
+                            "Subscription updated, but local node sync failed. Check the local profile",
+                        ));
+                    }
+                }
+                return Ok(CtlResponse::Profile(updated));
+            }
+            ProfileUpdateBatch { ids } => {
+                return self
+                    .update_subscriptions(ids)
+                    .await
+                    .map(CtlResponse::ProfileUpdateBatch);
+            }
+            ProfileNodeSyncSave { id, .. } | ProfileNodeSyncRun { id, .. } => {
+                vec![Source(id.clone()), Active, Index]
             }
             ProfileImportUrl { name, url } => {
                 let import = self.profile_store.prepare_import(name, url).await?;
@@ -74,6 +79,9 @@ impl DaemonHub {
             General
             | Proxies
             | ProfileList
+            | ProfileNodeSyncGet { .. }
+            | ProfileNodeSyncSources { .. }
+            | ProfileNodeSyncPreview { .. }
             | RuntimeInfo
             | GetConfigOverrides
             | GetDaemonSettings
@@ -102,11 +110,11 @@ impl DaemonHub {
         result
     }
 
-    async fn change_config(
+    pub(super) async fn change_config<T>(
         &self,
         files: Vec<ConfigFile>,
-        operation: impl Future<Output = Result<CtlResponse, BackendError>>,
-    ) -> Result<CtlResponse, BackendError> {
+        operation: impl Future<Output = Result<T, BackendError>>,
+    ) -> Result<T, BackendError> {
         let paths = self.paths.store.clone();
         let tailnet = files
             .iter()
@@ -145,18 +153,6 @@ impl DaemonHub {
             }
         }
         result
-    }
-
-    pub(crate) async fn update_subscription(&self, id: &str) -> Result<ProfileEntry, BackendError> {
-        match self
-            .controlled_request(CtlRequest::ProfileUpdate { id: id.to_string() })
-            .await?
-        {
-            CtlResponse::Profile(p) => Ok(p),
-            _ => Err(BackendError::Protocol {
-                message: "unexpected subscription update reply".into(),
-            }),
-        }
     }
 
     pub(super) async fn activate(&self, id: &str) -> Result<CtlResponse, BackendError> {

@@ -169,7 +169,43 @@ fn bounded<T: serde::Serialize>(response: T) -> Result<T, ProfileStoreError> {
     Ok(response)
 }
 
+pub(super) fn validate_feed(
+    records: &[StoredProfileRecord],
+    id: &str,
+    yaml: &str,
+) -> Result<(), ProfileStoreError> {
+    if records
+        .iter()
+        .filter_map(|r| r.node_sync.as_ref())
+        .any(|s| s.sources.iter().any(|source| source == id))
+    {
+        node_names(&parse_managed(yaml)?, false)?;
+    }
+    Ok(())
+}
+
 impl FileProfileStore {
+    /// 持有控制面写锁时从最新索引决定依赖集合，避免下载过程中确认的暂停失效。
+    pub async fn node_sync_targets(
+        &self,
+        updated: &BTreeSet<String>,
+    ) -> Result<Vec<(String, bool)>, BackendError> {
+        let _guard = self.inner.io_lock.lock().await;
+        let records = self.read_records_unlocked().await?;
+        Ok(records
+            .iter()
+            .filter(|r| {
+                r.node_sync.as_ref().is_some_and(|s| {
+                    s.enabled
+                        && s.bindings
+                            .values()
+                            .any(|b| b.enabled && updated.contains(&b.source_id))
+                })
+            })
+            .map(|r| (r.id.clone(), r.active))
+            .collect())
+    }
+
     fn managed_yaml(&self, id: &str) -> Result<String, ProfileStoreError> {
         read_optional_string_no_symlink(&self.paths().state_dir, &self.source_path(id)?)?
             .ok_or_else(|| invalid("Managed profile missing. Update the source and retry"))

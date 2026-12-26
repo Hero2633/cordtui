@@ -5,8 +5,9 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use cordtui_domain::{
-    BackendError, ConfigReloadSource, CtlRequest, CtlResponse, ProfileEntry, ProfileExportResult,
-    ProfilePatch, ProfilePreview, ProfileStore, ProfileValidationReport,
+    BackendError, ConfigReloadSource, CtlRequest, CtlResponse, NodeSourcePage, NodeSyncEdit,
+    NodeSyncResult, NodeSyncView, ProfileEntry, ProfileExportResult, ProfilePatch, ProfilePreview,
+    ProfileStore, ProfileUpdateBatch, ProfileValidationReport,
 };
 
 use crate::frame::{exchange_unary, unexpected_response};
@@ -44,6 +45,28 @@ impl DaemonProfileStore {
 
     pub fn slow_request_timeout(&self) -> Duration {
         self.slow_request_timeout
+    }
+
+    async fn supports_node_sync(&self) -> Result<bool, BackendError> {
+        match exchange_unary(
+            &self.socket_path,
+            self.request_timeout,
+            CtlRequest::GetCapabilities,
+        )
+        .await?
+        {
+            CtlResponse::Capabilities(caps) => Ok(caps.supports_node_sync),
+            other => Err(unexpected_response("Capabilities", &other)),
+        }
+    }
+
+    async fn node_request(&self, request: CtlRequest) -> Result<CtlResponse, BackendError> {
+        if !self.supports_node_sync().await? {
+            return Err(BackendError::Unsupported(
+                "node sync requires cordd >= 0.1.1",
+            ));
+        }
+        exchange_unary(&self.socket_path, self.slow_request_timeout, request).await
     }
 
     pub fn socket_path(&self) -> &Path {
@@ -114,6 +137,96 @@ impl ProfileStore for DaemonProfileStore {
         {
             CtlResponse::Profile(entry) => Ok(entry),
             other => Err(unexpected_response("Profile", &other)),
+        }
+    }
+
+    async fn update_profiles(&self, ids: &[String]) -> Result<ProfileUpdateBatch, BackendError> {
+        if !self.supports_node_sync().await? {
+            return Ok(ProfileUpdateBatch::sequential(self, ids).await);
+        }
+        let timeout = self
+            .slow_request_timeout
+            .saturating_mul(u32::try_from(ids.len().max(1)).unwrap_or(u32::MAX));
+        match exchange_unary(
+            &self.socket_path,
+            timeout,
+            CtlRequest::ProfileUpdateBatch { ids: ids.to_vec() },
+        )
+        .await?
+        {
+            CtlResponse::ProfileUpdateBatch(batch) => Ok(batch),
+            other => Err(unexpected_response("ProfileUpdateBatch", &other)),
+        }
+    }
+
+    async fn node_sync_view(
+        &self,
+        id: &str,
+        preview: Option<Vec<String>>,
+    ) -> Result<NodeSyncView, BackendError> {
+        let request = match preview {
+            Some(sources) => CtlRequest::ProfileNodeSyncPreview {
+                id: id.into(),
+                sources,
+            },
+            None => CtlRequest::ProfileNodeSyncGet { id: id.into() },
+        };
+        match self.node_request(request).await? {
+            CtlResponse::ProfileNodeSyncView(view) => Ok(view),
+            other => Err(unexpected_response("ProfileNodeSyncView", &other)),
+        }
+    }
+
+    async fn node_sync_sources(
+        &self,
+        source: Option<String>,
+        offset: usize,
+        limit: usize,
+    ) -> Result<NodeSourcePage, BackendError> {
+        match self
+            .node_request(CtlRequest::ProfileNodeSyncSources {
+                source,
+                offset,
+                limit,
+            })
+            .await?
+        {
+            CtlResponse::ProfileNodeSyncSources(page) => Ok(page),
+            other => Err(unexpected_response("ProfileNodeSyncSources", &other)),
+        }
+    }
+
+    async fn save_node_sync(
+        &self,
+        id: &str,
+        edit: NodeSyncEdit,
+    ) -> Result<NodeSyncResult, BackendError> {
+        match self
+            .node_request(CtlRequest::ProfileNodeSyncSave {
+                id: id.into(),
+                edit,
+            })
+            .await?
+        {
+            CtlResponse::ProfileNodeSyncResult(result) => Ok(result),
+            other => Err(unexpected_response("ProfileNodeSyncResult", &other)),
+        }
+    }
+
+    async fn run_node_sync(
+        &self,
+        id: &str,
+        local: Option<String>,
+    ) -> Result<NodeSyncResult, BackendError> {
+        match self
+            .node_request(CtlRequest::ProfileNodeSyncRun {
+                id: id.into(),
+                local,
+            })
+            .await?
+        {
+            CtlResponse::ProfileNodeSyncResult(result) => Ok(result),
+            other => Err(unexpected_response("ProfileNodeSyncResult", &other)),
         }
     }
 

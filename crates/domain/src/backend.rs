@@ -31,6 +31,8 @@ pub struct BackendCapabilities {
     pub supports_core_uptime: bool,
     #[serde(default)]
     pub supports_engine_control: bool,
+    #[serde(default)]
+    pub supports_node_sync: bool,
 }
 
 impl BackendCapabilities {
@@ -46,6 +48,7 @@ impl BackendCapabilities {
             supports_persistent_traffic: true,
             supports_core_uptime: true,
             supports_engine_control: true,
+            supports_node_sync: true,
         }
     }
 }

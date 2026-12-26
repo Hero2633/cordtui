@@ -4137,53 +4137,45 @@ impl AppState {
                     UiLanguage::EnUs => format!("Import failed: {err}"),
                 }));
             }
-            BackendEvent::ProfileUpdated(Ok(entry)) => {
-                let name = entry.name.clone();
-                if let Some(existing) = self
-                    .profiles
-                    .entries
-                    .iter_mut()
-                    .find(|item| item.id == entry.id)
-                {
-                    *existing = entry;
-                } else {
-                    self.profiles.entries.push(entry);
-                }
-                self.status = Some(StatusMessage::success(match lang {
-                    UiLanguage::ZhCn => format!("已更新配置 '{name}'"),
-                    UiLanguage::EnUs => format!("Updated profile '{name}'"),
-                }));
-            }
-            BackendEvent::ProfileUpdated(Err(err)) => {
-                self.status = Some(StatusMessage::error(match lang {
-                    UiLanguage::ZhCn => format!("更新失败：{err}"),
-                    UiLanguage::EnUs => format!("Update failed: {err}"),
-                }));
-            }
-            BackendEvent::AllProfilesUpdated {
-                updated,
-                failed,
-                last_error,
-                profiles,
-            } => {
-                if let Some(entries) = profiles {
-                    self.profiles.entries = entries;
-                    self.profiles.clamp_selection();
-                }
-                if failed == 0 {
-                    self.status = Some(StatusMessage::success(match lang {
-                        UiLanguage::ZhCn => format!("已更新 {updated} 份远程订阅"),
-                        UiLanguage::EnUs => format!("Updated {updated} remote profile(s)"),
-                    }));
-                } else {
-                    let detail = last_error.unwrap_or_else(|| "unknown error".into());
-                    self.status = Some(StatusMessage::warning(match lang {
-                        UiLanguage::ZhCn => format!("成功 {updated}，失败 {failed}（{detail}）"),
-                        UiLanguage::EnUs => {
-                            format!("Updated {updated}, failed {failed} ({detail})")
+            BackendEvent::ProfilesUpdated(result) => {
+                effects.push(Effect::RefreshTab(Tab::Profiles));
+                self.status = Some(match result {
+                    Err(err) => StatusMessage::error(match lang {
+                        UiLanguage::ZhCn => format!("更新失败：{err}"),
+                        UiLanguage::EnUs => format!("Update failed: {err}"),
+                    }),
+                    Ok(batch) => {
+                        let failures = batch.sources.iter().filter(|s| s.error.is_some()).count();
+                        let updated = batch.sources.len() - failures;
+                        let synced: usize = batch.targets.iter().map(|t| t.stats.updated).sum();
+                        let missing: usize = batch.targets.iter().map(|t| t.stats.missing).sum();
+                        let errors = batch.targets.iter().filter(|t| t.error.is_some()).count();
+                        let mut message = match lang {
+                            UiLanguage::ZhCn => format!("订阅已更新 {updated}，失败 {failures}"),
+                            UiLanguage::EnUs => {
+                                format!("Subscriptions · {updated} updated, {failures} failed")
+                            }
+                        };
+                        if !batch.targets.is_empty() {
+                            message.push_str(&match lang {
+                                UiLanguage::ZhCn=>format!("  节点更新 {synced}，缺失 {missing}，同步失败 {errors}"),
+                                UiLanguage::EnUs=>format!("  Nodes · {synced} updated, {missing} missing, {errors} sync failures"),
+                            });
                         }
-                    }));
-                }
+                        if let Some(detail) = batch
+                            .sources
+                            .iter()
+                            .find_map(|s| s.error.as_ref())
+                            .or_else(|| batch.targets.iter().find_map(|t| t.error.as_ref()))
+                        {
+                            StatusMessage::error(format!("{message} · {detail}"))
+                        } else if missing > 0 {
+                            StatusMessage::warning(message)
+                        } else {
+                            StatusMessage::success(message)
+                        }
+                    }
+                });
             }
             BackendEvent::ProfileDeleted { id, result } => match result {
                 Ok(()) => {

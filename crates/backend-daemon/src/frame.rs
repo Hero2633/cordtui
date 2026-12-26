@@ -166,7 +166,10 @@ pub(crate) async fn exchange_unary(
 /// 辅助函数：将非预期响应变体统一映射为协议错误。
 pub(crate) fn unexpected_response(expected: &'static str, actual: &CtlResponse) -> BackendError {
     BackendError::Protocol {
-        message: format!("unexpected ctl response: expected {expected}, got {actual:?}"),
+        message: format!(
+            "unexpected ctl response: expected {expected}, got {:?}",
+            std::mem::discriminant(actual)
+        ),
     }
 }
 

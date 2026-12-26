@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use cordtui_backend_daemon::frame::{CTL_WRITE_TIMEOUT, read_ctl_frame, write_ctl_frame};
-use cordtui_backend_daemon::{DaemonBackend, DaemonBackendConfig};
+use cordtui_backend_daemon::{DaemonBackend, DaemonBackendConfig, DaemonProfileStore};
 use cordtui_domain::*;
 use tokio::net::UnixListener;
 use tokio::sync::Notify;
@@ -542,6 +542,34 @@ async fn handle_unary(
         CtlRequest::BackupRestore { request } => to_resp(
             backend.restore_backup(request).await,
             CtlResponse::BackupRestored,
+        ),
+        CtlRequest::ProfileUpdateBatch { ids } => to_resp(
+            profiles.update_profiles(&ids).await,
+            CtlResponse::ProfileUpdateBatch,
+        ),
+        CtlRequest::ProfileNodeSyncGet { id } => to_resp(
+            profiles.node_sync_view(&id, None).await,
+            CtlResponse::ProfileNodeSyncView,
+        ),
+        CtlRequest::ProfileNodeSyncPreview { id, sources } => to_resp(
+            profiles.node_sync_view(&id, Some(sources)).await,
+            CtlResponse::ProfileNodeSyncView,
+        ),
+        CtlRequest::ProfileNodeSyncSources {
+            source,
+            offset,
+            limit,
+        } => to_resp(
+            profiles.node_sync_sources(source, offset, limit).await,
+            CtlResponse::ProfileNodeSyncSources,
+        ),
+        CtlRequest::ProfileNodeSyncSave { id, edit } => to_resp(
+            profiles.save_node_sync(&id, edit).await,
+            CtlResponse::ProfileNodeSyncResult,
+        ),
+        CtlRequest::ProfileNodeSyncRun { id, local } => to_resp(
+            profiles.run_node_sync(&id, local).await,
+            CtlResponse::ProfileNodeSyncResult,
         ),
         CtlRequest::ProfileList => to_resp(profiles.list_profiles().await, CtlResponse::Profiles),
         CtlRequest::ProfileImportUrl { name, url } => {
@@ -1141,5 +1169,56 @@ async fn config_overrides_rpc_roundtrip_and_port_conflict_rejection() -> Result<
         .save_raw_overrides_yaml("mixed-port: 7895\n".into())
         .await?;
     assert!(raw_saved.overrides.raw_yaml.contains("7895"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn node_sync_rpc_roundtrip_and_legacy_update_fallback() -> Result<(), BackendError> {
+    for supported in [true, false] {
+        let caps = BackendCapabilities {
+            supports_node_sync: supported,
+            ..BackendCapabilities::daemon_native()
+        };
+        let server = MockCtlServer::start("sync", caps, false).await;
+        let client = DaemonProfileStore::new(server.sock_path.clone(), Duration::from_secs(3));
+        let a = client.import_url("A", "https://example.com/feed").await?;
+        let l = client
+            .import_local_file("L", std::path::Path::new("local.yaml"))
+            .await?;
+        let batch = client
+            .update_profiles(&[a.id.clone(), a.id.clone()])
+            .await?;
+        assert_eq!(batch.sources.len(), 1);
+        assert!(batch.sources[0].error.is_none());
+        if !supported {
+            assert!(matches!(
+                client.node_sync_view(&l.id, None).await,
+                Err(BackendError::Unsupported(_))
+            ));
+            assert_eq!(client.list_profiles().await?.len(), 2);
+            continue;
+        }
+        let sources = client.node_sync_sources(None, 0, 20).await?;
+        assert_eq!(sources.sources[0].id, a.id);
+        assert_eq!(client.node_sync_view(&l.id, None).await?.id, l.id);
+        let preview = client
+            .node_sync_view(&l.id, Some(vec![a.id.clone()]))
+            .await?;
+        let edit = cordtui_domain::NodeSyncEdit {
+            version: preview.version,
+            sync: preview.sync,
+            confirm_unlink: false,
+        };
+        let result = client.save_node_sync(&l.id, edit.clone()).await?;
+        assert_eq!(result.view.sync.sources, [a.id]);
+        assert!(matches!(
+            client.save_node_sync(&l.id, edit).await,
+            Err(BackendError::Rejected {
+                status: Some(409),
+                ..
+            })
+        ));
+        assert_eq!(client.run_node_sync(&l.id, None).await?.view, result.view);
+    }
     Ok(())
 }

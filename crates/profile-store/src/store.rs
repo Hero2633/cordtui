@@ -188,6 +188,7 @@ impl FileProfileStore {
             }
             .into());
         }
+        node_sync::validate_feed(&records, id, &downloaded.body)?;
         let source_path = self.source_path(id)?;
         let state_dir = self.paths().state_dir.clone();
         let body_bytes = downloaded.body.into_bytes();

@@ -1325,13 +1325,7 @@ pub enum BackendEvent {
     },
     ProfilesLoaded(Result<Vec<ProfileEntry>, BackendError>),
     ProfileImported(Result<ProfileEntry, BackendError>),
-    ProfileUpdated(Result<ProfileEntry, BackendError>),
-    AllProfilesUpdated {
-        updated: usize,
-        failed: usize,
-        last_error: Option<String>,
-        profiles: Option<Vec<ProfileEntry>>,
-    },
+    ProfilesUpdated(Result<cordtui_domain::ProfileUpdateBatch, BackendError>),
     ProfileDeleted {
         id: String,
         result: Result<(), BackendError>,

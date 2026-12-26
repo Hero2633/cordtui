@@ -485,43 +485,8 @@ impl EffectExecutor {
                     });
                 }
             }
-            Effect::UpdateProfile { id } => {
-                if let Some(store) = self.profiles.as_ref().map(Arc::clone) {
-                    let tx = self.event_tx.clone();
-                    self.write(async move {
-                        let result = store.update_profile(&id).await;
-                        let _ = tx.send(BackendEvent::ProfileUpdated(result)).await;
-                    });
-                }
-            }
-            Effect::UpdateAllRemoteProfiles { ids } => {
-                if let Some(store) = self.profiles.as_ref().map(Arc::clone) {
-                    let tx = self.event_tx.clone();
-                    self.write(async move {
-                        let mut updated = 0usize;
-                        let mut failed = 0usize;
-                        let mut last_error = None;
-                        for id in ids {
-                            match store.update_profile(&id).await {
-                                Ok(_) => updated += 1,
-                                Err(err) => {
-                                    failed += 1;
-                                    last_error = Some(err.to_string());
-                                }
-                            }
-                        }
-                        let profiles = store.list_profiles().await.ok();
-                        let _ = tx
-                            .send(BackendEvent::AllProfilesUpdated {
-                                updated,
-                                failed,
-                                last_error,
-                                profiles,
-                            })
-                            .await;
-                    });
-                }
-            }
+            Effect::UpdateProfile { id } => self.update_profiles(vec![id]),
+            Effect::UpdateAllRemoteProfiles { ids } => self.update_profiles(ids),
             Effect::DeleteProfile { id } => {
                 if let Some(store) = self.profiles.as_ref().map(Arc::clone) {
                     let tx = self.event_tx.clone();
@@ -1449,6 +1414,16 @@ impl EffectExecutor {
                 .send(BackendEvent::ProxiesLoaded(backend.proxies().await))
                 .await;
         });
+    }
+
+    fn update_profiles(&self, ids: Vec<String>) {
+        if let Some(store) = self.profiles.as_ref().map(Arc::clone) {
+            let tx = self.event_tx.clone();
+            self.write(async move {
+                let result = store.update_profiles(&ids).await;
+                let _ = tx.send(BackendEvent::ProfilesUpdated(result)).await;
+            });
+        }
     }
 
     fn spawn_profiles_load(&self) {

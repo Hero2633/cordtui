@@ -8,7 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{Result, bail};
 use cordtui_domain::{
     ConfigReloadSource, ConnectionSnapshot, CoreBackend, CoreRuntimeInfo, CoreVersion,
-    GeneralConfig, GeneralPatch, ProfileEntry, ProfileStore, ProfileValidationReport, ProxyCatalog,
+    GeneralConfig, GeneralPatch, ProfileStore, ProfileValidationReport, ProxyCatalog,
     SystemProxyStatus, TunPatch, TunnelMode,
 };
 
@@ -320,97 +320,84 @@ async fn run_profile_update(
 ) -> Result<()> {
     let before = profiles.list_profiles().await?;
 
-    if let Some(id) = target_id {
-        let updated = profiles.update_profile(id).await?;
-        writeln!(
-            out,
-            "Updated profile '{}' (id={})",
-            updated.name, updated.id
-        )?;
-
-        if updated.active {
-            writeln!(out, "Rebuilt and reloaded active profile '{}'", updated.id)?;
-        } else if force_reload {
-            let (source, report) = profiles.activate_profile(&updated.id, backend).await?;
-            writeln!(out, "Rebuilt and reloaded active profile '{}'", updated.id)?;
-            write_reload_notice(&source, out)?;
-            write_warnings(&report, out)?;
-        }
-        return Ok(());
-    }
-
-    let remote_entries: Vec<ProfileEntry> = before
-        .iter()
-        .filter(|entry| entry.source_url.is_some())
-        .cloned()
-        .collect();
-    if remote_entries.is_empty() {
+    let ids: Vec<String> = match target_id {
+        Some(id) => vec![id.to_owned()],
+        None => before
+            .iter()
+            .filter(|p| p.source_url.is_some())
+            .map(|p| p.id.clone())
+            .collect(),
+    };
+    if ids.is_empty() {
         writeln!(out, "No remote subscription profiles to update.")?;
         return Ok(());
     }
-
-    let active_id = before
-        .iter()
-        .find(|entry| entry.active)
-        .map(|entry| entry.id.clone());
-
-    let mut succeeded = Vec::new();
-    let mut failures: Vec<(String, String, String)> = Vec::new();
-
-    for entry in &remote_entries {
-        match profiles.update_profile(&entry.id).await {
-            Ok(updated) => {
-                writeln!(
-                    out,
-                    "Updated profile '{}' (id={})",
-                    updated.name, updated.id
-                )?;
-                succeeded.push(updated.id);
-            }
-            Err(err) => {
-                let msg = redact_text(&err.to_string(), secrets);
-                writeln!(
-                    out,
-                    "Failed to update profile '{}' (id={}): {msg}",
-                    entry.name, entry.id
-                )?;
-                failures.push((entry.id.clone(), entry.name.clone(), msg));
+    let batch = profiles.update_profiles(&ids).await?;
+    let mut failed = 0;
+    let mut reloaded = false;
+    for source in &batch.sources {
+        let name = before
+            .iter()
+            .find(|p| p.id == source.id)
+            .map_or(source.id.as_str(), |p| p.name.as_str());
+        if let Some(error) = &source.error {
+            failed += 1;
+            writeln!(
+                out,
+                "Failed to update profile '{name}' (id={}): {}",
+                source.id,
+                redact_text(error, secrets)
+            )?;
+        } else {
+            writeln!(out, "Updated profile '{name}' (id={})", source.id)?;
+            if source.active {
+                reloaded = true;
+                writeln!(out, "Rebuilt and reloaded active profile '{}'", source.id)?;
             }
         }
     }
-
-    if let Some(active_id) = active_id {
-        if succeeded.contains(&active_id) {
-            writeln!(out, "Rebuilt and reloaded active profile '{active_id}'")?;
-        } else if force_reload
+    let mut sync_failed = 0;
+    for local in &batch.targets {
+        if let Some(error) = &local.error {
+            sync_failed += 1;
+            writeln!(
+                out,
+                "Node sync failed for '{}': {}",
+                local.id,
+                redact_text(error, secrets)
+            )?;
+        } else {
+            let stats = &local.stats;
+            reloaded |= local.active && stats.updated > 0;
+            writeln!(
+                out,
+                "Node sync '{}': {} updated, {} unchanged, {} missing, {} skipped",
+                local.id, stats.updated, stats.unchanged, stats.missing, stats.skipped
+            )?;
+        }
+    }
+    if force_reload && !reloaded && sync_failed == 0 && (target_id.is_none() || failed == 0) {
+        let active = before.iter().find(|p| p.active).map(|p| p.id.as_str());
+        if let Some(id) = target_id.or(active)
             && profiles
                 .list_profiles()
                 .await?
                 .iter()
-                .any(|entry| entry.id == active_id && entry.active)
+                .any(|p| p.id == id && (target_id.is_some() || p.active))
         {
-            let (source, report) = profiles.activate_profile(&active_id, backend).await?;
-            writeln!(out, "Rebuilt and reloaded active profile '{active_id}'")?;
+            let (source, report) = profiles.activate_profile(id, backend).await?;
+            writeln!(out, "Rebuilt and reloaded active profile '{id}'")?;
             write_reload_notice(&source, out)?;
             write_warnings(&report, out)?;
         }
     }
-
     writeln!(
         out,
-        "Update summary: {} succeeded, {} failed",
-        succeeded.len(),
-        failures.len()
+        "Update summary: {} succeeded, {failed} failed",
+        batch.sources.len() - failed
     )?;
-
-    if !failures.is_empty() {
-        let failed_ids: Vec<&str> = failures.iter().map(|(id, _, _)| id.as_str()).collect();
-        bail!(
-            "{} of {} remote profile(s) failed to update: {}",
-            failures.len(),
-            remote_entries.len(),
-            failed_ids.join(", ")
-        );
+    if failed + sync_failed > 0 {
+        bail!("{failed} subscription update(s) and {sync_failed} local sync(s) failed");
     }
 
     Ok(())

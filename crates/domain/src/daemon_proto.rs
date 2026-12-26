@@ -15,7 +15,8 @@ use crate::config_override::{ConfigOverrideSaveResult, ConfigOverrides};
 use crate::error::BackendError;
 use crate::model::*;
 use crate::profile::{
-    ProfileEntry, ProfileExportResult, ProfilePatch, ProfilePreview, ProfileValidationReport,
+    NodeSourcePage, NodeSyncEdit, NodeSyncResult, NodeSyncView, ProfileEntry, ProfileExportResult,
+    ProfilePatch, ProfilePreview, ProfileUpdateBatch, ProfileValidationReport,
 };
 use crate::stats::{
     DnsQueryRecord, TrafficDetailReport, TrafficDimension, TrafficRange, TrafficStatsReport,
@@ -408,6 +409,29 @@ pub enum CtlRequest {
 
     // ProfileStore 远程代理
     ProfileList,
+    ProfileNodeSyncGet {
+        id: String,
+    },
+    ProfileNodeSyncSources {
+        source: Option<String>,
+        offset: usize,
+        limit: usize,
+    },
+    ProfileNodeSyncPreview {
+        id: String,
+        sources: Vec<String>,
+    },
+    ProfileNodeSyncSave {
+        id: String,
+        edit: NodeSyncEdit,
+    },
+    ProfileNodeSyncRun {
+        id: String,
+        local: Option<String>,
+    },
+    ProfileUpdateBatch {
+        ids: Vec<String>,
+    },
     ProfileImportUrl {
         name: String,
         url: String,
@@ -516,6 +540,10 @@ pub enum CtlResponse {
     ConfigOverrides(Box<ConfigOverrides>),
     ConfigOverrideSaved(Box<ConfigOverrideSaveResult>),
     Profiles(Vec<ProfileEntry>),
+    ProfileNodeSyncView(NodeSyncView),
+    ProfileNodeSyncSources(NodeSourcePage),
+    ProfileNodeSyncResult(NodeSyncResult),
+    ProfileUpdateBatch(ProfileUpdateBatch),
     Profile(ProfileEntry),
     ProfileValidation(ProfileValidationReport),
     ProfileText(String),

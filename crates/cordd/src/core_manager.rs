@@ -270,18 +270,32 @@ async fn run_scheduled_subscription_update(
         }
     };
 
-    for entry in entries {
-        if !is_profile_update_due(&entry, global_interval_secs, now_unix) {
-            continue;
-        }
-        match hub.update_subscription(&entry.id).await {
-            Ok(updated) => {
-                info!(profile_id = %updated.id, "scheduled subscription update succeeded");
+    let ids: Vec<_> = entries
+        .iter()
+        .filter(|entry| is_profile_update_due(entry, global_interval_secs, now_unix))
+        .map(|entry| entry.id.clone())
+        .collect();
+    if ids.is_empty() {
+        return;
+    }
+    match hub.update_subscriptions(&ids).await {
+        Ok(batch) => {
+            for source in batch.sources {
+                if source.error.is_some() {
+                    warn!(profile_id=%source.id,"scheduled subscription update failed");
+                } else {
+                    info!(profile_id=%source.id,"scheduled subscription update succeeded");
+                }
             }
-            Err(err) => {
-                warn!(profile_id = %entry.id, error = %err, "scheduled subscription update failed");
+            for target in batch.targets {
+                if target.error.is_some() {
+                    warn!(profile_id=%target.id,"scheduled node sync failed");
+                } else {
+                    info!(profile_id=%target.id,updated=target.stats.updated,missing=target.stats.missing,"scheduled node sync complete");
+                }
             }
         }
+        Err(_) => warn!("scheduled subscription batch could not complete"),
     }
 }
 

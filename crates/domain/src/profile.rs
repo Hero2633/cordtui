@@ -123,6 +123,52 @@ pub struct NodeSyncStats {
     pub failed: usize,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeSyncResult {
+    pub view: NodeSyncView,
+    pub stats: NodeSyncStats,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfileUpdateResult {
+    pub id: String,
+    pub active: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeSyncReport {
+    pub id: String,
+    pub active: bool,
+    pub stats: NodeSyncStats,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfileUpdateBatch {
+    pub sources: Vec<ProfileUpdateResult>,
+    pub targets: Vec<NodeSyncReport>,
+}
+
+impl ProfileUpdateBatch {
+    /// 兼容旧服务。在探测到缺少批量能力时使用，写请求发送后绝不盲目重试。
+    pub async fn sequential(store: &(impl ProfileStore + ?Sized), ids: &[String]) -> Self {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut batch = Self::default();
+        for id in ids {
+            if seen.insert(id) {
+                let result = store.update_profile(id).await;
+                batch.sources.push(ProfileUpdateResult {
+                    id: id.clone(),
+                    active: result.as_ref().is_ok_and(|p| p.active),
+                    error: result.err().map(|e| e.to_string()),
+                });
+            }
+        }
+        batch
+    }
+}
+
 /// 可选 Age 私钥更新意图，自定义 `Debug` 确保密钥永远不会进入日志。
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "mode", content = "value", rename_all = "snake_case")]
@@ -267,6 +313,38 @@ pub trait ProfileStore: Send + Sync {
     ) -> Result<ProfileEntry, BackendError>;
     /// 更新源。托管运行时若目标仍是激活配置，须在返回成功前完成重载。
     async fn update_profile(&self, id: &str) -> Result<ProfileEntry, BackendError>;
+    async fn update_profiles(&self, ids: &[String]) -> Result<ProfileUpdateBatch, BackendError> {
+        Ok(ProfileUpdateBatch::sequential(self, ids).await)
+    }
+    async fn node_sync_view(
+        &self,
+        _id: &str,
+        _preview: Option<Vec<String>>,
+    ) -> Result<NodeSyncView, BackendError> {
+        Err(BackendError::Unsupported("node sync"))
+    }
+    async fn node_sync_sources(
+        &self,
+        _source: Option<String>,
+        _offset: usize,
+        _limit: usize,
+    ) -> Result<NodeSourcePage, BackendError> {
+        Err(BackendError::Unsupported("node sync"))
+    }
+    async fn save_node_sync(
+        &self,
+        _id: &str,
+        _edit: NodeSyncEdit,
+    ) -> Result<NodeSyncResult, BackendError> {
+        Err(BackendError::Unsupported("node sync"))
+    }
+    async fn run_node_sync(
+        &self,
+        _id: &str,
+        _local: Option<String>,
+    ) -> Result<NodeSyncResult, BackendError> {
+        Err(BackendError::Unsupported("node sync"))
+    }
     async fn delete_profile(&self, id: &str) -> Result<(), BackendError>;
     async fn validate_profile(&self, id: &str) -> Result<ProfileValidationReport, BackendError>;
     /// 合并全局覆写并通过 `concord -t` 预校验后，返回可直接交给 `CoreBackend::reload_config` 的配置源。

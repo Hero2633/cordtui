@@ -5,6 +5,7 @@
 //! - 统一分发全部 `CtlRequest`（覆盖 `CoreBackend` 与 `ProfileStore`）。
 
 mod config;
+mod node_sync;
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -3293,7 +3294,42 @@ impl DaemonHub {
             CtlRequest::ProfileList => Ok(CtlResponse::Profiles(
                 self.profile_store.list_profiles().await?,
             )),
-            CtlRequest::ProfileImportUrl { .. } | CtlRequest::ProfileUpdate { .. } => {
+            CtlRequest::ProfileNodeSyncGet { id } => Ok(CtlResponse::ProfileNodeSyncView(
+                self.profile_store.node_sync_view(&id, None).await?,
+            )),
+            CtlRequest::ProfileNodeSyncPreview { id, sources } => {
+                Ok(CtlResponse::ProfileNodeSyncView(
+                    self.profile_store
+                        .node_sync_view(&id, Some(sources))
+                        .await?,
+                ))
+            }
+            CtlRequest::ProfileNodeSyncSources {
+                source,
+                offset,
+                limit,
+            } => Ok(CtlResponse::ProfileNodeSyncSources(
+                self.profile_store
+                    .node_sync_sources(source, offset, limit)
+                    .await?,
+            )),
+            CtlRequest::ProfileNodeSyncSave { id, edit } => {
+                self.manual_node_sync(&id, cordtui_profile_store::NodeSyncOperation::Save(edit))
+                    .await
+            }
+            CtlRequest::ProfileNodeSyncRun { id, local } => {
+                self.manual_node_sync(
+                    &id,
+                    local.map_or(
+                        cordtui_profile_store::NodeSyncOperation::All,
+                        cordtui_profile_store::NodeSyncOperation::One,
+                    ),
+                )
+                .await
+            }
+            CtlRequest::ProfileImportUrl { .. }
+            | CtlRequest::ProfileUpdate { .. }
+            | CtlRequest::ProfileUpdateBatch { .. } => {
                 unreachable!("handled before the configuration write lock")
             }
             CtlRequest::ProfileImportLocalFile { name, path } => Ok(CtlResponse::Profile(

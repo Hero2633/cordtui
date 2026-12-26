@@ -18,6 +18,7 @@ pub enum NodeSyncOperation {
 }
 
 pub struct NodeSyncChange {
+    pub changed_nodes: BTreeSet<String>,
     pub stats: NodeSyncStats,
     pub active: bool,
 }
@@ -30,6 +31,7 @@ struct RequestedNode {
 }
 
 struct Candidate {
+    changed_nodes: BTreeSet<String>,
     stats: NodeSyncStats,
     sync: NodeSync,
     yaml: Option<String>,
@@ -187,12 +189,22 @@ impl FileProfileStore {
         if stats.updated + stats.unchanged + stats.missing != 0 {
             sync.checked_at = Some(now_rfc3339_utc());
         }
+        let changed_nodes = changes
+            .values()
+            .map(node_name)
+            .map(|name| name.map(str::to_owned))
+            .collect::<Result<_, _>>()?;
         let yaml = if changes.is_empty() {
             None
         } else {
             Some(splice::replace_nodes(&raw, doc, changes)?)
         };
-        Ok(Candidate { stats, sync, yaml })
+        Ok(Candidate {
+            stats,
+            sync,
+            yaml,
+            changed_nodes,
+        })
     }
 
     /// 由 cordd 在覆盖 Source、Index 和 Active 的 change_config 事务中调用。
@@ -237,6 +249,7 @@ impl FileProfileStore {
         }
         Ok(NodeSyncChange {
             stats: candidate.stats,
+            changed_nodes: candidate.changed_nodes,
             active,
         })
     }

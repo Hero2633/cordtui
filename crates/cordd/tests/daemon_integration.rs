@@ -28,6 +28,7 @@ struct MockCoreStats {
     hello_calls: AtomicUsize,
     init_calls: AtomicUsize,
     apply_calls: AtomicUsize,
+    reject_apply_once: AtomicBool,
     last_applied_path: StdMutex<Option<String>>,
     geo_updates: StdMutex<Vec<String>>,
     start_calls: AtomicUsize,
@@ -45,6 +46,7 @@ impl Default for MockCoreStats {
             hello_calls: AtomicUsize::new(0),
             init_calls: AtomicUsize::new(0),
             apply_calls: AtomicUsize::new(0),
+            reject_apply_once: AtomicBool::new(false),
             last_applied_path: StdMutex::new(None),
             geo_updates: StdMutex::new(Vec::new()),
             start_calls: AtomicUsize::new(0),
@@ -126,11 +128,15 @@ where
                 if let Some(p) = msg["params"]["source"]["whole"]["path"].as_str() {
                     *stats.last_applied_path.lock().unwrap() = Some(p.to_string());
                 }
-                json!({
-                    "jsonrpc": "2.0",
-                    "id": id,
-                    "result": { "warnings": [], "digest": "mock-digest-1" }
-                })
+                if stats.reject_apply_once.swap(false, Ordering::SeqCst) {
+                    json!({"jsonrpc":"2.0","id":id,"error":{"code":-32602,"message":"apply failed"}})
+                } else {
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": { "warnings": [], "digest": "mock-digest-1" }
+                    })
+                }
             }
             "geo.update" => {
                 if let Some(t) = msg["params"]["type"].as_str() {
@@ -500,6 +506,121 @@ async fn send_rpc(stream: &mut UnixStream, id: u64, req: CtlRequest) -> CtlRespo
     }
 }
 
+async fn check_node_sync_apply_count(
+    stream: &mut UnixStream,
+    local: &str,
+    paths: &CorddPaths,
+    stats: &MockCoreStats,
+) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("loopback");
+    let url = format!("http://{}/feed", listener.local_addr().expect("addr"));
+    let web = tokio::spawn(async move {
+        for kind in ["reject", "reject", "direct", "direct"] {
+            let (mut sock, _) = listener.accept().await.expect("request");
+            let mut buf = [0; 4096];
+            let mut bytes = 0;
+            while !buf[..bytes].ends_with(b"\r\n\r\n") {
+                let n = sock.read(&mut buf[bytes..]).await.expect("headers");
+                assert_ne!(n, 0);
+                bytes += n;
+            }
+            let body = format!("proxies: [{{name: HK-01, type: {kind}}}]\n");
+            sock.write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            )
+            .await
+            .expect("response");
+        }
+    });
+    let CtlResponse::Profile(feed) = send_rpc(
+        stream,
+        201,
+        CtlRequest::ProfileImportUrl {
+            name: "A".into(),
+            url,
+        },
+    )
+    .await
+    else {
+        panic!("feed")
+    };
+    let CtlResponse::ProfileNodeSyncView(mut preview) = send_rpc(
+        stream,
+        202,
+        CtlRequest::ProfileNodeSyncPreview {
+            id: local.into(),
+            sources: vec![feed.id.clone()],
+        },
+    )
+    .await
+    else {
+        panic!("preview")
+    };
+    preview.sync.enabled = true;
+    let save = CtlRequest::ProfileNodeSyncSave {
+        id: local.into(),
+        edit: cordtui_domain::NodeSyncEdit {
+            version: preview.version,
+            sync: preview.sync,
+            confirm_unlink: false,
+        },
+    };
+    let CtlResponse::ProfileNodeSyncResult(done) = send_rpc(stream, 203, save.clone()).await else {
+        panic!("save")
+    };
+    assert_eq!(done.stats.updated, 1);
+    assert_eq!(stats.apply_calls.load(Ordering::SeqCst), 3);
+    assert!(matches!(
+        send_rpc(stream, 204, save).await,
+        CtlResponse::Error(_)
+    ));
+    let update = CtlRequest::ProfileUpdateBatch {
+        ids: vec![feed.id.clone(), feed.id.clone()],
+    };
+    let CtlResponse::ProfileUpdateBatch(unchanged) = send_rpc(stream, 205, update.clone()).await
+    else {
+        panic!("unchanged")
+    };
+    assert_eq!(unchanged.sources.len(), 1);
+    assert_eq!(unchanged.targets[0].stats.unchanged, 1);
+    assert_eq!(stats.apply_calls.load(Ordering::SeqCst), 3);
+    let managed = paths.store.sources_dir().join(format!("{local}.yaml"));
+    let before = std::fs::read(&managed).expect("source");
+    let active = std::fs::read(&paths.store.active_config_path).expect("active");
+    stats.reject_apply_once.store(true, Ordering::SeqCst);
+    let CtlResponse::ProfileUpdateBatch(rejected) = send_rpc(stream, 206, update.clone()).await
+    else {
+        panic!("failure")
+    };
+    assert!(rejected.sources[0].error.is_none());
+    assert!(rejected.targets[0].error.is_some());
+    assert_eq!(std::fs::read(&managed).expect("source"), before);
+    assert_eq!(
+        std::fs::read(&paths.store.active_config_path).expect("active"),
+        active
+    );
+    assert!(
+        std::fs::read_to_string(paths.store.sources_dir().join(format!("{}.yaml", feed.id)))
+            .expect("downloaded")
+            .contains("direct")
+    );
+    // 失败尝试后重新应用旧快照一次。
+    assert_eq!(stats.apply_calls.load(Ordering::SeqCst), 5);
+    let CtlResponse::ProfileUpdateBatch(retry) = send_rpc(stream, 207, update).await else {
+        panic!("retry")
+    };
+    assert_eq!(retry.targets[0].stats.updated, 1);
+    assert_eq!(stats.apply_calls.load(Ordering::SeqCst), 6);
+    web.await.expect("loopback server");
+}
+
 fn make_fake_validator_script(dir: &Path) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let script_path = dir.join("fake-concord-validate.sh");
@@ -768,6 +889,8 @@ async fn end_to_end_handshake_bootstrap_resync_multiclient_streams_and_ledger_pe
     let active_content = std::fs::read_to_string(&paths.store.active_config_path).unwrap();
     assert!(!active_content.contains("external-controller"));
     assert!(!active_content.contains("leaked"));
+
+    check_node_sync_apply_count(&mut c2, &entry.id, &paths, &stats).await;
 
     // 4. 验证按需引用计数 log.watch：客户端 2 订阅 -> 收到首条日志 -> Resync 自愈重订阅 -> 收到次条日志 -> 退订发 $/cancel
     assert_eq!(stats.log_watch_opened.load(Ordering::SeqCst), 0);
