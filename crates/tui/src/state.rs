@@ -5,6 +5,8 @@ mod editor;
 mod forms;
 mod node_sync;
 mod palette;
+mod recovery;
+use recovery::Feed;
 mod rows;
 use rows::{ConnectionRows, Indexed, ProxyRows};
 
@@ -567,6 +569,9 @@ pub struct ToolsState {
     pub rule_search: String,
     pub rule_searching: bool,
     pub providers: ProviderCatalog,
+    pub providers_loaded: bool,
+    pub providers_error: Option<StatusMessage>,
+    preview_pending: Option<(u64, String, StatusMessage)>,
     pub provider_selected: usize,
     pub provider_scroll: usize,
     pub geo_status: GeoStatus,
@@ -658,8 +663,9 @@ pub struct AppState {
     pub should_quit: bool,
     pub connected: bool,
     connection_error: Option<StatusMessage>,
+    snapshot_error: Option<(std::mem::Discriminant<BackendEvent>, StatusMessage)>,
     pub connected_since: Option<Instant>,
-    pub stream_notice: Option<String>,
+    notices: std::collections::BTreeMap<Feed, String>,
     pub core_version: CoreVersion,
     pub general: GeneralConfig,
     pub sysproxy_available: bool,
@@ -714,8 +720,9 @@ impl AppState {
             should_quit: false,
             connected: false,
             connection_error: None,
+            snapshot_error: None,
             connected_since: None,
-            stream_notice: None,
+            notices: Default::default(),
             core_version: CoreVersion::default(),
             general: GeneralConfig::default(),
             sysproxy_available: false,
@@ -3221,6 +3228,7 @@ impl AppState {
                 self.apply_scroll(region, delta);
             }
         }
+        self.clear_inactive_notices();
         self.track_form(&effects);
         if !matches!(self.modal, Some(ModalState::CommandPalette { .. })) {
             self.palette.close();
@@ -3334,11 +3342,15 @@ impl AppState {
             return;
         }
         let name = row.item.name.clone();
-        self.status = Some(StatusMessage::info(match lang {
+        self.document_serial = self.document_serial.wrapping_add(1);
+        let serial = self.document_serial;
+        let loading = StatusMessage::info(match lang {
             UiLanguage::ZhCn => format!("正在加载规则集 '{name}' 预览..."),
             UiLanguage::EnUs => format!("Loading rule provider '{name}' preview..."),
-        }));
-        effects.push(Effect::PreviewRuleProvider { name });
+        });
+        self.status = Some(loading.clone());
+        self.tools.preview_pending = Some((serial, name.clone(), loading));
+        effects.push(Effect::PreviewRuleProvider { name, serial });
     }
 
     fn tailnet_peer_at_display_index(
@@ -3987,6 +3999,16 @@ impl AppState {
         }
         let mut effects = Vec::new();
         let lang = self.language;
+        // 只有同类快照返回后，才能撤下仍由该请求占用的底栏。
+        let source = std::mem::discriminant(&event);
+        if let Some((kind, message)) = &self.snapshot_error
+            && *kind == source
+        {
+            if self.status.as_ref() == Some(message) {
+                self.status = None;
+            }
+            self.snapshot_error = None;
+        }
         match event {
             BackendEvent::ConfigChanged => {
                 effects.push(Effect::RefreshConfig);
@@ -4056,6 +4078,7 @@ impl AppState {
                     UiLanguage::ZhCn => format!("加载通用配置失败：{err}"),
                     UiLanguage::EnUs => format!("Failed to load general config: {err}"),
                 }));
+                self.snapshot_error = self.status.clone().map(|message| (source, message));
             }
             BackendEvent::GeneralPatched { patch, result } => match result {
                 Ok(()) => {
@@ -4102,6 +4125,7 @@ impl AppState {
                     UiLanguage::ZhCn => format!("加载代理列表失败：{err}"),
                     UiLanguage::EnUs => format!("Failed to load proxies: {err}"),
                 }));
+                self.snapshot_error = self.status.clone().map(|message| (source, message));
             }
             BackendEvent::ProxySelected {
                 group,
@@ -4467,6 +4491,7 @@ impl AppState {
                     UiLanguage::ZhCn => format!("加载连接快照失败：{err}"),
                     UiLanguage::EnUs => format!("Failed to load connections: {err}"),
                 }));
+                self.snapshot_error = self.status.clone().map(|message| (source, message));
             }
             BackendEvent::ConnectionClosed { id, result } => match result {
                 Ok(()) => {
@@ -4560,6 +4585,7 @@ impl AppState {
                     UiLanguage::ZhCn => format!("加载规则失败：{err}"),
                     UiLanguage::EnUs => format!("Failed to load rules: {err}"),
                 }));
+                self.snapshot_error = self.status.clone().map(|message| (source, message));
             }
             BackendEvent::RulesDisabledUpdated { toggles, result } => match result {
                 Ok(()) => {
@@ -4597,14 +4623,27 @@ impl AppState {
                 }
             }
             BackendEvent::ProvidersLoaded(Ok(providers)) => {
+                if let Some(error) = self.tools.providers_error.take()
+                    && self.status.as_ref() == Some(&error)
+                {
+                    self.status = None;
+                }
+                self.tools.providers_loaded = true;
                 self.tools.providers = providers;
                 self.tools.clamp_selection();
             }
             BackendEvent::ProvidersLoaded(Err(err)) => {
-                self.status = Some(StatusMessage::error(match lang {
-                    UiLanguage::ZhCn => format!("加载资源提供者失败：{err}"),
-                    UiLanguage::EnUs => format!("Failed to load providers: {err}"),
-                }));
+                let error = StatusMessage::error(match lang {
+                    UiLanguage::ZhCn => format!("读取集合失败，按 r 重试：{err}"),
+                    UiLanguage::EnUs => format!("Providers unavailable. Press r to retry. {err}"),
+                });
+                if self.active_tab == Tab::Tools
+                    && self.tools.subpage == ToolsSubpage::Resources
+                    && self.tools.resources_tab == ResourcesTab::Providers
+                {
+                    self.status = Some(error.clone());
+                }
+                self.tools.providers_error = Some(error);
             }
             BackendEvent::ProviderActionFinished { label, result } => match result {
                 Ok(()) => {
@@ -4701,28 +4740,40 @@ impl AppState {
                     }));
                 }
             },
-            BackendEvent::RuleSetPreviewLoaded(result) => match result {
-                Ok(preview) => {
-                    if self.active_tab == Tab::Tools
-                        && self.tools.subpage == ToolsSubpage::Resources
-                        && self.tools.resources_tab == ResourcesTab::Providers
-                        && self.modal.is_none()
-                    {
-                        self.status = Some(StatusMessage::success(t(
-                            lang,
-                            "规则集已加载",
-                            "Rule provider loaded",
-                        )));
-                        self.modal = Some(ModalState::RuleSetPreview { preview, scroll: 0 });
+            BackendEvent::RuleSetPreviewLoaded { serial, result } => {
+                if self
+                    .tools
+                    .preview_pending
+                    .as_ref()
+                    .is_some_and(|(current, _, _)| *current == serial)
+                {
+                    let visible = self.preview_visible();
+                    self.clear_preview();
+                    if visible {
+                        match result {
+                            Ok(preview) => {
+                                self.status = Some(StatusMessage::success(t(
+                                    lang,
+                                    "规则集已加载",
+                                    "Rule provider loaded",
+                                )));
+                                self.modal =
+                                    Some(ModalState::RuleSetPreview { preview, scroll: 0 });
+                            }
+                            Err(err) => {
+                                self.status = Some(StatusMessage::error(match lang {
+                                    UiLanguage::ZhCn => {
+                                        format!("预览不可用，按 u 更新后重试：{err}")
+                                    }
+                                    UiLanguage::EnUs => format!(
+                                        "Preview unavailable. Press u to update and retry. {err}"
+                                    ),
+                                }));
+                            }
+                        }
                     }
                 }
-                Err(err) => {
-                    self.status = Some(StatusMessage::error(match lang {
-                        UiLanguage::ZhCn => format!("规则集预览失败：{err}"),
-                        UiLanguage::EnUs => format!("Rule set preview failed: {err}"),
-                    }));
-                }
-            },
+            }
             BackendEvent::LogsExported(result) => match result {
                 Ok(path) => {
                     self.status = Some(StatusMessage::success(match lang {
@@ -4828,186 +4879,106 @@ impl AppState {
                     UiLanguage::EnUs => format!("System proxy error: {err}"),
                 }));
             }
-            BackendEvent::TrafficStream(stream_event) => match stream_event {
-                StreamEvent::Data(sample) => {
-                    self.mark_connected();
-                    self.stream_notice = None;
-                    self.overview.push_traffic(sample);
-                }
-                StreamEvent::Reconnecting { attempt, reason } => {
-                    self.connected = false;
-                    self.connected_since = None;
-                    self.stream_notice = Some(stream_reconnecting_notice(
-                        lang,
-                        t(lang, "流量", "traffic"),
-                        attempt,
-                        &reason,
-                    ));
-                }
-                StreamEvent::ResyncRequired => {
-                    self.mark_connected();
-                    self.stream_notice = None;
-                    if self.active_tab == Tab::Traffic {
-                        self.request_traffic_report_if_supported(&mut effects);
+            BackendEvent::TrafficStream(stream_event) => {
+                self.observe_feed(Feed::Traffic, &stream_event);
+                match stream_event {
+                    StreamEvent::Data(sample) => {
+                        self.mark_connected();
+                        self.overview.push_traffic(sample);
                     }
-                    effects.push(Effect::RefreshTab(self.active_tab));
-                }
-                StreamEvent::Closed { error } => {
-                    if let Some(msg) = error {
-                        self.stream_notice = Some(stream_closed_notice(
-                            lang,
-                            t(lang, "流量流", "Traffic stream"),
-                            &msg,
-                        ));
+                    StreamEvent::ResyncRequired => {
+                        self.mark_connected();
+                        if self.active_tab == Tab::Traffic {
+                            self.request_traffic_report_if_supported(&mut effects);
+                        }
+                        effects.push(Effect::RefreshTab(self.active_tab));
                     }
+                    StreamEvent::Reconnecting { .. } | StreamEvent::Closed { .. } => {}
                 }
-            },
-            BackendEvent::MemoryStream { event, app_bytes } => match event {
-                StreamEvent::Data(sample) => {
-                    self.mark_connected();
-                    self.overview.current_memory = sample;
-                    self.overview.app_memory_bytes = app_bytes;
-                }
-                StreamEvent::Reconnecting { attempt, reason } => {
-                    self.stream_notice = Some(stream_reconnecting_notice(
-                        lang,
-                        t(lang, "内存", "memory"),
-                        attempt,
-                        &reason,
-                    ));
-                }
-                StreamEvent::ResyncRequired => {}
-                StreamEvent::Closed { error } => {
-                    if let Some(msg) = error {
-                        self.stream_notice = Some(stream_closed_notice(
-                            lang,
-                            t(lang, "内存流", "Memory stream"),
-                            &msg,
-                        ));
+            }
+            BackendEvent::MemoryStream { event, app_bytes } => {
+                self.observe_feed(Feed::Memory, &event);
+                match event {
+                    StreamEvent::Data(sample) => {
+                        self.mark_connected();
+                        self.overview.current_memory = sample;
+                        self.overview.app_memory_bytes = app_bytes;
                     }
+                    StreamEvent::ResyncRequired => {}
+                    StreamEvent::Reconnecting { .. } | StreamEvent::Closed { .. } => {}
                 }
-            },
-            BackendEvent::ConnectionsStream(stream_event) => match stream_event {
-                StreamEvent::Data(snapshot) => {
-                    self.mark_connected();
-                    self.stream_notice = None;
-                    self.connections.apply_snapshot(snapshot, Instant::now());
-                }
-                StreamEvent::Reconnecting { attempt, reason } => {
-                    self.stream_notice = Some(stream_reconnecting_notice(
-                        lang,
-                        t(lang, "连接", "connections"),
-                        attempt,
-                        &reason,
-                    ));
-                }
-                StreamEvent::ResyncRequired => {
-                    effects.push(Effect::RefreshTab(self.active_tab));
-                }
-                StreamEvent::Closed { error } => {
-                    if let Some(msg) = error {
-                        self.stream_notice = Some(stream_closed_notice(
-                            lang,
-                            t(lang, "连接流", "Connections stream"),
-                            &msg,
-                        ));
+            }
+            BackendEvent::ConnectionsStream(stream_event) => {
+                self.observe_feed(Feed::Connections, &stream_event);
+                match stream_event {
+                    StreamEvent::Data(snapshot) => {
+                        self.mark_connected();
+                        self.connections.apply_snapshot(snapshot, Instant::now());
                     }
-                }
-            },
-            BackendEvent::LogStream(stream_event) => match stream_event {
-                StreamEvent::Data(entry) => {
-                    self.mark_connected();
-                    self.stream_notice = None;
-                    self.logs.push(entry);
-                }
-                StreamEvent::Reconnecting { attempt, reason } => {
-                    self.stream_notice = Some(stream_reconnecting_notice(
-                        lang,
-                        t(lang, "日志", "logs"),
-                        attempt,
-                        &reason,
-                    ));
-                }
-                StreamEvent::ResyncRequired => {}
-                StreamEvent::Closed { error } => {
-                    if let Some(msg) = error {
-                        self.stream_notice = Some(stream_closed_notice(
-                            lang,
-                            t(lang, "日志流", "Log stream"),
-                            &msg,
-                        ));
+                    StreamEvent::ResyncRequired => {
+                        effects.push(Effect::RefreshTab(self.active_tab));
                     }
+                    StreamEvent::Reconnecting { .. } | StreamEvent::Closed { .. } => {}
                 }
-            },
-            BackendEvent::DnsStream(stream_event) => match stream_event {
-                StreamEvent::Data(record) => {
-                    self.mark_connected();
-                    self.stream_notice = None;
-                    self.push_dns_record(record);
-                }
-                StreamEvent::Reconnecting { attempt, reason } => {
-                    self.stream_notice = Some(stream_reconnecting_notice(
-                        lang,
-                        t(lang, "DNS", "DNS"),
-                        attempt,
-                        &reason,
-                    ));
-                }
-                StreamEvent::ResyncRequired => {
-                    effects.push(Effect::LoadRecentDns {
-                        limit: MAX_DNS_RECORDS,
-                    });
-                }
-                StreamEvent::Closed { error } => {
-                    if let Some(msg) = error {
-                        self.stream_notice = Some(stream_closed_notice(
-                            lang,
-                            t(lang, "DNS 流", "DNS stream"),
-                            &msg,
-                        ));
+            }
+            BackendEvent::LogStream(stream_event) => {
+                self.observe_feed(Feed::Logs, &stream_event);
+                match stream_event {
+                    StreamEvent::Data(entry) => {
+                        self.mark_connected();
+                        self.logs.push(entry);
                     }
+                    StreamEvent::ResyncRequired => {}
+                    StreamEvent::Reconnecting { .. } | StreamEvent::Closed { .. } => {}
                 }
-            },
-            BackendEvent::ProxiesStream(stream_event) => match stream_event {
-                StreamEvent::Data(catalog) => {
-                    self.mark_connected();
-                    if *self.proxies.catalog != catalog {
-                        self.proxies.replace_catalog(
-                            catalog,
-                            self.preferences.proxies.selected_group.as_deref(),
-                        );
+            }
+            BackendEvent::DnsStream(stream_event) => {
+                self.observe_feed(Feed::Dns, &stream_event);
+                match stream_event {
+                    StreamEvent::Data(record) => {
+                        self.mark_connected();
+                        self.push_dns_record(record);
                     }
-                }
-                StreamEvent::Reconnecting { .. } => {}
-                StreamEvent::ResyncRequired => {
-                    effects.push(Effect::RefreshTab(Tab::Proxies));
-                }
-                StreamEvent::Closed { .. } => {}
-            },
-            BackendEvent::TailnetStream(stream_event) => match stream_event {
-                StreamEvent::Data(status) => {
-                    self.mark_connected();
-                    self.tailnet_status = Some(status);
-                    self.clamp_daemon_selections();
-                }
-                StreamEvent::Reconnecting { attempt, reason } => {
-                    self.stream_notice = Some(stream_reconnecting_notice(
-                        lang, "Tailnet", attempt, &reason,
-                    ));
-                }
-                StreamEvent::ResyncRequired => {
-                    effects.push(Effect::LoadTailnetStatus);
-                }
-                StreamEvent::Closed { error } => {
-                    if let Some(msg) = error {
-                        self.stream_notice = Some(stream_closed_notice(
-                            lang,
-                            t(lang, "Tailnet 流", "Tailnet stream"),
-                            &msg,
-                        ));
+                    StreamEvent::ResyncRequired => {
+                        effects.push(Effect::LoadRecentDns {
+                            limit: MAX_DNS_RECORDS,
+                        });
                     }
+                    StreamEvent::Reconnecting { .. } | StreamEvent::Closed { .. } => {}
                 }
-            },
+            }
+            BackendEvent::ProxiesStream(stream_event) => {
+                self.observe_feed(Feed::Proxies, &stream_event);
+                match stream_event {
+                    StreamEvent::Data(catalog) => {
+                        self.mark_connected();
+                        if *self.proxies.catalog != catalog {
+                            self.proxies.replace_catalog(
+                                catalog,
+                                self.preferences.proxies.selected_group.as_deref(),
+                            );
+                        }
+                    }
+                    StreamEvent::ResyncRequired => {
+                        effects.push(Effect::RefreshTab(Tab::Proxies));
+                    }
+                    StreamEvent::Reconnecting { .. } | StreamEvent::Closed { .. } => {}
+                }
+            }
+            BackendEvent::TailnetStream(stream_event) => {
+                self.observe_feed(Feed::Tailnet, &stream_event);
+                match stream_event {
+                    StreamEvent::Data(status) => {
+                        self.mark_connected();
+                        self.tailnet_status = Some(status);
+                        self.clamp_daemon_selections();
+                    }
+                    StreamEvent::ResyncRequired => {
+                        effects.push(Effect::LoadTailnetStatus);
+                    }
+                    StreamEvent::Reconnecting { .. } | StreamEvent::Closed { .. } => {}
+                }
+            }
             BackendEvent::RuntimeInfoLoaded(result) => {
                 if let Ok(info) = result {
                     self.mark_connected();
@@ -5809,6 +5780,7 @@ impl AppState {
                         UiLanguage::ZhCn => format!("读取覆写配置失败：{err}"),
                         UiLanguage::EnUs => format!("Failed to load config overrides: {err}"),
                     }));
+                    self.snapshot_error = self.status.clone().map(|message| (source, message));
                 }
             },
             BackendEvent::ConfigOverridesSaved(result) => {
@@ -8649,13 +8621,13 @@ mod tests {
             attempt: 1,
             reason: "offline".into(),
         }));
-        assert!(!state.connected && state.stream_notice.is_some());
+        assert!(!state.connected && state.stream_notice().is_some());
         state.apply_backend_event(BackendEvent::VersionLoaded(Err(BackendError::Timeout {
             timeout_ms: 100,
         })));
         let effects =
             state.apply_backend_event(BackendEvent::TrafficStream(StreamEvent::ResyncRequired));
-        assert!(state.connected && state.status.is_none() && state.stream_notice.is_none());
+        assert!(state.connected && state.status.is_none() && state.stream_notice().is_none());
         assert!(matches!(
             effects.as_slice(),
             [Effect::RefreshTab(Tab::Requests)]

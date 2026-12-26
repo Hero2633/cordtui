@@ -179,9 +179,12 @@ where
                 }
             };
 
-            // 只有常驻流负责触发页面快照重读，避免每个流同时恢复时重复刷新。
+            // 日志和 DNS 可能一直没有新记录，重订阅成功时即可清除重连提示。
             if attempt > 0
-                && matches!(kind, CtlStreamKind::Traffic)
+                && matches!(
+                    kind,
+                    CtlStreamKind::Traffic | CtlStreamKind::Logs { .. } | CtlStreamKind::Dns
+                )
                 && !send_event(&tx, &task_cancel, StreamEvent::ResyncRequired).await
             {
                 send_unsubscribe_best_effort(&mut stream, stream_id).await;

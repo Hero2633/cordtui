@@ -1415,7 +1415,10 @@ pub enum BackendEvent {
         kind: GeoAssetKind,
         result: Result<GeoStatus, BackendError>,
     },
-    RuleSetPreviewLoaded(Result<RuleSetPreview, BackendError>),
+    RuleSetPreviewLoaded {
+        serial: u64,
+        result: Result<RuleSetPreview, BackendError>,
+    },
     LogsExported(Result<String, String>),
     ExitIpProbed(Result<ExitIpInfo, BackendError>),
     IntranetIpLoaded(Option<String>),
@@ -1601,6 +1604,7 @@ pub enum Effect {
     },
     PreviewRuleProvider {
         name: String,
+        serial: u64,
     },
     FlushDnsCache,
     FlushFakeipCache,

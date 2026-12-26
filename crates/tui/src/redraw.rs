@@ -39,7 +39,7 @@ impl AppState {
     /// 只判断是否需要画面更新，采样、历史、计数及配置读写仍按原顺序处理。
     pub(crate) fn redraw_interval(&self, event: &BackendEvent) -> Option<Duration> {
         use BackendEvent::*;
-        let recovering = !self.connected || self.stream_notice.is_some();
+        let recovering = !self.connected || self.stream_notice().is_some();
         let visible = match event {
             TrafficStream(Data(sample)) => {
                 // 仪表盘还有运行时长，趋势图在采样值重复时也会滚动。

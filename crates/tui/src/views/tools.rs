@@ -854,11 +854,21 @@ fn render_providers_list(
     if height == 0 || total == 0 {
         frame.render_widget(
             Paragraph::new(Span::styled(
-                t(
-                    lang,
-                    "暂无外部集合。内联规则请在配置预览中查看。",
-                    "No external providers. See profile preview for inline rules.",
-                ),
+                if state.tools.providers_error.is_some() {
+                    t(
+                        lang,
+                        "读取集合失败，按 r 重试",
+                        "Providers unavailable. Press r to retry.",
+                    )
+                } else if !state.tools.providers_loaded {
+                    t(lang, "正在读取外部集合…", "Loading providers…")
+                } else {
+                    t(
+                        lang,
+                        "暂无外部集合。内联规则请在配置预览中查看。",
+                        "No external providers. See profile preview for inline rules.",
+                    )
+                },
                 theme::muted_style(),
             ))
             .style(theme::card_style()),

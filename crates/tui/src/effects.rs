@@ -782,12 +782,14 @@ impl EffectExecutor {
                         .await;
                 });
             }
-            Effect::PreviewRuleProvider { name } => {
+            Effect::PreviewRuleProvider { name, serial } => {
                 let backend = Arc::clone(&self.backend);
                 let tx = self.event_tx.clone();
                 self.latest(Read::ProviderPreview, async move {
                     let result = backend.preview_rule_provider(&name).await;
-                    let _ = tx.send(BackendEvent::RuleSetPreviewLoaded(result)).await;
+                    let _ = tx
+                        .send(BackendEvent::RuleSetPreviewLoaded { serial, result })
+                        .await;
                 });
             }
             Effect::UpdateGeo => {

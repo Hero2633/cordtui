@@ -588,7 +588,9 @@ fn render_page_header(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_m
             x = x.saturating_add(bw).saturating_add(2);
         }
         if x < max_x {
-            let sub_title = i18n::tools_subpage_title(state.tools.subpage, lang);
+            let sub_title = state
+                .stream_notice()
+                .unwrap_or_else(|| i18n::tools_subpage_title(state.tools.subpage, lang));
             frame.render_widget(
                 Paragraph::new(Span::styled(
                     theme::truncate_display(sub_title, usize::from(max_x - x)),
@@ -601,7 +603,7 @@ fn render_page_header(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_m
     }
 
     let title_rect = Rect::new(header_row.x, header_row.y, left_budget, 1);
-    if state.active_tab == Tab::Dashboard && state.stream_notice.is_none() {
+    if state.active_tab == Tab::Dashboard && state.stream_notice().is_none() {
         let profile = state.profiles.entries.iter().find(|p| p.active);
         let title = profile.map_or(
             t(lang, "尚未启用配置", "No active profile").to_owned(),
@@ -629,7 +631,7 @@ fn render_page_header(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_m
         i18n::page_title(state.active_tab, lang),
         theme::heading_style(),
     )];
-    if let Some(notice) = &state.stream_notice {
+    if let Some(notice) = state.stream_notice() {
         spans.push(Span::styled(
             format!("  [{}]", theme::truncate_display(notice, 28)),
             theme::status_warn_style(),
