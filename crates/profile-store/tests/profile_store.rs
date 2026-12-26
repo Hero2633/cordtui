@@ -1457,3 +1457,45 @@ async fn node_sync_reopens_after_rename_and_cannot_turn_a_target_into_a_source()
     assert_eq!(read().as_array().expect("records").len(), 1);
     assert!(!read().to_string().contains("node_sync"));
 }
+
+#[tokio::test]
+async fn subscription_failure_does_not_echo_url_headers_or_response() {
+    let dir = TestDir::new("private-errors");
+    let store = make_store(&dir, "unused".into());
+    let server = MockHttpServer::start(
+        ["404 Not Found", "200 OK", "200 OK"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, status_line)| MockHttpResponse {
+                status_line,
+                headers: vec![(
+                    "Content-Type".into(),
+                    "text/html; note=private-header".into(),
+                )],
+                body: if i == 2 {
+                    "private-body: [".into()
+                } else {
+                    "<html>private-body</html>".into()
+                },
+            })
+            .collect(),
+    )
+    .await;
+    let url = server.url("/private-path?key=demo");
+    for _ in 0..3 {
+        let error = store
+            .import_url("Demo", &url)
+            .await
+            .expect_err("server error");
+        assert!(!format!("{error:?}").contains("private-"));
+    }
+    let unused = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let address = unused.local_addr().expect("address");
+    drop(unused);
+    let err = store
+        .import_url("Demo", &format!("http://{address}/private-path?key=demo"))
+        .await
+        .expect_err("connection refused");
+    assert!(!format!("{err:?}").contains("private-path"));
+    assert!(store.list_profiles().await.expect("index").is_empty());
+}

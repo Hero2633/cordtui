@@ -542,24 +542,22 @@ impl FileProfileStore {
         } else {
             client
         };
-        let response = client.get(url).send().await.map_err(|err| {
-            if err.is_timeout() {
-                ProfileStoreError::HttpTimeout {
-                    timeout_ms: HTTP_TIMEOUT.as_millis() as u64,
-                }
-            } else {
-                ProfileStoreError::HttpUnreachable {
-                    message: err.to_string(),
-                }
-            }
-        })?;
-
+        let mut response = client.get(url).send().await.map_err(download_error)?;
         let status = response.status();
+        // 订阅错误页、URL 和附加头参数都可能回显凭据，错误会进入定时任务日志。
+        if !status.is_success() {
+            return Err(ProfileStoreError::HttpStatus {
+                status: status.as_u16(),
+                message: format!("Subscription server returned {status}"),
+            });
+        }
         let content_type = response
             .headers()
             .get(reqwest::header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
-            .map(ToOwned::to_owned);
+            .and_then(|v| v.split(';').next())
+            .filter(|v| v.eq_ignore_ascii_case("text/html"))
+            .map(|_| "text/html");
         let userinfo = response
             .headers()
             .get("subscription-userinfo")
@@ -576,46 +574,30 @@ impl FileProfileStore {
             }
         }
 
-        let bytes = response.bytes().await.map_err(|err| {
-            if err.is_timeout() {
-                ProfileStoreError::HttpTimeout {
-                    timeout_ms: HTTP_TIMEOUT.as_millis() as u64,
-                }
-            } else {
-                ProfileStoreError::HttpUnreachable {
-                    message: err.to_string(),
-                }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(download_error)? {
+            if chunk.len() > MAX_SUBSCRIPTION_BYTES - bytes.len() {
+                return Err(ProfileStoreError::InvalidInput {
+                    message: format!(
+                        "subscription response exceeded {MAX_SUBSCRIPTION_BYTES} byte limit"
+                    ),
+                });
             }
+            bytes.extend_from_slice(&chunk);
+        }
+        let body = String::from_utf8(bytes).map_err(|_| ProfileStoreError::NonYamlResponse {
+            content_type: None,
+            message: "subscription response is not valid UTF-8 text".into(),
         })?;
-
-        if bytes.len() > MAX_SUBSCRIPTION_BYTES {
-            return Err(ProfileStoreError::InvalidInput {
-                message: format!(
-                    "subscription response exceeded {MAX_SUBSCRIPTION_BYTES} byte limit"
-                ),
-            });
-        }
-
-        let body =
-            String::from_utf8(bytes.to_vec()).map_err(|_| ProfileStoreError::NonYamlResponse {
-                content_type: content_type.clone(),
-                message: "subscription response is not valid UTF-8 text".into(),
-            })?;
-
-        if !status.is_success() {
-            let preview: String = body.trim().chars().take(160).collect();
-            let message = if preview.is_empty() {
-                status.to_string()
-            } else {
-                preview
-            };
-            return Err(ProfileStoreError::HttpStatus {
-                status: status.as_u16(),
-                message,
-            });
-        }
-
-        let _ = validate_profile_yaml(&body, content_type.as_deref())?;
+        validate_profile_yaml(&body, content_type).map_err(|err| match err {
+            ProfileStoreError::NonYamlResponse { .. } => ProfileStoreError::NonYamlResponse {
+                content_type: None,
+                message: "Subscription did not return a YAML configuration".into(),
+            },
+            _ => ProfileStoreError::InvalidYaml {
+                message: "Subscription returned invalid YAML".into(),
+            },
+        })?;
         Ok(DownloadedSubscription { body, userinfo })
     }
 
@@ -1265,6 +1247,18 @@ fn validate_profile_name(name: &str) -> Result<String, ProfileStoreError> {
         });
     }
     Ok(trimmed.to_owned())
+}
+
+fn download_error(error: reqwest::Error) -> ProfileStoreError {
+    if error.is_timeout() {
+        ProfileStoreError::HttpTimeout {
+            timeout_ms: HTTP_TIMEOUT.as_millis() as u64,
+        }
+    } else {
+        ProfileStoreError::HttpUnreachable {
+            message: error.without_url().to_string(),
+        }
+    }
 }
 
 fn validate_remote_url(url: &str) -> Result<(), ProfileStoreError> {
