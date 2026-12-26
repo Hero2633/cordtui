@@ -8,12 +8,12 @@ pub mod i18n;
 pub mod input;
 pub mod node_sync;
 pub mod preferences;
+mod redraw;
 pub mod state;
 pub mod theme;
 pub mod views;
 
 use std::io::{self, IsTerminal, Stdout};
-use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Once};
 use std::time::{Duration, Instant};
@@ -34,9 +34,9 @@ use crossterm::terminal::{
 use futures_util::{Stream, StreamExt};
 use ratatui::Terminal;
 use ratatui::backend::{Backend, CrosstermBackend};
+use redraw::Redraw;
 use thiserror::Error;
 use tokio::sync::mpsc;
-use tokio::time::Sleep;
 
 pub use action::{
     Action, BackendEvent, CommandId, CommandSpec, ConfirmAction, DashboardActivityTab,
@@ -54,6 +54,8 @@ pub const RENDER_THROTTLE: Duration = Duration::from_millis(50);
 
 /// 后端回流事件通道容量（有界背压，防止异常洪峰耗尽内存）。
 const BACKEND_EVENT_CHANNEL_CAPACITY: usize = 256;
+const MAX_EVENTS_PER_BATCH: usize = 32;
+const EVENT_BATCH_BUDGET: Duration = Duration::from_millis(2);
 
 static TERMINAL_ACTIVE: AtomicBool = AtomicBool::new(false);
 static MOUSE_CAPTURED: AtomicBool = AtomicBool::new(false);
@@ -248,23 +250,13 @@ where
 
     // 渲染首帧以初始化画面与 HitMap。
     draw_frame(terminal, &mut state, &mut hit_map)?;
-    let mut last_render = Instant::now();
-    let mut dirty = false;
-    let mut render_timer: Option<Pin<Box<Sleep>>> = None;
-
+    let mut frames = Redraw::drawn(Instant::now());
     let mut sigterm = create_sigterm_listener();
 
     while !state.should_quit {
-        // 仅在存在未渲染变更时才激活节流定时器，空闲状态零唤醒。
-        if dirty && render_timer.is_none() {
-            let elapsed = last_render.elapsed();
-            if elapsed >= RENDER_THROTTLE {
-                draw_frame(terminal, &mut state, &mut hit_map)?;
-                last_render = Instant::now();
-                dirty = false;
-            } else {
-                render_timer = Some(Box::pin(tokio::time::sleep(RENDER_THROTTLE - elapsed)));
-            }
+        if frames.due(Instant::now()) {
+            draw_frame(terminal, &mut state, &mut hit_map)?;
+            frames = Redraw::drawn(Instant::now());
         }
 
         tokio::select! {
@@ -282,7 +274,9 @@ where
                             Event::Key(key) => map_key_event(&state, key),
                             Event::Paste(text) if state.is_text_input_active() => Action::Paste(text),
                             Event::Mouse(mouse) if config.mouse_enabled && mouse.kind == crossterm::event::MouseEventKind::Moved => {
-                                dirty |= hit_map.move_pointer(mouse.column, mouse.row);
+                                if hit_map.move_pointer(mouse.column, mouse.row) {
+                                    frames.request(RENDER_THROTTLE);
+                                }
                                 Action::Noop
                             }
                             Event::Mouse(mouse) if config.mouse_enabled => {
@@ -296,12 +290,7 @@ where
                             let effects = state.reduce(action);
                             executor.dispatch_all(effects);
                             // 下一次点击必须基于新页面的命中表，后台事件仍合并绘制。
-                            if !state.should_quit {
-                                draw_frame(terminal, &mut state, &mut hit_map)?;
-                                last_render = Instant::now();
-                                render_timer = None;
-                                dirty = false;
-                            }
+                            frames.request(Duration::ZERO);
                         }
                     }
                     Some(Err(err)) => {
@@ -313,23 +302,26 @@ where
                     }
                 }
             }
-            Some(backend_event) = event_rx.recv() => {
-                let overlay=state.modal.is_some();
-                let effects = state.apply_backend_event(backend_event);
-                executor.dispatch_all(effects);
-                dirty = true;
-                while let Ok(next_ev) = event_rx.try_recv() {
-                    let follow_ups = state.apply_backend_event(next_ev);
-                    executor.dispatch_all(follow_ups);
+            _ = frames.wait() => {}
+            Some(first) = event_rx.recv() => {
+                let started = Instant::now();
+                let overlay = state.modal.as_ref().map(std::mem::discriminant);
+                // 即使有生产者持续补充队列，也要及时回到输入与绘制检查。
+                let batch = std::iter::once(first)
+                    .chain(std::iter::from_fn(|| event_rx.try_recv().ok()))
+                    .take(MAX_EVENTS_PER_BATCH);
+                for event in batch {
+                    if let Some(interval) = state.redraw_interval(&event) {
+                        frames.request(interval);
+                    }
+                    executor.dispatch_all(state.apply_backend_event(event));
+                    if started.elapsed() >= EVENT_BATCH_BUDGET {
+                        break;
+                    }
                 }
-                if overlay!=state.modal.is_some(){hit_map.reset_pointer();}
-            }
-            _ = wait_optional_sleep(&mut render_timer) => {
-                render_timer = None;
-                if dirty {
-                    draw_frame(terminal, &mut state, &mut hit_map)?;
-                    last_render = Instant::now();
-                    dirty = false;
+                if overlay != state.modal.as_ref().map(std::mem::discriminant) {
+                    hit_map.reset_pointer();
+                    frames.request(Duration::ZERO);
                 }
             }
         }
@@ -361,13 +353,6 @@ fn draw_frame<B: Backend>(
         }
     })?;
     Ok(())
-}
-
-async fn wait_optional_sleep(timer: &mut Option<Pin<Box<Sleep>>>) {
-    match timer {
-        Some(sleep) => sleep.as_mut().await,
-        None => std::future::pending::<()>().await,
-    }
 }
 
 #[cfg(unix)]

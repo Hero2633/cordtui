@@ -1419,7 +1419,10 @@ pub enum BackendEvent {
     SystemProxyUpdated(SystemProxyStatus),
     SystemProxyFailed(BackendError),
     TrafficStream(StreamEvent<TrafficSample>),
-    MemoryStream(StreamEvent<MemorySample>),
+    MemoryStream {
+        event: StreamEvent<MemorySample>,
+        app_bytes: u64,
+    },
     ConnectionsStream(StreamEvent<ConnectionSnapshot>),
     LogStream(StreamEvent<LogEntry>),
     DnsStream(StreamEvent<DnsQueryRecord>),

@@ -679,28 +679,6 @@ pub fn redact_source_url(url: &str) -> String {
     truncate_display(trimmed, 28)
 }
 
-/// 在 Linux 上零依赖读取 `/proc/self/statm` 计算 TUI 进程自身常驻内存（RSS 字节）。
-pub fn read_self_rss_bytes() -> u64 {
-    #[cfg(target_os = "linux")]
-    {
-        let Ok(content) = std::fs::read_to_string("/proc/self/statm") else {
-            return 0;
-        };
-        let Some(resident_pages) = content
-            .split_whitespace()
-            .nth(1)
-            .and_then(|v| v.parse::<u64>().ok())
-        else {
-            return 0;
-        };
-        resident_pages.saturating_mul(4096)
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        0
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -142,7 +142,6 @@ impl OverviewState {
             .collect();
         Self {
             show_region_code: config.preferences.show_region_code,
-            app_memory_bytes: theme::read_self_rss_bytes(),
             exit_ip_probing: config.probe_exit_ip,
             service_probes,
             service_probing: config.probe_exit_ip && !config.service_probes.is_empty(),
@@ -367,6 +366,12 @@ impl ConnectionsState {
 
     pub fn apply_snapshot(&mut self, mut next: ConnectionSnapshot, now: Instant) {
         if self.paused {
+            return;
+        }
+        if next == self.snapshot && next.recent_closed.is_empty() {
+            // 下一次有流量时，应以本次采样时间为基准。缺省速率已按 0 排序。
+            self.last_sample_at = Some(now);
+            self.rates.clear();
             return;
         }
         if let Some(prev_time) = self.last_sample_at {
@@ -1295,12 +1300,9 @@ impl AppState {
                     UiLanguage::ZhCn => format!("正在刷新 {title}..."),
                     UiLanguage::EnUs => format!("Refreshing {title}..."),
                 }));
-                if self.active_tab == Tab::Dashboard {
-                    self.overview.app_memory_bytes = theme::read_self_rss_bytes();
-                    if self.probe_exit_ip_enabled {
-                        self.overview.exit_ip_probing = true;
-                        self.overview.service_probing = !self.overview.service_probes.is_empty();
-                    }
+                if self.active_tab == Tab::Dashboard && self.probe_exit_ip_enabled {
+                    self.overview.exit_ip_probing = true;
+                    self.overview.service_probing = !self.overview.service_probes.is_empty();
                 }
                 if self.active_tab == Tab::Dashboard
                     && self.preferences.today
@@ -3913,7 +3915,7 @@ impl AppState {
         effects.push(Effect::ReorderProfiles { ordered_ids });
     }
 
-    /// 消费后台任务与 WebSocket 流事件，更新状态并按需触发后续副作用。
+    /// 消费后台任务与控制面流事件，更新状态并按需触发后续副作用。
     pub fn apply_backend_event(&mut self, event: BackendEvent) -> Vec<Effect> {
         let mut effects = Vec::new();
         let lang = self.language;
@@ -4737,11 +4739,11 @@ impl AppState {
                     }
                 }
             },
-            BackendEvent::MemoryStream(stream_event) => match stream_event {
+            BackendEvent::MemoryStream { event, app_bytes } => match event {
                 StreamEvent::Data(sample) => {
                     self.mark_connected();
                     self.overview.current_memory = sample;
-                    self.overview.app_memory_bytes = theme::read_self_rss_bytes();
+                    self.overview.app_memory_bytes = app_bytes;
                 }
                 StreamEvent::Reconnecting { attempt, reason } => {
                     self.stream_notice = Some(stream_reconnecting_notice(
@@ -4846,10 +4848,12 @@ impl AppState {
             BackendEvent::ProxiesStream(stream_event) => match stream_event {
                 StreamEvent::Data(catalog) => {
                     self.mark_connected();
-                    self.proxies.replace_catalog(
-                        catalog,
-                        self.preferences.proxies.selected_group.as_deref(),
-                    );
+                    if self.proxies.catalog != catalog {
+                        self.proxies.replace_catalog(
+                            catalog,
+                            self.preferences.proxies.selected_group.as_deref(),
+                        );
+                    }
                 }
                 StreamEvent::Reconnecting { .. } => {}
                 StreamEvent::ResyncRequired => {

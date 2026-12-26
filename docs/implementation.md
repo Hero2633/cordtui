@@ -75,6 +75,7 @@
 ```text
 crates/tui/src/
 ├── lib.rs              # run(backend, profiles, sysproxy, config) 公共入口与 TerminalGuard RAII 保护
+├── redraw.rs           # 根据可见状态和最早绘制期限合并后台事件
 ├── state/palette.rs    # 弹窗会话索引、最近五项与按稳定标识定位
 ├── action.rs           # Action（用户意图）、BackendEvent、ModalState 与 COMMAND_SPECS 命令面板定义
 ├── state.rs            # AppState 及 6 大页面子状态（Dashboard/Proxies/Profiles/Requests/Traffic/Tools）
@@ -94,7 +95,7 @@ crates/tui/src/
     └── modals.rs       # 命令面板、帮助浮层、导入/DNS 查询/端口编辑弹窗、二次确认与告警明细弹窗
 ```
 
-- 主循环用 `tokio::select!` 等待终端和后端事件。按键和点击立即绘制并重建命中表，后台消息与悬停按 50 ms 合并。`theme::with_palette` 仅在同步绘制期间绑定色板，返回时恢复原值。
+- 主循环用 `tokio::select!` 等待终端和后端事件。按键和点击立即绘制并重建命中表，后台消息与悬停按 50 ms 合并。每批最多处理 32 件后台消息或用时 2 ms，任一达到即重新检查输入，单条操作不会被中断。弹窗出现或消失立即更新命中表。`theme::with_palette` 仅在同步绘制期间绑定色板，弹层背景预先计算暗色，返回时恢复原值。
 - 进入 TUI 时构造 `TerminalGuard`（开启 `RawMode`、`EnterAlternateScreen`、按配置开启 `EnableMouseCapture`）；`Drop` 与自定义 `panic::set_hook` 共用同一份幂等终端恢复逻辑。
 
 ## 8. 构建、发布与测试策略

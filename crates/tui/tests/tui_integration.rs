@@ -2547,12 +2547,26 @@ async fn route2_daemon_capabilities_unlock_all_six_views_and_on_demand_streams()
     assert_buffer_has_zero_forbidden_chars(&terminal, "Route2/DashboardEn");
     state.reduce(Action::SetLanguage(UiLanguage::ZhCn));
 
+    assert_eq!(backend.active_memory_subscriptions(), 1);
+    backend
+        .push_memory(MemorySample {
+            in_use_bytes: 4096,
+            os_limit_bytes: 8192,
+        })
+        .await;
+    drain_events(&mut state, &executor, &mut rx, 80).await;
+    assert_eq!(state.overview.current_memory.in_use_bytes, 4096);
+    #[cfg(target_os = "linux")]
+    assert!(state.overview.app_memory_bytes > 0);
+
     // 2) Proxies：实时 proxy.watch 推流更新策略组
     let effects = state.reduce(Action::SwitchTab(Tab::Proxies));
     executor.dispatch_all(effects);
     drain_events(&mut state, &executor, &mut rx, 80).await;
     assert_eq!(backend.active_proxies_subscriptions(), 1);
 
+    assert_eq!(backend.active_memory_subscriptions(), 0);
+    assert_eq!(backend.active_traffic_subscriptions(), 1);
     let mut updated_catalog = backend.snapshot().proxies;
     updated_catalog.groups[0].now = Some("JP-01".into());
     backend.push_proxies(updated_catalog).await;
@@ -4227,4 +4241,53 @@ async fn deleting_a_feed_waits_for_impact_and_scroll_does_not_arm_confirmation()
         let result = state.reduce(Action::ModalConfirm);
         assert!(matches!(&result[0],Effect::DeleteProfile{version:Some(v),..} if v=="checked"));
     }
+}
+
+#[tokio::test]
+async fn traffic_burst_retains_samples_and_dispatches_input_while_channel_is_full() {
+    let backend = Arc::new(MockBackend::with_daemon_sample_data());
+    let mut terminal = Terminal::new(TestBackend::new(120, 36)).expect("test terminal");
+    let (tx, mut rx) = mpsc::channel(2);
+    let input = futures_util::stream::poll_fn(move |cx| rx.poll_recv(cx));
+    let send = async {
+        assert!(wait_until(1000, || backend.active_traffic_subscriptions() == 1).await);
+        for i in 0..2048 {
+            if i == 512 {
+                tx.send(Ok(Event::Key(key(KeyCode::Char('6')))))
+                    .await
+                    .unwrap();
+            }
+            backend
+                .push_traffic(TrafficSample {
+                    up_bytes_per_sec: 1,
+                    down_bytes_per_sec: 2,
+                })
+                .await;
+        }
+        assert!(wait_until(1000, || backend.active_memory_subscriptions() == 0).await);
+        // 追加超过两级通道总容量的零值，确保全部非零样本已被消费。
+        for _ in 0..512 {
+            backend.push_traffic(TrafficSample::default()).await;
+        }
+        tx.send(Ok(Event::Key(key(KeyCode::Char('q')))))
+            .await
+            .unwrap();
+    };
+    let run = run_with_events(
+        &mut terminal,
+        backend.clone(),
+        None,
+        None,
+        TuiConfig {
+            probe_exit_ip: false,
+            ..TuiConfig::default()
+        },
+        input,
+    );
+    let (state, ()) = tokio::join!(run, send);
+    let state = state.expect("event loop");
+    assert_eq!(state.active_tab, Tab::Tools);
+    assert_eq!(state.overview.session_upload_total, 2048);
+    assert_eq!(state.overview.session_download_total, 4096);
+    assert!(wait_until(500, || backend.active_traffic_subscriptions() == 0).await);
 }

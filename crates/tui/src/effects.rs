@@ -120,7 +120,7 @@ impl EffectExecutor {
         self
     }
 
-    /// 启动常驻核心流（`/traffic` 与 `/memory`），供侧边栏与 Dashboard/Traffic 实时展示。
+    /// 常驻配置通知与流量流，切页期间仍保留趋势和累计值。
     pub fn start_core_streams(&self) {
         let mut guard = self.streams.lock().unwrap_or_else(|e| e.into_inner());
         if guard.changes.is_none() {
@@ -128,9 +128,6 @@ impl EffectExecutor {
         }
         if guard.traffic.is_none() {
             guard.traffic = Some(self.spawn_traffic_stream());
-        }
-        if guard.memory.is_none() {
-            guard.memory = Some(self.spawn_memory_stream());
         }
     }
 
@@ -1220,6 +1217,7 @@ impl EffectExecutor {
     }
 
     /// 严格按需管理全部可选流订阅（全部基于 `BackendCapabilities` 门控，切离页面立即取消）：
+    /// - `memory`：仅在仪表盘订阅内核用量与采样本进程 RSS；
     /// - `connections`：在仪表盘与请求页共享同一订阅；
     /// - `dns`：仅在 `Tab::Requests` 且 `supports_dns_watch` 时保持活跃；
     /// - `proxies`：仅在 `Tab::Proxies` 或 `Tab::Dashboard` 且 `supports_incremental_streams` 时保持活跃；
@@ -1228,6 +1226,14 @@ impl EffectExecutor {
     fn sync_on_demand_streams(&self, tab: Tab, tools_subpage: ToolsSubpage, log_level: LogLevel) {
         let caps = self.backend.capabilities();
         let mut guard = self.streams.lock().unwrap_or_else(|e| e.into_inner());
+
+        if tab == Tab::Dashboard {
+            if guard.memory.is_none() {
+                guard.memory = Some(self.spawn_memory_stream());
+            }
+        } else if let Some(stream) = guard.memory.take() {
+            stream.stop_now();
+        }
 
         if matches!(tab, Tab::Dashboard | Tab::Requests) {
             if guard.connections.is_none() {
@@ -1688,14 +1694,19 @@ impl EffectExecutor {
                 res = backend.subscribe_memory() => match res {
                     Ok(sub) => sub,
                     Err(err) => {
-                        let _ = tx.send(BackendEvent::MemoryStream(StreamEvent::Closed {
-                            error: Some(err.to_string()),
-                        })).await;
+                        let _ = tx.send(BackendEvent::MemoryStream {
+                            event: StreamEvent::Closed { error: Some(err.to_string()) },
+                            app_bytes: 0,
+                        }).await;
                         return;
                     }
                 }
             };
-            forward_stream(sub, stop_clone, tx, BackendEvent::MemoryStream).await;
+            forward_stream(sub, stop_clone, tx, |event| BackendEvent::MemoryStream {
+                event,
+                app_bytes: read_self_rss_bytes(),
+            })
+            .await;
         });
         ActiveStream { stop, handle }
     }
@@ -1834,6 +1845,25 @@ impl Drop for EffectExecutor {
     }
 }
 
+// 内核已经按 KiB 报告常驻内存。不能假定 ARM64 与 x86_64 的页大小都是 4 KiB。
+fn read_self_rss_bytes() -> u64 {
+    std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|s| parse_rss_bytes(&s))
+        .unwrap_or_default()
+}
+
+fn parse_rss_bytes(status: &str) -> Option<u64> {
+    status.lines().find_map(|line| {
+        line.strip_prefix("VmRSS:")?
+            .split_whitespace()
+            .next()?
+            .parse::<u64>()
+            .ok()?
+            .checked_mul(1024)
+    })
+}
+
 async fn forward_stream<T, F>(
     mut sub: StreamSubscription<T>,
     stop: CancellationToken,
@@ -1962,4 +1992,17 @@ pub fn export_logs_to_file_safe(
         std::fs::hard_link(&tmp_path, path).map_err(|err| format!("failed to publish logs: {err}"));
     let _ = std::fs::remove_file(&tmp_path);
     result
+}
+
+#[cfg(test)]
+mod memory_tests {
+    #[test]
+    fn proc_status_reports_rss_in_kibibytes() {
+        assert_eq!(
+            super::parse_rss_bytes("VmSize: 24000 kB\nVmRSS:\t 8372 kB\n"),
+            Some(8372 * 1024)
+        );
+        assert_eq!(super::parse_rss_bytes("VmSize: 1 kB"), None);
+        assert_eq!(super::parse_rss_bytes("VmRSS: invalid"), None);
+    }
 }
