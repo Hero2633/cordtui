@@ -288,13 +288,14 @@ fn configuration_edits_and_in_flight_writes_survive_attempted_upgrade() {
 fn only_an_exact_verified_combination_can_add_the_core_to_upgrade_all() {
     let mut s = about(UiLanguage::EnUs);
     s.core_version.version = "0.1.0".into();
-    let daemon = s.runtime_info.as_mut().unwrap();
-    daemon.daemon_version = Some("0.1.2".into());
+    s.runtime_info.as_mut().unwrap().daemon_version = Some("0.1.3".into());
     s.release_checks = [Check::default(), release("v0.1.1+3")];
     s.reduce(Action::RequestUpgrade(UpgradeScope::All));
-    if cfg!(target_arch = "x86_64") {
+    if cfg!(any(target_arch = "x86_64", target_arch = "aarch64")) {
         assert_eq!(pending(&s).core.as_deref(), Some("v0.1.1+3"));
         press(&mut s, KeyCode::Esc);
+    } else {
+        assert!(s.modal.is_none());
     }
     s.release_checks[1] = release("v0.1.1+4");
     s.reduce(Action::RequestUpgrade(UpgradeScope::All));

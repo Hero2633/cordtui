@@ -26,12 +26,26 @@ struct Combination {
 }
 
 // 每条记录须在 docs/compatibility.md 中列出同架构、同版本的验证范围。
-const MATRIX: &[Combination] = &[Combination {
-    client: "0.1.2",
-    kernel: "v0.1.1+3",
-    arch: "x86_64",
-    result: Compatibility::Verified,
-}];
+const MATRIX: &[Combination] = &[
+    Combination {
+        client: "0.1.2",
+        kernel: "v0.1.1+3",
+        arch: "x86_64",
+        result: Compatibility::Verified,
+    },
+    Combination {
+        client: "0.1.3",
+        kernel: "v0.1.1+3",
+        arch: "x86_64",
+        result: Compatibility::Verified,
+    },
+    Combination {
+        client: "0.1.3",
+        kernel: "v0.1.1+3",
+        arch: "aarch64",
+        result: Compatibility::Verified,
+    },
+];
 
 pub fn lookup(client: &str, kernel: &str, arch: &str) -> Compatibility {
     find(MATRIX, client, kernel, arch)
@@ -61,7 +75,14 @@ mod tests {
             lookup("v0.1.2", "0.1.1%2B3", "x86_64"),
             Compatibility::Verified
         );
+        for arch in ["x86_64", "aarch64"] {
+            assert_eq!(lookup("0.1.3", "v0.1.1+3", arch), Compatibility::Verified);
+        }
         for (app, core, arch) in [
+            ("0.1.2", "0.1.1+3", "aarch64"),
+            ("0.1.3", "0.1.1+2", "x86_64"),
+            ("0.1.3", "0.1.1+4", "aarch64"),
+            ("0.1.3", "0.1.1+3", "riscv64"),
             ("0.1.2", "0.1.1+4", "x86_64"),
             ("0.1.2", "0.1.1", "x86_64"),
             ("0.1.2", "0.1.1+3", "riscv64"),
