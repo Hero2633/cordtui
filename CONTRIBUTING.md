@@ -56,6 +56,8 @@ git diff --cached --check
 
 ## 发布维护
 
+上游同步按[兼容性矩阵](docs/compatibility.md)执行。先运行 `python3 -B scripts/compat/test_check.py` 验证失败路径，再用候选包运行正式版契约和本机回环测试。只采用同版本、同架构的完整证据。
+
 发布前核对工作区版本、`Cargo.lock`、中英文安装示例与 [CHANGELOG](CHANGELOG.md)。确认主线 CI 通过、目标标签不存在，再从核验过的提交创建带注释的版本标签。保留已有发布标签和资产。
 
 [Release 工作流](.github/workflows/release.yml)由 `v*.*.*` 标签触发。`cargo zigbuild` 构建 x86-64 与 ARM64 各自的 GNU 和 musl 包。每个归档包含 `cordtui`、`cordd`、`LICENSE` 和 `THIRD_PARTY_NOTICES.md`，另有一份 `SHA256SUMS`。

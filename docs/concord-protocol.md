@@ -9,6 +9,8 @@
 
 原生接口依据 [Concord `7305c410`](https://github.com/concord-net/concord/tree/7305c410cbba7d09e75aef7f9e74c8cf85f375c3) 和[本地 schema 夹具](../crates/concord-ipc/tests/fixtures/concord_api_schema.json)核对。下文的 `v0.1.1+3` 指 Concord 的兼容版本。更新上游基线时应同步夹具、来源声明和契约测试，并检查旧版回包是否仍可解析。
 
+定期核对的正式标签、平台和转发范围见[兼容性矩阵](compatibility.md)。契约测试可用 `CORDTUI_CONTRACT_SCHEMA` 指定临时上游定义，不设置时固定使用仓库夹具。
+
 ## Concord 原生 IPC
 
 ### 1. 进程启动与反向连接

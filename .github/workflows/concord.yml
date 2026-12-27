@@ -1,0 +1,48 @@
+name: Concord compatibility
+
+on:
+  schedule:
+    - cron: '23 4 * * *'
+  workflow_dispatch:
+  push:
+    branches: [main, feat/v0.1.3-upgrade]
+    paths:
+      - .github/workflows/concord.yml
+      - scripts/compat/**
+      - crates/concord-ipc/tests/contract.rs
+      - Cargo.toml
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: 'false'
+      - name: Build paired programs and test the repository baseline
+        run: |
+          cargo build --locked -p cordtui-app -p cordtui-cordd
+          cargo test --locked -p cordtui-concord-ipc --test contract
+          python3 -B scripts/compat/test_check.py
+      - name: Verify the latest official Concord release
+        run: python3 -B scripts/compat/check.py --bin-dir target/debug --report compatibility.json
+      - name: Preserve only sanitized compatibility evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: compatibility-${{ matrix.runner }}
+          path: compatibility.json
+          if-no-files-found: warn
+          retention-days: 30

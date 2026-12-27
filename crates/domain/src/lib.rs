@@ -3,6 +3,7 @@
 
 pub mod backend;
 pub mod backup;
+pub mod compatibility;
 pub mod config_override;
 pub mod daemon_proto;
 pub mod error;

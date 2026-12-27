@@ -13,6 +13,7 @@
 | 在脚本中管理配置、查询状态、设置代理 | [命令行、环境变量与路径](cli.md) |
 | 从多个订阅更新本地 YAML 的节点 | [同步步骤](user-guide.md#node-sync) · [图示与示例](design/node-sync.md) |
 | 备份、升级、核对恢复结果 | [升级与恢复](user-guide.md#upgrade) · [持久化矩阵](persistence.md) |
+| 核实最新正式内核以及已验证的组合 | [兼容性矩阵](compatibility.md) |
 | 处理连接失败、保存超时和外部集合加载问题 | [故障排查](user-guide.md#troubleshooting) |
 
 ## 开发与维护

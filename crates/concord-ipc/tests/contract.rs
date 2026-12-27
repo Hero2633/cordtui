@@ -24,6 +24,10 @@ use cordtui_concord_ipc::{
 use serde_json::Value;
 
 fn load_schema() -> Value {
+    if let Some(path) = std::env::var_os("CORDTUI_CONTRACT_SCHEMA") {
+        let bytes = std::fs::read(path).expect("read pinned release schema");
+        return serde_json::from_slice(&bytes).expect("release schema must be valid JSON");
+    }
     let raw = include_str!("fixtures/concord_api_schema.json");
     serde_json::from_str(raw).expect("upstream schema/api.json fixture must be valid JSON")
 }

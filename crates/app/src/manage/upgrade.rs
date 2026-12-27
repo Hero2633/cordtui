@@ -585,6 +585,18 @@ pub(super) fn run_upgrade(
                 "build unverified, specify --concord-version to select a build"
             };
             summary.push(format!("concord: skipped ({reason})"));
+        } else if args.concord_version.is_none()
+            && concord_repo == DEFAULT_CONCORD_REPO
+            && cordtui_domain::compatibility::lookup(
+                new_daemon.as_deref().unwrap_or(&ctx.cordtui_version),
+                &release.tag,
+                arch,
+            ) != cordtui_domain::compatibility::Compatibility::Verified
+        {
+            summary.push(format!(
+                "concord: skipped ({} has no verified compatible combination for {arch})",
+                release.tag
+            ));
         } else {
             new_core = Some(prepare_core(
                 ctx,
