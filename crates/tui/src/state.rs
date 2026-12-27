@@ -1226,6 +1226,7 @@ impl AppState {
                 | Action::SelectBackupExportField(_)
                 | Action::SelectBackupRestoreField(_)
                 | Action::ToggleBackupScope(_)
+                | Action::SetRestoreStrategy(_)
                 | Action::ToggleRestoreStrategy
                 | Action::EditYaml(_)
                 | Action::CycleProfileAutoUpdate
@@ -3228,6 +3229,20 @@ impl AppState {
                 }
             }
             Action::ToggleBackupScope(target) => {
+                let index = match target {
+                    BackupScopeTarget::Profiles => 1,
+                    BackupScopeTarget::Overrides => 2,
+                    BackupScopeTarget::DaemonSettings => 3,
+                };
+                match &mut self.modal {
+                    Some(ModalState::BackupExport { focus, .. }) => {
+                        *focus = BackupExportField::ALL[index]
+                    }
+                    Some(ModalState::BackupRestore { focus, .. }) => {
+                        *focus = BackupRestoreField::ALL[index]
+                    }
+                    _ => {}
+                }
                 let scope_opt = match &mut self.modal {
                     Some(ModalState::BackupExport { scope, error, .. })
                     | Some(ModalState::BackupRestore { scope, error, .. }) => {
@@ -3248,9 +3263,13 @@ impl AppState {
             }
             Action::SetRestoreStrategy(next_strategy) => {
                 if let Some(ModalState::BackupRestore {
-                    strategy, error, ..
+                    strategy,
+                    error,
+                    focus,
+                    ..
                 }) = &mut self.modal
                 {
+                    *focus = BackupRestoreField::Strategy;
                     *strategy = next_strategy;
                     *error = None;
                 }
@@ -7862,7 +7881,12 @@ impl AppState {
                 let trimmed_name = name.trim();
                 let trimmed_source = source.trim();
                 if trimmed_name.is_empty() || trimmed_source.is_empty() {
-                    if let Some(ModalState::ImportProfile { error, .. }) = &mut self.modal {
+                    if let Some(ModalState::ImportProfile { error, focus, .. }) = &mut self.modal {
+                        *focus = if trimmed_name.is_empty() {
+                            ImportField::Name
+                        } else {
+                            ImportField::Source
+                        };
                         *error = Some(
                             t(
                                 lang,
@@ -7903,8 +7927,9 @@ impl AppState {
             } => {
                 let trimmed_domain = domain.trim();
                 let trimmed_type = record_type.trim();
-                if trimmed_domain.is_empty() {
-                    if let Some(ModalState::DnsQuery { error, .. }) = &mut self.modal {
+                if trimmed_domain.is_empty() || trimmed_domain.contains(['/', ' ']) {
+                    if let Some(ModalState::DnsQuery { error, focus, .. }) = &mut self.modal {
+                        *focus = DnsQueryField::Domain;
                         *error = Some(
                             t(lang, "请输入要查询的域名", "Please enter a domain name").into(),
                         );

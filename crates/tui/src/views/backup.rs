@@ -12,9 +12,7 @@ use crate::hit_map::{HitMap, MouseTarget};
 use crate::i18n::t;
 use crate::state::{AppState, StatusTone};
 use crate::theme::{self, icons};
-use crate::views::modals::{
-    centered_rect, render_cancel_confirm_buttons, render_input_box, render_modal_shell,
-};
+use crate::views::modals::{render_cancel_confirm_buttons, render_input_box, render_modal_shell};
 
 /// 渲染 `Tools -> 备份与恢复` 主视图：保留原有路径/自动更新间隔/快捷按钮，下方提供本地备份导出与恢复入口。
 pub fn render_backup(frame: &mut Frame<'_>, area: Rect, state: &AppState, hit_map: &mut HitMap) {
@@ -252,7 +250,7 @@ pub fn render_export_modal(
     lang: UiLanguage,
     hit_map: &mut HitMap,
 ) {
-    let popup = centered_rect(full_area, 72, 16);
+    let popup = super::modals::form_rect(full_area, 17);
     let inner = render_modal_shell(
         frame,
         popup,
@@ -271,9 +269,9 @@ pub fn render_export_modal(
             Constraint::Length(1), // 路径输入框
             Constraint::Length(1), // 空行
             Constraint::Length(1), // 范围标题
-            Constraint::Length(1), // 复选框 profiles
-            Constraint::Length(1), // 复选框 overrides
-            Constraint::Length(1), // 复选框 daemon_settings
+            Constraint::Length(2), // 复选框 profiles
+            Constraint::Length(2), // 复选框 overrides
+            Constraint::Length(2), // 复选框 daemon_settings
             Constraint::Min(1),    // 错误/提示
             Constraint::Length(1), // 底部按钮
         ])
@@ -283,8 +281,8 @@ pub fn render_export_modal(
         Paragraph::new(Span::styled(
             t(
                 lang,
-                "归档输出路径（Tab 切换字段，Space 勾选范围，将写入 0600 私有文件）",
-                "Archive Output Path (Tab to switch, Space to toggle, written with mode 0600)",
+                "归档输出路径（文件权限 0600）",
+                "Output path (private file, mode 0600)",
             ),
             theme::secondary_text_style(),
         ))
@@ -385,7 +383,7 @@ pub fn render_restore_modal(
     lang: UiLanguage,
     hit_map: &mut HitMap,
 ) {
-    let popup = centered_rect(full_area, 76, 22);
+    let popup = super::modals::form_rect(full_area, 22);
     let inner = render_modal_shell(
         frame,
         popup,
@@ -400,17 +398,17 @@ pub fn render_restore_modal(
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(1), // 路径标题
-            Constraint::Length(1), // 路径输入框 + 校验按钮
-            Constraint::Length(1), // 空行
-            Constraint::Length(1), // 范围标题
-            Constraint::Length(1), // profiles
-            Constraint::Length(1), // overrides
-            Constraint::Length(1), // settings
-            Constraint::Length(1), // 策略行
-            Constraint::Length(1), // 空行
-            Constraint::Min(3),    // 校验摘要或错误
-            Constraint::Length(1), // 底部按钮
+            Constraint::Length(1),                                      // 路径标题
+            Constraint::Length(1),                                      // 路径输入框 + 校验按钮
+            Constraint::Length(1),                                      // 空行
+            Constraint::Length(1),                                      // 范围标题
+            Constraint::Length(2),                                      // profiles
+            Constraint::Length(2),                                      // overrides
+            Constraint::Length(if inner.height >= 16 { 2 } else { 1 }), // settings
+            Constraint::Length(1),                                      // 策略行
+            Constraint::Length(1),                                      // 空行
+            Constraint::Min(3),                                         // 校验摘要或错误
+            Constraint::Length(1),                                      // 底部按钮
         ])
         .split(inner);
 
@@ -418,8 +416,8 @@ pub fn render_restore_modal(
         Paragraph::new(Span::styled(
             t(
                 lang,
-                "归档文件路径（先校验 SHA-256 与路径安全，再执行可回滚原子恢复）",
-                "Archive Path (SHA-256 & path checks run before atomic rollback-safe restore)",
+                "归档路径（校验 SHA-256 与路径安全）",
+                "Archive path (SHA-256 and path checks)",
             ),
             theme::secondary_text_style(),
         ))
@@ -529,15 +527,18 @@ pub fn render_restore_modal(
     sx = sx.saturating_add(strat_lbl_w).saturating_add(1);
 
     for (opt, text) in [
-        (RestoreStrategy::Replace, t(lang, "覆盖 Replace", "Replace")),
-        (RestoreStrategy::Merge, t(lang, "合并 Merge", "Merge")),
+        (RestoreStrategy::Replace, t(lang, "覆盖", "Replace")),
+        (RestoreStrategy::Merge, t(lang, "合并", "Merge")),
     ] {
-        let pill = format!("[ {text} ]");
+        let pill = format!("[{} {text} ]", if strategy == opt { "*" } else { " " });
         let w = (theme::display_width(&pill) as u16).min(max_sx.saturating_sub(sx));
         if w == 0 {
             break;
         }
-        let st = if strategy == opt {
+        let st = if strategy == opt
+            && focus == BackupRestoreField::Strategy
+            && hit_map.form_focus == crate::action::FormFocus::Field
+        {
             theme::pill_accent_style()
         } else {
             theme::pill_subtle_style()
@@ -623,8 +624,8 @@ pub fn render_restore_modal(
             Paragraph::new(Span::styled(
                 t(
                     lang,
-                    "  提示: 建议先点击 [ 校验归档 ] 预览内容；直接点击 [ 恢复 ] 也会先执行完整校验。",
-                    "  Tip: Click [ Inspect ] to preview first; [ Restore ] also validates everything before writing.",
+                    "先校验归档，再确认恢复。修改路径后需要重新校验。",
+                    "Inspect before restoring. Changing the path requires a new check.",
                 ),
                 theme::muted_style(),
             ))
@@ -658,6 +659,7 @@ fn render_scope_checkbox(
     target: BackupScopeTarget,
     hit_map: &mut HitMap,
 ) {
+    let rect = super::row(rect, 0);
     let mark = if checked { "[x]" } else { "[ ]" };
     let bg = if focused {
         theme::colors().bg_active_tint
@@ -666,7 +668,7 @@ fn render_scope_checkbox(
     };
     let line = Line::from(vec![
         Span::styled(
-            format!(" {mark} "),
+            format!("{}{mark} ", if focused { ">" } else { " " }),
             Style::default()
                 .fg(if checked {
                     theme::colors().accent

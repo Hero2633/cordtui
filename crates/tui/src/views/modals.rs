@@ -962,19 +962,11 @@ fn render_import_modal(
     lang: UiLanguage,
     hit_map: &mut HitMap,
 ) {
-    let popup = form_rect(full_area, if error.is_some() { 12 } else { 10 });
+    let popup = form_rect(full_area, 13);
     let title = if prefer_local_file {
-        t(
-            lang,
-            "导入本地配置文件 (YAML 路径)",
-            "Import Local YAML File",
-        )
+        t(lang, "导入本地配置", "Import Local YAML File")
     } else {
-        t(
-            lang,
-            "导入订阅 (远程 URL 或本地 YAML 路径)",
-            "Import Profile (URL or Local YAML Path)",
-        )
+        t(lang, "导入订阅", "Import subscription")
     };
     let inner = render_modal_shell(frame, popup, title, theme::colors().accent, hit_map);
     if inner.height < 6 || inner.width < 14 {
@@ -996,23 +988,20 @@ fn render_import_modal(
 
     frame.render_widget(
         Paragraph::new(Span::styled(
-            t(
-                lang,
-                "配置名称 (Tab 切换字段)",
-                "Profile Name (Tab to switch)",
-            ),
+            t(lang, "配置名称", "Profile name"),
             theme::secondary_text_style(),
         ))
         .style(theme::modal_style()),
         chunks[0],
     );
-    render_input_box(
+    input_with_hint(
         frame,
         chunks[1],
         name,
         focus == ImportField::Name,
         MouseTarget::ImportNameInput,
         hit_map,
+        t(lang, "例如 工作", "e.g. Work"),
     );
 
     let source_label = if prefer_local_file {
@@ -1029,13 +1018,18 @@ fn render_import_modal(
             .style(theme::modal_style()),
         chunks[3],
     );
-    render_input_box(
+    input_with_hint(
         frame,
         chunks[4],
         source,
         focus == ImportField::Source,
         MouseTarget::ImportSourceInput,
         hit_map,
+        if prefer_local_file {
+            "config.yaml"
+        } else {
+            "https://example.com/config.yaml"
+        },
     );
 
     if let Some(err) = error {
@@ -1044,6 +1038,24 @@ fn render_import_modal(
                 .style(theme::modal_style())
                 .wrap(Wrap { trim: false }),
             chunks[5],
+        );
+    } else {
+        let help = if focus == ImportField::Name {
+            t(
+                lang,
+                "输入名称，Tab 切换到来源",
+                "Enter a name. Tab moves to the source.",
+            )
+        } else {
+            t(
+                lang,
+                "使用 HTTP、HTTPS 或本地 YAML 文件路径",
+                "HTTP, HTTPS or local YAML file path",
+            )
+        };
+        frame.render_widget(
+            Paragraph::new(help).style(theme::secondary_text_style()),
+            super::row(chunks[5], 1),
         );
     }
 
@@ -1068,7 +1080,7 @@ fn render_dns_query_modal(
     lang: UiLanguage,
     hit_map: &mut HitMap,
 ) {
-    let popup = form_rect(full_area, if error.is_some() { 12 } else { 10 });
+    let popup = form_rect(full_area, 13);
     let inner = render_modal_shell(
         frame,
         popup,
@@ -1095,44 +1107,38 @@ fn render_dns_query_modal(
 
     frame.render_widget(
         Paragraph::new(Span::styled(
-            t(
-                lang,
-                "目标域名 (例如 example.com，Tab 切换字段)",
-                "Domain (e.g. example.com, Tab to switch)",
-            ),
+            t(lang, "目标域名", "Domain"),
             theme::secondary_text_style(),
         ))
         .style(theme::modal_style()),
         chunks[0],
     );
-    render_input_box(
+    input_with_hint(
         frame,
         chunks[1],
         domain,
         focus == DnsQueryField::Domain,
         MouseTarget::DnsQueryInput(DnsQueryField::Domain),
         hit_map,
+        "example.com",
     );
 
     frame.render_widget(
         Paragraph::new(Span::styled(
-            t(
-                lang,
-                "记录类型 (A / AAAA / CNAME / TXT)",
-                "Record Type (A / AAAA / CNAME / TXT)",
-            ),
+            t(lang, "记录类型", "Record type"),
             theme::secondary_text_style(),
         ))
         .style(theme::modal_style()),
         chunks[3],
     );
-    render_input_box(
+    input_with_hint(
         frame,
         chunks[4],
         record_type,
         focus == DnsQueryField::RecordType,
         MouseTarget::DnsQueryInput(DnsQueryField::RecordType),
         hit_map,
+        "A",
     );
 
     if let Some(err) = error {
@@ -1141,6 +1147,24 @@ fn render_dns_query_modal(
                 .style(theme::modal_style())
                 .wrap(Wrap { trim: false }),
             chunks[5],
+        );
+    } else {
+        let help = if focus == DnsQueryField::Domain {
+            t(
+                lang,
+                "只输入域名，无需协议和路径",
+                "Enter a domain without scheme or path.",
+            )
+        } else {
+            t(
+                lang,
+                "例如 A、AAAA、CNAME、TXT，留空查询 A",
+                "A, AAAA, CNAME or TXT. Blank defaults to A.",
+            )
+        };
+        frame.render_widget(
+            Paragraph::new(help).style(theme::secondary_text_style()),
+            super::row(chunks[5], 1),
         );
     }
 

@@ -28,3 +28,16 @@
 ## UX-4 配置编辑
 
 从配置页按 e，直接异步读取全局设置，未加载、读取失败和关闭分别提示。校验覆盖空名称、错误地址、0、1、43200、43201 分钟，错误定位且保留草稿。核对全局秒数、分钟换算、单独间隔和显式禁用。80×24 到 160×45 的样例使用 21 行，60×20 减少留白。长错误按 PgUp/PgDn 分页。已有私钥清除经确认才提交。
+
+## UX-5 弹窗清单
+
+| 弹窗状态 | 操作和适用范围 |
+| --- | --- |
+| EditPort、EditUpdateInterval、MitmExportCa、MitmEditHostname、MitmRunScript、ExportProfile、TailnetEditField、GeoUrlEdit、LogExport、EditConfigOverride | 单字段输入、取消、确认。保留单位、掩码与原校验 |
+| ImportProfile、DnsQuery、EditProfile | 上下或 Tab 切字段，Shift+Tab 反向。点击输入框，Enter 快速提交 |
+| BackupExport、BackupRestore | 路径、校验、范围、策略及取消与提交。修改路径后重新检查，恢复前二次确认 |
+| EditOverridesYaml、Confirm | 点击定位，Enter 换行，Ctrl+S 保存。放弃修改、覆盖前默认取消，Esc 回草稿 |
+| NodeSync、CommandPalette、ProxyGroupPicker、TrafficRankDetail | 保留步骤、过滤、分类、列表选择、别名与上游选择、返回操作。命令分类沿用 Tab |
+| Help、ProfilePreview、TailnetPeerDetail、TailnetLoginUrl、TrafficItemDetail、RuleSetPreview、LogDetail、ValidationWarnings、MemoryDetail、ProfileDetail、ServiceStatusDetail、LoadingProfile | 详情、告警及等待状态沿用原有关闭、滚动和专用操作，无表单提交循环 |
+
+用工作区的表单回执、配置覆写、节点同步与集成用例复核。断连或超时应先核对结果。关闭窗口不会撤回已发请求。
