@@ -1,12 +1,12 @@
 # cordtui v0.1.3 正式版实施方案
 
-**状态**　方案已确认，实施与验收进度见[路线图](roadmap.md#version-management)。
+**状态**　[UP-1 至 UP-5](roadmap.md#version-management)已完成，候选版升级和故障恢复通过验收。正式包与校验清单见[发行页](https://github.com/Hero2633/cordtui/releases)。
 
 **基线**　[cordtui v0.1.2](https://github.com/Hero2633/cordtui/releases/tag/v0.1.2) · [Concord v0.1.1+3](https://github.com/concord-net/concord/releases/tag/v0.1.1%2B3)
 
 **主题**　版本管理、上游兼容性验证与升级恢复
 
-本文描述 v0.1.3 的目标行为。已发布版本的操作见[用户指南](user-guide.md#upgrade)和 [CLI 参考](cli.md#程序管理)。
+本文记录 v0.1.3 的设计、实现和验收范围。操作步骤见[用户指南](user-guide.md#upgrade)和 [CLI 参考](cli.md#程序管理)。
 
 ## 1. 用户要解决的问题
 
@@ -19,7 +19,7 @@
 
 两者独立发布。上游兼容的修复版可直接更新内核。若上游协议变化影响已有功能，先完成适配并验证，再推荐对应组合。新增上游功能另行评估，本版不要求完整复刻所有新增接口。
 
-## 2. 基线与缺口
+## 2. v0.1.2 开发基线与当时的缺口
 
 - 现有 CLI 已支持单独升级、全部升级、指定版本、演练和跳过重启。当前按组件顺序替换，可能重启两次，第二步失败时缺少整批回退。
 - 关于页已显示内核版本，手动检查目前只查询 cordtui。需补充运行中守护进程的版本，兼容不返回版本的旧守护进程。
@@ -116,7 +116,7 @@ Concord       v0.1.1+3       v0.1.1+3        已是最新
 | --- | --- | --- |
 | UP-1 | [版本查询与解析](../crates/app/src/manage.rs)、[运行信息](../crates/domain/src/model.rs)、[守护进程](../crates/cordd/src/hub.rs) | 先覆盖带构建号、同版本误报及新旧守护进程互通，再接入[偏好持久化](../crates/app/src/config.rs) |
 | UP-2 | [升级入口](../crates/app/src/cli.rs)、[安装脚本](../scripts/install.sh)、[升级集成测试](../crates/app/tests/manage_integration.rs) | 用本地模拟发布源和隔离目录注入故障，验证程序、符号链接、依赖库及服务状态能恢复 |
-| UP-3 | [协议契约](../crates/concord-ipc/tests/contract.rs)、[版本兼容策略](concord-protocol.md)、[CI](../.github/workflows/ci.yml) | 分别测试已知基线和上游正式版，保留两者的差异证据 |
+| UP-3 | [协议契约](../crates/concord-ipc/tests/contract.rs)、[版本兼容策略](concord-protocol.md)、[定期验证](../.github/workflows/concord.yml) | 分别测试已知基线和上游正式版，保留两者的差异证据 |
 | UP-4 | [关于页](../crates/tui/src/views/tools.rs)、[动作](../crates/tui/src/action.rs)、[输入](../crates/tui/src/input.rs)、[状态](../crates/tui/src/state.rs)、[后台任务](../crates/tui/src/effects.rs) | 遵守[终端验收方法](design/acceptance.md)，由应用层执行本机管理命令 |
 | UP-5 | [持久化矩阵](persistence.md)、[原位升级记录](design/vm-checks.md)、[发布维护](../CONTRIBUTING.md#发布维护) | 记录候选提交、安装包、版本、校验、服务状态、数据比对、转发和回退结果。明确区分旧升级器和新升级器的验证范围 |
 
@@ -134,11 +134,23 @@ Concord       v0.1.1+3       v0.1.1+3        已是最新
 
 ### UP-3 验收记录
 
-[定期验证与兼容性矩阵](compatibility.md)记录基线、固定的上游提交、平台、程序版本、复验命令和失败判定。已用 v0.1.2 正式程序完成 x86-64 实测，未验证的平台保留待验证。v0.1.3 组合须在候选包阶段单独记录。
+[定期验证与兼容性矩阵](compatibility.md)记录基线、固定的上游提交、平台、程序版本、复验命令和失败判定。v0.1.2 正式程序完成 x86-64 实测。v0.1.3 使用 x86-64 和 ARM64 候选包分别验证，未验证的平台保留待验证。
 
 ### UP-4 验收记录
 
 [关于页与升级确认](design/updates.md)记录双语七尺寸、键鼠、命令面板、三个色彩模式、受控授权失败、终端恢复和性能。关于页只传递版本目标，应用层在还原终端后执行系统命令。真实配套升级与重启故障按 UP-5 单独验收。
+
+### UP-5 验收记录
+
+[升级实测](design/vm-checks.md#upgrade-013)记录旧升级器首次更新、新升级器单独或组合安装、同版跳过、配套修复、延后生效、停服保留和故障恢复。11 个隔离场景使用候选提交 `4ad7020` 的归档。服务恢复、配置快照、来源、选择、TUN 以及受控 HTTP 和 SOCKS5 均已复核。虚拟机原业务环境保持不变。
+
+| 任务 | 开发分支提交与检查 |
+| --- | --- |
+| UP-1 | [f18a36b](https://github.com/Hero2633/cordtui/actions/runs/52050616695) |
+| UP-2 | [dcddad4](https://github.com/Hero2633/cordtui/actions/runs/52051884909) |
+| UP-3 | [9672a86](https://github.com/Hero2633/cordtui/actions/runs/52052248451) · [上游验证](https://github.com/Hero2633/cordtui/actions/runs/52052248550) |
+| UP-4 | [9d85591](https://github.com/Hero2633/cordtui/actions/runs/52054271095) |
+| UP-5 候选 | [4ad7020](https://github.com/Hero2633/cordtui/actions/runs/52057427424) · [四包与双架构验证](https://github.com/Hero2633/cordtui/actions/runs/52057427349) |
 
 ## 8. 正式发布条件
 

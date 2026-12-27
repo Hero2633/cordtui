@@ -10,7 +10,7 @@
 | v0.1.3 候选 musl 包 | v0.1.1+3 | ARM64 | 已验证。原生 ARM64 执行与上行相同的全部检查 |
 | v0.1.2 正式 musl 包 | v0.1.1+3 | x86-64 | 已验证。两个内核归档及独立程序摘要，GNU 内核运行、原生 IPC、受控配置、重启恢复、HTTP 与 SOCKS5。见下方复验命令 |
 
-v0.1.3 的[四包构建和两份原生报告](https://github.com/Hero2633/cordtui/actions/runs/52055440820)对应提交 [ce9b4c4](https://github.com/Hero2633/cordtui/commit/ce9b4c4edb8394d0645ddd956e60b15bd8dbb7c2)。两个架构的 GNU 与 musl 配套程序均已运行 `--version`。兼容性报告分别来自两个原生架构，均使用 musl 配套程序与 GNU 内核。报告中的上游提交、接口定义摘要与基线一致性已核对。服务管理、TUN 与旧系统独立运行库的验证范围另见[升级实测](design/vm-checks.md)。
+v0.1.3 的[首次双架构验证](https://github.com/Hero2633/cordtui/actions/runs/52055440820)对应提交 [ce9b4c4](https://github.com/Hero2633/cordtui/commit/ce9b4c4edb8394d0645ddd956e60b15bd8dbb7c2)。写入矩阵后，[4ad7020 的四包构建和原生复验](https://github.com/Hero2633/cordtui/actions/runs/52057427349)再次通过。两个架构的 GNU 与 musl 配套程序均已运行 `--version`。兼容性报告分别来自两个原生架构，均使用 musl 配套程序与 GNU 内核。两次验证的上游提交、接口定义摘要、包摘要、协议和运行结果逐项一致。服务管理、TUN 与旧系统独立运行库另见[升级实测](design/vm-checks.md#upgrade-013)。
 
 ## 如何复验
 

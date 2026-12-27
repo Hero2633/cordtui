@@ -6,9 +6,9 @@
 
 `cordtui` 是独立开发的 Linux 终端代理客户端，采用 GPL-3.0-or-later，与 Concord 及 FlClash 官方无隶属关系。systemd 托管 `cordd`，客户端经本地 Unix 套接字连接守护进程，守护进程通过原生 IPC 管理 Concord 子进程。
 
-**当前阶段**为 Phase 5，正式版 v0.1.2。六页界面默认采用 Obsidian，保留旧主题与配置兼容性。Phase 4 的 [FC-1～FC-12](docs/flclash-parity-gaps.md) 和本地节点同步 [NS-1～NS-10](docs/roadmap.md#node-sync) 已交付。
+**当前阶段**为 Phase 5，v0.1.3 功能与候选包验收已完成。正式版本见[发行页](https://github.com/Hero2633/cordtui/releases/latest)。六页界面默认采用 Obsidian，保留旧主题与配置兼容性。Phase 4 的 [FC-1～FC-12](docs/flclash-parity-gaps.md) 和本地节点同步 [NS-1～NS-10](docs/roadmap.md#node-sync) 已交付。
 
-- v0.1.3 [版本管理方案](docs/version-management.md)已完成[路线图 UP-1～UP-4](docs/roadmap.md#version-management) 的双源检查、升级恢复、上游兼容性及[关于页验收](docs/design/updates.md)。下一项是 UP-5 升级演练与发布准备。UP-1～UP-5 在 `feat/v0.1.3-upgrade` 集成。每项验收后更新进度、签名提交、推送该分支并核对对应提交的 CI。全部验收通过后再合入 `main`，主线 CI 成功后发布。
+- v0.1.3 [版本管理方案](docs/version-management.md)的[路线图 UP-1～UP-5](docs/roadmap.md#version-management)均已在 `feat/v0.1.3-upgrade` 完成。验收记录涵盖[关于页交互](docs/design/updates.md)、[双架构兼容性](docs/compatibility.md)和[升级与回退](docs/design/vm-checks.md#upgrade-013)。按[发布维护](CONTRIBUTING.md#发布维护)复核开发分支、主线同一提交的 CI 和正式产物，保留旧版及原配置。
 - UI-5.23、UI-5.24、UI-5.25 和 UI-5.49 已完成[表单、重连和终端适配验收](docs/design/interaction.md)。v0.1.1 到 v0.1.2 的[原位升级](docs/design/vm-checks.md)已验证。
 - UI-5.39 已完成[六项短时负载测试](docs/design/performance.md)。8～24 小时长稳未执行，该项保留未勾选状态。
 
