@@ -60,6 +60,8 @@ git diff --cached --check
 
 发布前核对工作区版本、`Cargo.lock`、中英文安装示例与 [CHANGELOG](CHANGELOG.md)。确认主线 CI 通过、目标标签不存在，再从核验过的提交创建带注释的版本标签。保留已有发布标签和资产。
 
-[Release 工作流](.github/workflows/release.yml)由 `v*.*.*` 标签触发。`cargo zigbuild` 构建 x86-64 与 ARM64 各自的 GNU 和 musl 包。每个归档包含 `cordtui`、`cordd`、`LICENSE` 和 `THIRD_PARTY_NOTICES.md`，另有一份 `SHA256SUMS`。
+[Release 工作流](.github/workflows/release.yml)在升级开发分支变更工作区版本、代码、许可或打包脚本时构建候选包。分支构建没有发布权限。归档内容和两程序版本分别在两种原生架构复核，开发分支还会用候选 musl 包执行契约和受控转发测试。正式发布仅由与工作区版本匹配的 `v*.*.*` 标签触发。标签对应的双语说明放在 `docs/releases/<tag>.md`，同名版本已存在时停止。`cargo zigbuild` 构建 x86-64 与 ARM64 各自的 GNU 和 musl 包。每个归档包含 `cordtui`、`cordd`、`LICENSE` 和 `THIRD_PARTY_NOTICES.md`，另有一份 `SHA256SUMS`。
 
 发布后核对版本说明、标签、资产数量与正式版状态。下载归档验证校验和、架构与两个程序的版本。使用上一正式版执行[升级流程](docs/user-guide.md#upgrade)，记录服务、配置、节点选择和实际转发结果。区分模拟器启动检查与真实环境中的业务验证。
+
+用 Python 3.11 及以上版本在与发布标签相同的工作树核对归档。将四个包和清单下载到空目录，运行 `python3 scripts/verify-release.py dist target/verify-native --require-manifest`，输出目录须为全新路径。此命令核对四个清单项、归档结构、架构和许可，并在本机执行对应架构的 GNU、musl 两套程序。另一架构需要独立复验。

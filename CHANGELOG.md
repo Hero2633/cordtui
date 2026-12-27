@@ -6,6 +6,18 @@
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-27
+
+### 版本管理
+
+- 「工具 → 关于」按项目检查最新正式版，分别显示检查时间、失败原因和兼容性。客户端与守护进程配套管理，上游内核按正式标签、数字构建号、安装记录和文件摘要识别。
+- 默认每 24 小时检查，支持关闭和手动检查。键盘、鼠标和命令面板共用确认框，默认取消。界面退出并恢复终端后再向系统申请授权。
+
+### 安装和恢复
+
+- 安装脚本和升级命令强制校验正式包。新升级器统一暂存、检查配置、交换并备份。成功时最多重启一次原先运行的服务，重启后检查 IPC、程序、配置和本机转发。失败时尝试恢复整批文件和服务，支持识别中断事务。
+- 上游兼容性按版本和架构分别验证。全部升级保留待验证内核。首次从 v0.1.2 升级请使用旧版 `--cordtui-only` 更新配套程序，再用新客户端检查内核。详见[发布说明](docs/releases/v0.1.3.md)。
+
 - 重组使用指南、命令行参考、开发索引和终端验收文档，补充 v0.1.1 至 v0.1.2 的原位升级记录。
 
 ## [0.1.2] - 2026-12-27
@@ -47,7 +59,8 @@
 - 提供非交互 CLI、systemd 安装脚本和四种 Linux 构建。每包包含 `cordtui` 和 `cordd`，Concord 单独安装。
 - 早期开发版的 HTTP 控制器后端、独立内核服务和外部订阅定时器已移除。首次正式发布不提供旧开发版配置的自动迁移。
 
-[Unreleased]: https://github.com/Hero2633/cordtui/compare/v0.1.2...HEAD
+[Unreleased]: https://github.com/Hero2633/cordtui/compare/v0.1.3...HEAD
+[0.1.3]: https://github.com/Hero2633/cordtui/releases/tag/v0.1.3
 [0.1.2]: https://github.com/Hero2633/cordtui/releases/tag/v0.1.2
 [0.1.1]: https://github.com/Hero2633/cordtui/releases/tag/v0.1.1
 [0.1.0]: https://github.com/Hero2633/cordtui/releases/tag/v0.1.0

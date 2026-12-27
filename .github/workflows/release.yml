@@ -2,11 +2,19 @@ name: Release
 
 on:
   push:
-    tags:
-      - "v*.*.*"
+    branches: [feat/v0.1.3-upgrade]
+    tags: ["v*.*.*"]
+    paths:
+      - Cargo.toml
+      - Cargo.lock
+      - crates/**
+      - .github/workflows/release.yml
+      - scripts/verify-release.py
+      - LICENSE
+      - THIRD_PARTY_NOTICES.md
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
@@ -25,8 +33,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Require Cargo.lock for reproducible releases
-        run: test -f Cargo.lock || (echo "Cargo.lock is required before tagging a release" && exit 1)
+        with:
+          persist-credentials: false
+      - name: Match the tag and workspace version
+        run: |
+          test -f Cargo.lock
+          version="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            test "$GITHUB_REF_NAME" = "v$version"
+          fi
+          echo "VERSION=v$version" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -40,27 +57,74 @@ jobs:
       - name: Package tarball
         run: |
           mkdir -p dist
-          tar -czf "dist/cordtui-${GITHUB_REF_NAME}-${{ matrix.target }}.tar.gz" \
+          tar --owner=0 --group=0 --numeric-owner --mtime="@$(git log -1 --format=%ct)" \
+            -czf "dist/cordtui-${VERSION}-${{ matrix.target }}.tar.gz" \
             -C "target/${{ matrix.target }}/release" cordtui cordd \
             -C "${GITHUB_WORKSPACE}" LICENSE THIRD_PARTY_NOTICES.md
       - uses: actions/upload-artifact@v4
         with:
           name: dist-${{ matrix.target }}
           path: dist/*
+          if-no-files-found: error
 
-  publish:
+  verify:
     needs: build
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
+          pattern: dist-*
           path: dist
           merge-multiple: true
-      - name: Generate SHA256SUMS
-        run: |
-          cd dist
-          sha256sum *.tar.gz > SHA256SUMS
-      - uses: softprops/action-gh-release@v2
+      - name: Check archives, licenses, ELF types and both native program versions
+        run: python3 scripts/verify-release.py dist "$RUNNER_TEMP/native"
+      - uses: dtolnay/rust-toolchain@stable
+        if: github.ref_type == 'branch'
+      - uses: Swatinem/rust-cache@v2
+        if: github.ref_type == 'branch'
         with:
-          files: dist/*
-          generate_release_notes: true
+          save-if: 'false'
+      - name: Exercise the candidate musl pair with official Concord
+        if: github.ref_type == 'branch'
+        run: |
+          python3 -B scripts/compat/check.py --bin-dir "$RUNNER_TEMP/native/musl" --report compatibility.json
+      - uses: actions/upload-artifact@v4
+        if: always() && github.ref_type == 'branch'
+        with:
+          name: candidate-${{ matrix.runner }}
+          path: compatibility.json
+          if-no-files-found: warn
+          retention-days: 30
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: verify
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
+      - name: Generate and check SHA256SUMS
+        run: |
+          (cd dist && sha256sum -- *.tar.gz > SHA256SUMS)
+          python3 scripts/verify-release.py dist "$RUNNER_TEMP/native" --require-manifest
+      - name: Create a new stable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "cordtui $GITHUB_REF_NAME" \
+            --notes-file "docs/releases/$GITHUB_REF_NAME.md" dist/*.tar.gz dist/SHA256SUMS
