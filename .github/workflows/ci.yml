@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, feat/v0.1.3-upgrade]
+    branches: [main, feat/v0.1.3-upgrade, feat/v0.1.4-interaction]
   pull_request:
 
 env:
