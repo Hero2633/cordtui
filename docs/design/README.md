@@ -4,6 +4,8 @@
 
 当前客户端使用 Obsidian 布局。八套色板共用一套导航、组件和操作模型。正式版的中英文截图见[中文首页](../../README.md)和[英文首页](../../README.en.md)。
 
+下一轮开发见 [v0.1.4 全局交互与表单计划](interaction-plan.md)和[任务进度](../roadmap.md#interaction)。计划附带已确认的离线原型，正式终端的验收结果将在实施后单独记录。
+
 ## 开发流程
 
 1. 从 `main` 建立独立分支，核对[界面规范](system.md)和[功能回归清单](baseline.md)。仓库提供 [cordtui-design](../../.agents/skills/cordtui-design/SKILL.md)，也可直接使用这些文档。
