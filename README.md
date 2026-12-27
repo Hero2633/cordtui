@@ -4,17 +4,23 @@
 
 面向 Linux 服务器的终端代理客户端。通过 SSH 管理订阅、切换策略组、检查连接与流量。断开 SSH 后，后台服务 `cordd` 继续转发流量，按计划更新订阅并记录用量。
 
-[下载 v0.1.2](https://github.com/Hero2633/cordtui/releases/tag/v0.1.2) · [安装](#安装) · [界面预览](#界面预览) · [使用手册](docs/user-guide.md) · [文档索引](docs/README.md) · [更新记录](CHANGELOG.md)
+[下载最新正式版](https://github.com/Hero2633/cordtui/releases/latest) · [安装](#安装) · [界面预览](#界面预览) · [使用手册](docs/user-guide.md) · [文档索引](docs/README.md) · [更新记录](CHANGELOG.md)
 
 ![代理节点与策略组的批量测速结果](docs/images/zh/proxies.png)
 
 ## 安装
 
-支持使用 systemd 的 x86-64 和 ARM64 Linux 服务器。[安装脚本](scripts/install.sh)会下载客户端、守护进程和兼容的 Concord 内核，创建服务账号并启动 `cordd.service`。建议先检查脚本内容，再以管理员权限执行。
+支持使用 systemd 的 x86-64 和 ARM64 Linux 服务器。以下命令从 GitHub 最新正式版下载[安装脚本](scripts/install.sh)。
 
 ```sh
-curl -fsSLo install-cordtui.sh https://raw.githubusercontent.com/Hero2633/cordtui/v0.1.2/scripts/install.sh
-sudo bash install-cordtui.sh --cordtui-version v0.1.2
+release_url=$(curl -fsSIL -o /dev/null -w '%{url_effective}' https://github.com/Hero2633/cordtui/releases/latest) &&
+  curl -fsSLo install-cordtui.sh "https://raw.githubusercontent.com/Hero2633/cordtui/${release_url##*/}/scripts/install.sh"
+```
+
+检查脚本后，以管理员权限执行。脚本默认安装最新正式版的 `cordtui`、`cordd` 和 Concord 内核，创建服务账号并启动 `cordd.service`。
+
+```sh
+sudo bash install-cordtui.sh
 ```
 
 使用 sudo 安装后，重新登录 SSH 使 `cordtui` 用户组权限生效。该组可以控制路由和访问订阅数据，请仅授予可信用户。
@@ -24,7 +30,7 @@ cordtui status
 cordtui
 ```
 
-手动安装可从[发布页](https://github.com/Hero2633/cordtui/releases/tag/v0.1.2)下载 GNU 或 musl 压缩包，使用 `SHA256SUMS` 核对文件。压缩包包含 `cordtui` 与 `cordd`，跳过安装脚本时需单独安装 Concord。
+手动安装可从[最新发布页](https://github.com/Hero2633/cordtui/releases/latest)下载 GNU 或 musl 压缩包，使用 `SHA256SUMS` 核对文件。压缩包包含 `cordtui` 与 `cordd`，跳过安装脚本时需单独安装 Concord。
 
 ## 首次连接
 
@@ -62,11 +68,11 @@ cordtui
 
 ## 升级与恢复
 
-升级前请备份配置和订阅源。以下命令仅升级 `cordtui` 与 `cordd`，保留现有 Concord。升级会重启正在运行的 `cordd.service`，代理连接可能短暂中断。
+升级前请备份配置和订阅源。以下命令将 `cordtui` 与 `cordd` 升级到最新正式版，保留现有 Concord。升级会重启正在运行的 `cordd.service`，代理连接可能短暂中断。
 
 ```sh
-sudo cordtui upgrade --cordtui-only --version v0.1.2 --dry-run
-sudo cordtui upgrade --cordtui-only --version v0.1.2
+sudo cordtui upgrade --cordtui-only --dry-run
+sudo cordtui upgrade --cordtui-only
 cordtui --version
 cordd --version
 cordtui status

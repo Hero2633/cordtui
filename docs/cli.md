@@ -55,7 +55,7 @@ eval "$(cordtui proxy-env)"
 | 命令 | 行为 |
 | --- | --- |
 | `sudo cordtui upgrade` | 更新客户端、守护进程和 Concord，默认查询最新正式版 |
-| `sudo cordtui upgrade --cordtui-only --version v0.1.2` | 只更新同包的 `cordtui` 和 `cordd` |
+| `sudo cordtui upgrade --cordtui-only` | 仅升级 `cordtui` 和 `cordd` 到最新正式版。可通过 `--version <tag>` 指定版本 |
 | `sudo cordtui upgrade --concord-only` | 仅升级内核。可通过 `--concord-version <tag>` 指定内核版本 |
 | `sudo cordtui uninstall --dry-run` | 查看卸载范围 |
 | `sudo cordtui uninstall` | 卸载服务、程序及代理设置，保留配置和订阅数据。`--keep-concord` 可保留内核 |

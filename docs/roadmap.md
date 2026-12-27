@@ -1,10 +1,10 @@
 # 开发路线图
 
-[文档索引](README.md) · [贡献指南](../CONTRIBUTING.md) · [实现索引](implementation.md) · [更新记录](../CHANGELOG.md)
+[文档索引](README.md) · [贡献指南](../CONTRIBUTING.md) · [实现索引](implementation.md) · [更新记录](../CHANGELOG.md) · [最新正式版](https://github.com/Hero2633/cordtui/releases/latest)
 
 ## 当前进度
 
-当前正式版为 [v0.1.2](https://github.com/Hero2633/cordtui/releases/tag/v0.1.2)。已验证 v0.1.1 到 v0.1.2 的[原位升级](design/vm-checks.md)。Phase 4 的 FC-1～FC-12 和[本地节点同步](#node-sync)均已交付。
+Phase 4 的 FC-1～FC-12 和[本地节点同步](#node-sync)均已交付。已验证 v0.1.1 到 v0.1.2 的[原位升级](design/vm-checks.md)。
 
 **待验证项目为 UI-5.39 的 8～24 小时稳定性。** 六项隔离短时负载测试已完成。长稳未执行，仍保留未勾选状态。外部账号、线路和模块的验证限制见[实机记录](design/vm-checks.md)。
 

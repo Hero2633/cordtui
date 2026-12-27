@@ -4,17 +4,23 @@
 
 A terminal proxy client for Linux servers. Manage subscriptions, select routes and inspect connections over SSH. A systemd service keeps forwarding traffic, refreshing profiles and recording usage after you disconnect.
 
-[Download v0.1.2](https://github.com/Hero2633/cordtui/releases/tag/v0.1.2) · [Install](#install) · [Screenshots](#screenshots) · [User guide (Chinese)](docs/user-guide.md) · [Documentation (Chinese)](docs/README.md) · [Changelog](CHANGELOG.md)
+[Download latest release](https://github.com/Hero2633/cordtui/releases/latest) · [Install](#install) · [Screenshots](#screenshots) · [User guide (Chinese)](docs/user-guide.md) · [Documentation (Chinese)](docs/README.md) · [Changelog](CHANGELOG.md)
 
 ![Batch latency results for a proxy group](docs/images/en/proxies.png)
 
 ## Install
 
-Use a Linux host with systemd on x86-64 or ARM64. The installer downloads the client, the daemon and a compatible Concord engine, creates a service account and starts `cordd.service`. Review the [installer](scripts/install.sh) before running it as root.
+Use a Linux host with systemd on x86-64 or ARM64. Download the [installer](scripts/install.sh) from the latest GitHub release.
 
 ```sh
-curl -fsSLo install-cordtui.sh https://raw.githubusercontent.com/Hero2633/cordtui/v0.1.2/scripts/install.sh
-sudo bash install-cordtui.sh --cordtui-version v0.1.2
+release_url=$(curl -fsSIL -o /dev/null -w '%{url_effective}' https://github.com/Hero2633/cordtui/releases/latest) &&
+  curl -fsSLo install-cordtui.sh "https://raw.githubusercontent.com/Hero2633/cordtui/${release_url##*/}/scripts/install.sh"
+```
+
+Review the script before running it as root. By default, it installs the latest stable versions of `cordtui`, `cordd` and Concord, creates a service account and starts `cordd.service`.
+
+```sh
+sudo bash install-cordtui.sh
 ```
 
 If you installed with sudo, reconnect over SSH to apply membership in the `cordtui` group. Only add trusted operators to this group. They can change routing and access subscription data.
@@ -24,7 +30,7 @@ cordtui status
 cordtui
 ```
 
-For manual installation, the [release](https://github.com/Hero2633/cordtui/releases/tag/v0.1.2) includes GNU and musl archives and a SHA-256 manifest. Each archive contains `cordtui` and `cordd`. Install Concord separately if you skip the installer.
+For manual installation, the [latest release](https://github.com/Hero2633/cordtui/releases/latest) includes GNU and musl archives and a SHA-256 manifest. Each archive contains `cordtui` and `cordd`. Install Concord separately if you skip the installer.
 
 ## First connection
 
@@ -62,11 +68,11 @@ Guides in Chinese · [Keyboard and mouse](docs/keybindings.md) · [Node sync](do
 
 ## Upgrades and recovery
 
-Back up your configuration and subscription sources before upgrading. These commands update `cordtui` and `cordd` together and keep your installed Concord version. The upgrade restarts an active `cordd.service`, which may briefly interrupt proxy connections.
+Back up your configuration and subscription sources before upgrading. These commands update `cordtui` and `cordd` to the latest stable release and keep your installed Concord version. The upgrade restarts an active `cordd.service`, which may briefly interrupt proxy connections.
 
 ```sh
-sudo cordtui upgrade --cordtui-only --version v0.1.2 --dry-run
-sudo cordtui upgrade --cordtui-only --version v0.1.2
+sudo cordtui upgrade --cordtui-only --dry-run
+sudo cordtui upgrade --cordtui-only
 cordtui --version
 cordd --version
 cordtui status

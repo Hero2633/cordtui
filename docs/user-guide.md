@@ -6,15 +6,21 @@
 
 ## 安装
 
-支持使用 systemd 的 x86-64 和 ARM64 Linux。安装需要管理员权限、网络连接和可用的 `curl`。按版本下载脚本，检查内容后执行。已有安装请直接查看[升级](#upgrade)。
+支持使用 systemd 的 x86-64 和 ARM64 Linux。安装需要管理员权限、网络连接和可用的 `curl`。以下命令通过 GitHub 的 `releases/latest` 找到最新正式版，下载对应标签下的脚本。已有安装请直接查看[升级](#upgrade)。
 
 ```sh
-curl -fsSLo install-cordtui.sh https://raw.githubusercontent.com/Hero2633/cordtui/v0.1.2/scripts/install.sh
-bash install-cordtui.sh --help
-sudo bash install-cordtui.sh --cordtui-version v0.1.2
+release_url=$(curl -fsSIL -o /dev/null -w '%{url_effective}' https://github.com/Hero2633/cordtui/releases/latest) &&
+  curl -fsSLo install-cordtui.sh "https://raw.githubusercontent.com/Hero2633/cordtui/${release_url##*/}/scripts/install.sh"
 ```
 
-[安装脚本](../scripts/install.sh) 安装客户端、守护进程和独立的 Concord 内核，创建系统账号并启用 `cordd.service`。通过 sudo 安装时，脚本将调用者加入 `cordtui` 组。重新登录后运行 `cordtui status`。组成员能管理网络设置和读取订阅，请限制授权。
+检查下载的脚本后，查看安装选项并执行安装。
+
+```sh
+bash install-cordtui.sh --help
+sudo bash install-cordtui.sh
+```
+
+[安装脚本](../scripts/install.sh)默认安装最新正式版的客户端、守护进程和独立的 Concord 内核，创建系统账号并启用 `cordd.service`。通过 sudo 安装时，脚本将调用者加入 `cordtui` 组。重新登录后运行 `cordtui status`。组成员能管理网络设置和读取订阅，请限制授权。
 
 | 安装场景 | 选项 |
 | --- | --- |
@@ -24,7 +30,7 @@ sudo bash install-cordtui.sh --cordtui-version v0.1.2
 | 已有兼容内核 | `--skip-concord` |
 | 自行管理服务单元 | `--skip-systemd`，需要另行启动和管理服务 |
 
-手动下载请在[发布页](https://github.com/Hero2633/cordtui/releases/tag/v0.1.2)选择对应架构的包，用同一版本的 `SHA256SUMS` 核对。musl 包适用于多种发行版，GNU 包面向 glibc 2.31 及以上。两种包均包含 `cordtui` 和 `cordd`，Concord 单独安装。
+手动下载请在[最新发布页](https://github.com/Hero2633/cordtui/releases/latest)选择对应架构的包，用同一版本的 `SHA256SUMS` 核对。musl 包适用于多种发行版，GNU 包面向 glibc 2.31 及以上。两种包均包含 `cordtui` 和 `cordd`，Concord 单独安装。
 
 ## 第一次使用
 
@@ -165,17 +171,17 @@ Geo 自动更新默认关闭，启用后每 10 分钟检查各文件是否到期
 ### 只更新客户端与守护进程
 
 ```sh
-sudo cordtui upgrade --cordtui-only --version v0.1.2 --dry-run
-sudo cordtui upgrade --cordtui-only --version v0.1.2
+sudo cordtui upgrade --cordtui-only --dry-run
+sudo cordtui upgrade --cordtui-only
 cordtui --version
 cordd --version
 systemctl is-active cordd.service
 cordtui status
 ```
 
-演练只显示计划。实际升级优先选择 musl 包，校验 SHA-256，检查程序可启动后逐个替换，并尝试重启运行中的服务。两条版本命令均应显示 `0.1.2`。确认服务处于 `active`、配置和节点符合预期，再用日常应用检查 HTTP 与 SOCKS5 转发。
+演练只显示计划。实际升级优先选择 musl 包，校验 SHA-256，检查程序可启动后逐个替换，并尝试重启运行中的服务。核对 `cordtui` 和 `cordd` 的版本号，两者均应与目标版本一致。确认服务处于 `active`、配置和节点符合预期，再用日常应用检查 HTTP 与 SOCKS5 转发。
 
-省略 `--version` 时查询最新正式版。省略 `--cordtui-only` 时默认还会更新 Concord。若指定 `--skip-restart` 或提示自动重启失败，先检查两个程序的版本，在维护窗口中执行 `sudo systemctl restart cordd.service`，然后重新核对状态。
+默认升级到最新正式版。需要固定版本时，在演练和实际升级命令中都加上 `--version <tag>`。省略 `--cordtui-only` 时默认还会更新 Concord。若指定 `--skip-restart` 或提示自动重启失败，先检查两个程序的版本，在维护窗口中执行 `sudo systemctl restart cordd.service`，然后重新核对状态。
 
 ### 故障恢复与卸载
 
