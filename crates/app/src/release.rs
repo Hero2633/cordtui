@@ -1,6 +1,8 @@
 //! 后台查询只访问官方发布源，不读取 CLI 的镜像、令牌或订阅设置。
-use cordtui_domain::release::{Check, CheckError, Component, Release, Version};
-use serde::Deserialize;
+use cordtui_domain::release::{
+    Check, CheckError, Component, Release, Version, VersionStatus, compare,
+};
+use serde::{Deserialize, Serialize};
 use std::{env::consts::ARCH, path::PathBuf};
 use tokio::process::Command;
 
@@ -111,12 +113,34 @@ fn cache_path(component: Component) -> PathBuf {
     ))
 }
 
-fn read_cache(path: &std::path::Path) -> Option<Check> {
+const CLIENT: &str = env!("CARGO_PKG_VERSION");
+
+#[derive(Serialize, Deserialize)]
+struct CachedCheck {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    checked_by: Option<String>,
+    #[serde(flatten)]
+    check: Check,
+}
+
+impl CachedCheck {
+    fn new(component: Component, check: Check) -> Self {
+        Self {
+            checked_by: (component == Component::Cordtui).then(|| CLIENT.to_owned()),
+            check,
+        }
+    }
+}
+
+fn read_cache(path: &std::path::Path, component: Component) -> Option<Check> {
     let meta = std::fs::symlink_metadata(path).ok()?;
     if !meta.is_file() || meta.len() > 4096 {
         return None;
     }
-    let check: Check = toml::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+    let CachedCheck {
+        checked_by,
+        mut check,
+    } = toml::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
     if check.latest.is_some() != check.success_at.is_some()
         || check.latest.as_ref().is_some_and(|r| {
             Version::parse(&r.tag).is_none()
@@ -129,11 +153,24 @@ fn read_cache(path: &std::path::Path) -> Option<Check> {
     {
         return None;
     }
+    // 旧客户端的结果可能早于本次发布。当前客户端重新查询后，即使本地
+    // 构建领先于正式版，也应遵守正常检查周期。限流退避独立保留。
+    if component == Component::Cordtui
+        && checked_by.as_deref() != Some(CLIENT)
+        && check
+            .latest
+            .as_ref()
+            .is_some_and(|release| compare(component, CLIENT, &release.tag) == VersionStatus::Newer)
+    {
+        check.latest = None;
+        check.success_at = None;
+    }
     Some(check)
 }
 
 pub fn cached() -> [Check; 2] {
-    Component::ALL.map(|component| read_cache(&cache_path(component)).unwrap_or_default())
+    Component::ALL
+        .map(|component| read_cache(&cache_path(component), component).unwrap_or_default())
 }
 
 pub fn check(
@@ -144,7 +181,7 @@ pub fn check(
     Box::pin(async move {
         let result = latest(component, port).await;
         prior.finish(result, cordtui_tui::state::now_unix_secs());
-        let snapshot = prior.clone();
+        let snapshot = CachedCheck::new(component, prior.clone());
         let _ = tokio::task::spawn_blocking(move || {
             if let Ok(text) = toml::to_string(&snapshot) {
                 let _ = save_private_file(&cache_path(component), &text);
@@ -206,10 +243,59 @@ mod tests {
             123,
         );
         save_private_file(&path, &toml::to_string(&check).unwrap()).unwrap();
-        assert_eq!(read_cache(&path), Some(check));
+        assert_eq!(read_cache(&path, Component::Cordtui), Some(check));
         for raw in ["bad", "success_at=1\n[latest]\ntag='main'"] {
             std::fs::write(&path, raw).unwrap();
-            assert_eq!(read_cache(&path), None);
+            assert_eq!(read_cache(&path, Component::Cordtui), None);
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn upgrade_refreshes_only_stale_client_results_and_respects_backoff() {
+        let path =
+            std::env::temp_dir().join(format!("cordtui-upgrade-cache-{}", std::process::id()));
+        let app = Component::Cordtui;
+        let now = 1000;
+        let mut check = Check::default();
+        check.finish(
+            Ok(Release {
+                tag: "v0.1.3".into(),
+                digests: vec![],
+            }),
+            now,
+        );
+        let save = |text: String| save_private_file(&path, &text).unwrap();
+        save(toml::to_string(&check).unwrap());
+        assert_eq!(read_cache(&path, Component::Concord), Some(check.clone()));
+        let expired = read_cache(&path, app).unwrap();
+        assert_eq!(expired, Check::default());
+        assert_eq!(expired.delay(now), 0);
+
+        let mut cache = CachedCheck::new(app, check.clone());
+        let fresh = toml::to_string(&cache).unwrap();
+        assert_eq!(toml::from_str::<Check>(&fresh).unwrap(), check);
+        save(fresh);
+        assert_eq!(read_cache(&path, app), Some(check));
+
+        cache.checked_by = Some("0.1.3".into());
+        cache.check.finish(Err(CheckError::RateLimited), now);
+        save(toml::to_string(&cache).unwrap());
+        let limited = read_cache(&path, app).unwrap();
+        assert!(limited.latest.is_none());
+        assert_eq!(limited.error, Some(CheckError::RateLimited));
+        assert_eq!(limited.delay(now), 900);
+
+        for tag in [CLIENT, "v99.0.0"] {
+            cache.check.finish(
+                Ok(Release {
+                    tag: tag.into(),
+                    digests: vec![],
+                }),
+                now,
+            );
+            save(toml::to_string(&cache).unwrap());
+            assert_eq!(read_cache(&path, app), Some(cache.check.clone()));
         }
         std::fs::remove_file(path).unwrap();
     }
