@@ -89,6 +89,10 @@ pub enum Command {
 
 #[derive(Debug, Clone, Args, Default)]
 pub struct UpgradeArgs {
+    /// 发起确认的客户端版本。拒绝过期界面在新安装上重放旧目标。
+    #[arg(long, hide = true)]
+    pub from_ui: Option<String>,
+
     /// Target cordtui release tag (e.g. v0.2.0); defaults to latest GitHub release
     #[arg(long, value_name = "TAG")]
     pub version: Option<String>,

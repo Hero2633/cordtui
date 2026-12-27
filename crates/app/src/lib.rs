@@ -1,6 +1,7 @@
 //! `cordtui-app` 应用装配库：
 //! 负责可选配置加载、文件日志初始化、`cordd` 后端装配以及交互式 TUI / 非交互 CLI 子命令调度。
 
+mod authorize;
 pub mod cli;
 pub mod commands;
 pub mod config;
@@ -173,9 +174,13 @@ pub async fn run_with_config(cli: &Cli, config: &AppConfig, out: &mut dyn Write)
             let tui_config = config.to_tui_config();
             let sysproxy: Arc<dyn SystemProxyController> =
                 Arc::new(LinuxSystemProxy::from_process(None));
-            cordtui_tui::run(backend, Some(profiles), Some(sysproxy), tui_config)
+            let plan = cordtui_tui::run(backend, Some(profiles), Some(sysproxy), tui_config)
                 .await
-                .map_err(|err| anyhow::anyhow!("{}", redact_text(&err.to_string(), &[])))
+                .map_err(|err| anyhow::anyhow!("{}", redact_text(&err.to_string(), &[])))?;
+            if let Some(plan) = plan {
+                authorize::execute(plan, &config.backend)?;
+            }
+            Ok(())
         }
     }
 }

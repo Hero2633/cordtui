@@ -53,6 +53,8 @@ pub enum MouseTarget {
     ShowToday(bool),
     ToggleExitFlag,
     CheckRelease,
+    Upgrade(crate::UpgradeScope),
+    ToggleAutoCheck,
     CopyEnv,
     Shortcut(usize),
     /// 弹窗全屏遮罩：倒序遍历时优先命中并拦截所有底层点击与滚轮。

@@ -36,6 +36,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("compact") => Density::Compact,
         _ => return Err("expected comfortable, balanced or compact".into()),
     };
+    if args.next().as_deref() == Some("--updates") {
+        use cordtui_domain::release::Release;
+        use cordtui_tui::{UpgradeScope, state::now_unix_secs};
+        let client = env!("CARGO_PKG_VERSION");
+        base.runtime_info.get_or_insert_default().daemon_version = Some(client.into());
+        base.core_version.version = "0.1.1+3".into();
+        for (check, tag) in base.release_checks.iter_mut().zip(["v0.2.0", "v0.1.1+10"]) {
+            check.finish(
+                Ok(Release {
+                    tag: tag.into(),
+                    digests: vec![],
+                }),
+                now_unix_secs(),
+            );
+        }
+        base.reduce(Action::OpenToolsSubpage(ToolsSubpage::About));
+        capture(dir, size, "About", base.clone())?;
+        base.reduce(Action::RequestUpgrade(UpgradeScope::All));
+        return Ok(capture(dir, size, "Confirm", base)?);
+    }
     let save = |name: &str, action: Action| {
         let mut state = base.clone();
         state.reduce(action);

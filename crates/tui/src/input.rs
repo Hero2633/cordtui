@@ -532,8 +532,9 @@ fn map_page_specific_key(state: &AppState, key: KeyEvent) -> Action {
                 _ => Action::Noop,
             },
             ToolsSubpage::About => match key.code {
-                KeyCode::Char('u') | KeyCode::Enter => Action::CheckRelease,
+                KeyCode::Char('u') => Action::CheckRelease,
                 KeyCode::Char('e') => Action::CopyEnv,
+                KeyCode::Enter | KeyCode::Char(' ') => state.about_action(),
                 _ => Action::Noop,
             },
             ToolsSubpage::Keybindings
@@ -748,6 +749,9 @@ pub fn map_mouse_event(
                 MouseTarget::Shortcut(i) => Action::ChooseShortcut(*i),
                 MouseTarget::CopyEnv => Action::CopyEnv,
                 MouseTarget::CheckRelease => Action::CheckRelease,
+                MouseTarget::ToggleAutoCheck if is_double => Action::Noop,
+                MouseTarget::ToggleAutoCheck => Action::ToggleAutoCheck,
+                MouseTarget::Upgrade(scope) => Action::RequestUpgrade(*scope),
                 MouseTarget::ModalBackdrop => Action::DismissOverlay,
                 MouseTarget::ModalBody | MouseTarget::ModalScrollable => Action::Noop,
                 MouseTarget::YamlLine { line, x, offset } => {
@@ -756,6 +760,8 @@ pub fn map_mouse_event(
                         column: offset + usize::from(mouse.column.saturating_sub(*x)),
                     })
                 }
+                // 弹窗可能恰好盖住上一次点击的位置，第二次按下不能代替确认。
+                MouseTarget::ModalConfirm if is_double => Action::Noop,
                 MouseTarget::ModalConfirm => Action::ModalConfirm,
                 MouseTarget::ModalCancel => Action::ModalCancel,
                 MouseTarget::CommandPaletteRow(idx) => Action::ModalSelectCommand(*idx),

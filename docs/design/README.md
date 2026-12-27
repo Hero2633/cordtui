@@ -21,6 +21,7 @@ cargo run --locked -p cordtui-tui --example design_preview -- baseline
 | 范围 | 记录 |
 | --- | --- |
 | 升级、服务重启、六页与工具子页 | [实机验证与版本兼容性](vm-checks.md) · [持久化矩阵](../persistence.md) |
+| 关于页与升级确认 | [双语、授权和性能对照](updates.md) |
 | 编辑和错误反馈 | [YAML、提交回执、危险操作、重连和对比度](interaction.md) |
 | 配置和转发 | [节点同步、来源缺失与回滚](node-sync.md) · [出口与近期连接](activity.md) |
 | 页面导航和偏好 | [命令搜索](search.md) · [自适应密度](density.md) |

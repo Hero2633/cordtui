@@ -851,6 +851,23 @@ impl EffectExecutor {
                     let _ = tx.send(BackendEvent::LogsExported(result)).await;
                 });
             }
+            Effect::LoadVersions => {
+                self.spawn_version_load();
+                self.spawn_runtime_info_load();
+                let tx = self.event_tx.clone();
+                tokio::spawn(async move {
+                    if tokio::task::spawn_blocking(|| {
+                        std::fs::read_link("/proc/self/exe").is_ok_and(|path| {
+                            path.as_os_str().as_encoded_bytes().ends_with(b" (deleted)")
+                        })
+                    })
+                    .await
+                    .unwrap_or(false)
+                    {
+                        let _ = tx.send(BackendEvent::ClientReplaced).await;
+                    }
+                });
+            }
             Effect::LoadRuntimeInfo => {
                 self.spawn_runtime_info_load();
             }

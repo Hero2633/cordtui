@@ -197,6 +197,25 @@ pub fn command_description(id: CommandId, lang: UiLanguage) -> &'static str {
         (CommandId::GoRequests, UiLanguage::ZhCn) => "连接、历史与 DNS",
         (CommandId::GoTraffic, UiLanguage::ZhCn) => "流量趋势与排行",
         (CommandId::CopyEnv, lang) => t(lang, "显示终端代理环境变量", "Show proxy exports"),
+        (CommandId::CheckUpdates, lang) => {
+            t(lang, "检查两个项目的正式版", "Check both stable releases")
+        }
+        (CommandId::Upgrade(crate::UpgradeScope::Pair), lang) => t(
+            lang,
+            "升级或修复 cordtui 和 cordd",
+            "Upgrade or repair cordtui and cordd",
+        ),
+        (CommandId::Upgrade(crate::UpgradeScope::Core), lang) => {
+            t(lang, "升级 Concord 内核", "Upgrade Concord")
+        }
+        (CommandId::Upgrade(crate::UpgradeScope::All), lang) => t(
+            lang,
+            "全部升级，跳过待验证内核",
+            "Upgrade all, skip unverified cores",
+        ),
+        (CommandId::ToggleAutoCheck, lang) => {
+            t(lang, "切换每日自动检查", "Toggle daily update checks")
+        }
         (CommandId::About, lang) => t(lang, "关于与版本检查", "About and updates"),
         (CommandId::General, lang) => t(lang, "常规设置", "General settings"),
         (CommandId::GoLogs, UiLanguage::ZhCn) => "实时运行日志",
@@ -306,6 +325,11 @@ pub fn bottom_hint(tab: Tab, tools_subpage: ToolsSubpage, lang: UiLanguage) -> &
         (Tab::Tools, ToolsSubpage::MitmOptions, UiLanguage::ZhCn) => {
             "Esc 返回工具  j/k 选择  Space 切换  Enter 应用并重载"
         }
+        (Tab::Tools, ToolsSubpage::About, lang) => t(
+            lang,
+            "Esc 返回  ↑↓ 选择  Enter 执行  u 检查  e 环境变量",
+            "Esc Back  ↑↓ Select  Enter Run  u Check  e Env",
+        ),
         (Tab::Tools, ToolsSubpage::Theme, UiLanguage::ZhCn) => {
             "Esc 返回  c 密度  f 刷新策略  d 仪表盘"
         }

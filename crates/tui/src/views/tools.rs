@@ -2,6 +2,8 @@
 //! - 单击菜单行或按 `Enter` 进入对应二级子页，`Esc` 或点击顶部 `[ ‹ 返回工具 ]` 返回主菜单；
 //! - `核心 -> 运行日志` 严格按需订阅 `/logs`，进入开启、返回菜单或切离页面立即取消释放。
 
+mod about;
+
 use cordtui_domain::{LogLevel, TailnetState, TunnelMode, UiLanguage};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
@@ -51,7 +53,7 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, state: &mut AppState, hit_map: 
             crate::views::mitm::render_options(frame, area, state, hit_map);
         }
         ToolsSubpage::Theme => render_theme_info(frame, area, state, hit_map),
-        ToolsSubpage::About => render_about(frame, area, state, hit_map),
+        ToolsSubpage::About => about::render(frame, area, state, hit_map),
         ToolsSubpage::Keybindings => render_keybindings(frame, area, state, hit_map),
         ToolsSubpage::Backup => render_backup(frame, area, state, hit_map),
         ToolsSubpage::General | ToolsSubpage::Tun | ToolsSubpage::Sniffer | ToolsSubpage::Ntp => {
@@ -1811,71 +1813,6 @@ fn render_theme_info(frame: &mut Frame<'_>, area: Rect, state: &AppState, hits: 
                 line,
             );
         }
-    }
-}
-
-fn render_about(frame: &mut Frame<'_>, area: Rect, state: &AppState, hits: &mut HitMap) {
-    let lang = state.language;
-    let block = theme::card_block();
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    let lines = vec![
-        Line::from(Span::styled(
-            format!(
-                "cordtui {}    Concord {}",
-                env!("CARGO_PKG_VERSION"),
-                state.core_version.version
-            ),
-            theme::title_style(),
-        )),
-        Line::from("GPL-3.0-or-later"),
-        Line::from("https://github.com/Hero2633/cordtui"),
-        Line::from("https://github.com/concord-net/concord"),
-        Line::from(""),
-        Line::from(""),
-        Line::from(
-            cordtui_domain::release::Component::ALL
-                .into_iter()
-                .filter_map(|component| {
-                    let check = &state.release_checks[component as usize];
-                    let status = if check.checking {
-                        t(lang, "正在查询…", "Checking…")
-                    } else if check.error.is_some() {
-                        t(lang, "检查失败", "Check failed")
-                    } else {
-                        &check.latest.as_ref()?.tag
-                    };
-                    Some(format!("{} {status}", component.name()))
-                })
-                .collect::<Vec<_>>()
-                .join("  "),
-        ),
-    ];
-    frame.render_widget(
-        Paragraph::new(lines).style(theme::primary_text_style()),
-        inner,
-    );
-    if inner.height > 5 {
-        let row = Rect::new(inner.x, inner.y + 4, inner.width, 1);
-        let mut x = inner.x;
-        button(
-            frame,
-            hits,
-            &mut x,
-            row,
-            t(lang, "[u 检查更新]", "[u Check updates]"),
-            MouseTarget::CheckRelease,
-            false,
-        );
-        button(
-            frame,
-            hits,
-            &mut x,
-            row,
-            "[e copyEnv]",
-            MouseTarget::CopyEnv,
-            false,
-        );
     }
 }
 

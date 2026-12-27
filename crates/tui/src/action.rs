@@ -351,6 +351,7 @@ pub enum TailnetSettingField {
 /// 需要二次确认的高风险操作。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConfirmAction {
+    Upgrade(Box<crate::UpgradePlan>),
     StopEngine,
     ClearTailnetKey,
     SubmitForm(Box<ModalState>),
@@ -755,6 +756,9 @@ impl SearchScope {
 /// 命令面板中的内置命令标识。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommandId {
+    CheckUpdates,
+    Upgrade(crate::UpgradeScope),
+    ToggleAutoCheck,
     CopyEnv,
     About,
     General,
@@ -972,6 +976,36 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         keywords: "probe ip exit service delay refresh 探测 刷新",
     },
     CommandSpec {
+        id: CommandId::CheckUpdates,
+        name: "checkUpdates",
+        description: "Check both stable releases",
+        keywords: "check release 检查更新 正式版",
+    },
+    CommandSpec {
+        id: CommandId::Upgrade(crate::UpgradeScope::Pair),
+        name: "upgradeCordtui",
+        description: "Upgrade or repair cordtui and cordd",
+        keywords: "upgrade pair repair 配套 修复 升级客户端",
+    },
+    CommandSpec {
+        id: CommandId::Upgrade(crate::UpgradeScope::Core),
+        name: "upgradeConcord",
+        description: "Upgrade Concord",
+        keywords: "upgrade core kernel 升级内核",
+    },
+    CommandSpec {
+        id: CommandId::Upgrade(crate::UpgradeScope::All),
+        name: "upgradeAll",
+        description: "Upgrade all eligible components",
+        keywords: "upgrade all 全部升级",
+    },
+    CommandSpec {
+        id: CommandId::ToggleAutoCheck,
+        name: "toggleAutoCheck",
+        description: "Toggle daily update checks",
+        keywords: "automatic check daily 自动检查 每日检查",
+    },
+    CommandSpec {
         id: CommandId::Quit,
         name: "quit",
         description: "Exit cordtui (keeps core running)",
@@ -992,6 +1026,8 @@ pub enum Action {
     ShowToday(bool),
     ToggleExitFlag,
     CheckRelease,
+    RequestUpgrade(crate::UpgradeScope),
+    ToggleAutoCheck,
     ChooseShortcut(usize),
     BindShortcut(String),
     CancelShortcut,
@@ -1323,6 +1359,7 @@ pub enum BackendEvent {
         cordtui_domain::release::Check,
     ),
     PreferencesSaved(Result<(), String>),
+    ClientReplaced,
     VersionLoaded(Result<CoreVersion, BackendError>),
     GeneralLoaded(Result<GeneralConfig, BackendError>),
     GeneralPatched {
@@ -1628,6 +1665,7 @@ pub enum Effect {
         entries: Vec<LogEntry>,
     },
     LoadRuntimeInfo,
+    LoadVersions,
     SetEngineRunning {
         enable: bool,
     },

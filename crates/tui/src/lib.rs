@@ -47,6 +47,7 @@ pub use action::{
 pub use effects::EffectExecutor;
 pub use hit_map::{DoubleClickTracker, HitMap, MouseTarget, ScrollRegion};
 pub use input::{map_key_event, map_mouse_event};
+pub use state::releases::{UpgradePlan, UpgradeScope};
 pub use state::{AppState, ProxyPaneFocus, StatusMessage, StatusTone};
 pub use views::render;
 
@@ -202,11 +203,11 @@ pub async fn run(
     profiles: Option<Arc<dyn ProfileStore>>,
     sysproxy: Option<Arc<dyn SystemProxyController>>,
     config: TuiConfig,
-) -> Result<(), TuiError> {
+) -> Result<Option<UpgradePlan>, TuiError> {
     theme::init_terminal();
     let mut guard = TerminalGuard::enter(config.mouse_enabled)?;
     let events = EventStream::new();
-    let _state = run_with_events(
+    let state = run_with_events(
         guard.terminal_mut(),
         backend,
         profiles,
@@ -215,7 +216,8 @@ pub async fn run(
         events,
     )
     .await?;
-    Ok(())
+    drop(guard);
+    Ok(state.confirmed_upgrade)
 }
 
 /// 可注入任意 `ratatui::backend::Backend` 与事件流的核心事件循环（供 `TestBackend` 端到端测试复用）。

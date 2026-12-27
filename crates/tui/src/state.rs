@@ -6,7 +6,7 @@ mod forms;
 mod node_sync;
 mod palette;
 mod recovery;
-mod releases;
+pub(crate) mod releases;
 use recovery::Feed;
 mod rows;
 use rows::{ConnectionRows, Indexed, ProxyRows};
@@ -656,6 +656,8 @@ impl ToolsState {
 pub struct AppState {
     pub preferences: crate::preferences::Preferences,
     pub recording: Option<usize>,
+    pub(crate) confirmed_upgrade: Option<crate::UpgradePlan>,
+    pub client_replaced: bool,
     pub release_checks: [cordtui_domain::release::Check; 2],
     pub today_bytes: Option<u64>,
     pub active_tab: Tab,
@@ -713,6 +715,8 @@ impl AppState {
         Self {
             preferences: config.preferences.clone(),
             recording: None,
+            confirmed_upgrade: None,
+            client_replaced: false,
             release_checks: config.release_checks.clone(),
             today_bytes: None,
             active_tab: Tab::Dashboard,
@@ -1204,7 +1208,16 @@ impl AppState {
                 }
             }
             Action::CheckRelease => {
-                effects.extend(self.check_releases(true));
+                let checks = self.check_releases(true);
+                if !checks.is_empty() {
+                    effects.push(Effect::LoadVersions);
+                    effects.extend(checks);
+                }
+            }
+            Action::RequestUpgrade(scope) => self.request_upgrade(scope),
+            Action::ToggleAutoCheck => {
+                self.preferences.disable_auto_check = !self.preferences.disable_auto_check;
+                effects.push(Effect::Persist(self.preferences.clone()));
             }
             Action::SetRefreshMode(mode) => {
                 if self.preferences.refresh_mode != mode {
@@ -3781,6 +3794,7 @@ impl AppState {
             {
                 effects.push(Effect::LoadMitmConfig);
             }
+            ToolsSubpage::About => effects.push(Effect::LoadVersions),
             ToolsSubpage::Backup => {
                 effects.push(Effect::LoadDaemonSettings);
             }
@@ -4040,6 +4054,7 @@ impl AppState {
                     "Too many changes. This operation was not submitted. Retry shortly.",
                 )));
             }
+            BackendEvent::ClientReplaced => self.client_replaced = true,
             BackendEvent::ReleaseChecked(component, result) => {
                 self.release_checks[component as usize] = result;
             }
@@ -6690,8 +6705,8 @@ impl AppState {
                     shift_index(&mut self.tools.mitm_option_selected, 4, delta);
                 }
                 ToolsSubpage::Theme => self.move_theme_cursor(delta),
+                ToolsSubpage::About => self.move_about(delta),
                 ToolsSubpage::MitmCertificate
-                | ToolsSubpage::About
                 | ToolsSubpage::Keybindings
                 | ToolsSubpage::Backup => {
                     self.tools.info_scroll = shift_scroll(self.tools.info_scroll, 64, delta);
@@ -6844,6 +6859,13 @@ impl AppState {
                     self.tools.config_overrides_selected =
                         if top || len == 0 { 0 } else { len - 1 };
                 }
+                ToolsSubpage::About => {
+                    self.tools.info_scroll = if top {
+                        0
+                    } else {
+                        releases::ABOUT_ACTIONS.len() - 1
+                    }
+                }
                 _ => {
                     self.tools.info_scroll = if top { 0 } else { 32 };
                 }
@@ -6895,6 +6917,9 @@ impl AppState {
                     self.traffic_view.period_offset += 1;
                     self.request_traffic_report_if_supported(effects);
                 }
+            }
+            Tab::Tools if self.tools.subpage == ToolsSubpage::About => {
+                self.move_about(if left { -1 } else { 1 })
             }
             Tab::Tools if self.tools.subpage == ToolsSubpage::Resources => {
                 let tab = self.tools.resources_tab.toggle();
@@ -7054,6 +7079,9 @@ impl AppState {
                 )
                 .len();
                 shift_index(&mut self.tools.config_overrides_selected, len, delta);
+            }
+            ScrollRegion::ToolsInfo if self.tools.subpage == ToolsSubpage::About => {
+                self.move_about(delta.signum())
             }
             ScrollRegion::ToolsInfo => {
                 self.tools.info_scroll = shift_scroll(self.tools.info_scroll, 64, delta);
@@ -7647,6 +7675,7 @@ impl AppState {
                 }
                 self.modal = None;
                 match action {
+                    ConfirmAction::Upgrade(plan) => self.confirm_upgrade(*plan),
                     ConfirmAction::StopEngine => {
                         if self.connected && self.is_engine_running() {
                             self.status = Some(StatusMessage::info(t(
@@ -8321,6 +8350,15 @@ impl AppState {
     fn execute_command(&mut self, command: CommandId, effects: &mut Vec<Effect>) {
         let lang = self.language;
         match command {
+            CommandId::CheckUpdates | CommandId::Upgrade(_) | CommandId::ToggleAutoCheck => {
+                self.active_tab = Tab::Tools;
+                self.set_tools_subpage(ToolsSubpage::About, effects);
+                match command {
+                    CommandId::Upgrade(scope) => self.request_upgrade(scope),
+                    CommandId::CheckUpdates => effects.extend(self.check_releases(true)),
+                    _ => effects.extend(self.reduce(Action::ToggleAutoCheck)),
+                }
+            }
             CommandId::CopyEnv => effects.extend(self.reduce(Action::CopyEnv)),
             CommandId::General | CommandId::About => {
                 self.active_tab = Tab::Tools;

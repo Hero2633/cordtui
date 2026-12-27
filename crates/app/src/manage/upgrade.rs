@@ -403,6 +403,35 @@ pub(super) fn run_upgrade(
         bail!("--cordtui-only and --concord-only cannot be used together");
     }
 
+    if let Some(client) = &args.from_ui {
+        ensure!(
+            client == &ctx.cordtui_version,
+            "client changed, reopen cordtui"
+        );
+        ensure!(
+            args.version.is_some() != args.concord_only
+                && args.concord_version.is_some() != args.cordtui_only,
+            "missing confirmed version"
+        );
+        ensure!(
+            args.version
+                .iter()
+                .chain(&args.concord_version)
+                .all(|v| Version::parse(v).is_some()),
+            "invalid confirmed release"
+        );
+        ensure!(
+            args.repo.is_none()
+                && args.concord_repo.is_none()
+                && args.concord_bin.is_none()
+                && ctx.cordtui_repo_env.is_none()
+                && ctx.concord_repo_env.is_none()
+                && ctx.cordtui_release_base_url.is_none()
+                && ctx.concord_release_base_url.is_none(),
+            "the UI supports official releases only"
+        );
+    }
+
     let arch = normalize_arch(&ctx.arch)?;
 
     let cordtui_repo = args
@@ -444,6 +473,13 @@ pub(super) fn run_upgrade(
     )?;
 
     let entry = resolve_concord_bin(args.concord_bin.as_deref(), configured_concord_bin, ctx);
+    if args.from_ui.is_some() {
+        ensure!(
+            current_exe == ctx.root_join("usr/local/bin/cordtui")
+                && entry == ctx.root_join("usr/local/bin/concord"),
+            "the UI supports the default system installation only"
+        );
+    }
     let dir = current_exe.parent().context("invalid client path")?;
     if args.dry_run {
         if !args.concord_only {
@@ -532,11 +568,15 @@ pub(super) fn run_upgrade(
                 .is_some_and(|v| versions_equal(v, &release.tag));
         if same {
             summary.push(format!("cordtui: already up to date ({})", release.tag));
-        } else if args.version.is_none()
+        } else if (args.version.is_none() || args.from_ui.is_some())
             && std::iter::once(ctx.cordtui_version.as_str())
                 .chain(daemon.as_deref())
                 .any(|v| compare(Product::Cordtui, v, &release.tag) == VersionStatus::Newer)
         {
+            ensure!(
+                args.from_ui.is_none(),
+                "paired version changed, reopen cordtui"
+            );
             summary.push("cordtui: local version is newer, skipped".into());
         } else {
             prepare_pair(&release, &current_exe, &mut batch, out)?;
@@ -575,10 +615,14 @@ pub(super) fn run_upgrade(
         );
         if status == VersionStatus::Current {
             summary.push(format!("concord: already up to date ({})", release.tag));
-        } else if args.concord_version.is_none()
+        } else if (args.concord_version.is_none() || args.from_ui.is_some())
             && entry.exists()
             && matches!(status, VersionStatus::Unverified | VersionStatus::Newer)
         {
+            ensure!(
+                args.from_ui.is_none(),
+                "Concord version changed or build unverified, reopen cordtui"
+            );
             let reason = if status == VersionStatus::Newer {
                 "local version is newer"
             } else {
