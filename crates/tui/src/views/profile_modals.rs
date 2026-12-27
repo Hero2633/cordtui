@@ -131,7 +131,9 @@ pub fn render_edit_profile_modal(
         (Some(true), UiLanguage::EnUs) => "Enabled",
         (Some(false), UiLanguage::EnUs) => "Disabled",
     };
-    let auto_style = if focus == EditProfileField::AutoUpdate {
+    let auto_style = if hit_map.form_focus == crate::action::FormFocus::Field
+        && focus == EditProfileField::AutoUpdate
+    {
         theme::active_tint_style()
     } else {
         theme::inner_card_style()
@@ -245,7 +247,7 @@ pub fn render_edit_profile_modal(
         chunks[11],
         &format!("[ {} (Esc) ]", t(lang, "取消", "Cancel")),
         &format!("[ {} (Enter) ]", t(lang, "保存", "Save")),
-        true,
+        hit_map.form_focus,
         hit_map,
     );
 }

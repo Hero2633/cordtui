@@ -312,7 +312,8 @@ pub fn render_export_modal(
         frame,
         chunks[4],
         scope.profiles,
-        focus == BackupExportField::ScopeProfiles,
+        hit_map.form_focus == crate::action::FormFocus::Field
+            && focus == BackupExportField::ScopeProfiles,
         t(
             lang,
             "订阅配置与源 YAML (profiles.json + sources/)",
@@ -325,7 +326,8 @@ pub fn render_export_modal(
         frame,
         chunks[5],
         scope.overrides,
-        focus == BackupExportField::ScopeOverrides,
+        hit_map.form_focus == crate::action::FormFocus::Field
+            && focus == BackupExportField::ScopeOverrides,
         t(
             lang,
             "全局覆写 (overrides.yaml)",
@@ -338,7 +340,8 @@ pub fn render_export_modal(
         frame,
         chunks[6],
         scope.daemon_settings,
-        focus == BackupExportField::ScopeSettings,
+        hit_map.form_focus == crate::action::FormFocus::Field
+            && focus == BackupExportField::ScopeSettings,
         t(
             lang,
             "守护进程设置 (cordd-settings.json，含自动更新间隔)",
@@ -362,7 +365,7 @@ pub fn render_export_modal(
         chunks[8],
         &format!("[ {} (Esc) ]", t(lang, "取消", "Cancel")),
         &format!("[ {} (Enter) ]", t(lang, "导出", "Export")),
-        true,
+        hit_map.form_focus,
         hit_map,
     );
 }
@@ -442,7 +445,14 @@ pub fn render_restore_modal(
     if inspect_w > 0 {
         let btn_rect = Rect::new(chunks[1].x + path_w + 1, chunks[1].y, inspect_w, 1);
         frame.render_widget(
-            Paragraph::new(Span::styled(inspect_label, theme::pill_active_tint_style())),
+            Paragraph::new(Span::styled(
+                inspect_label,
+                if hit_map.form_focus == crate::action::FormFocus::Auxiliary {
+                    theme::pill_accent_style()
+                } else {
+                    theme::pill_subtle_style()
+                },
+            )),
             btn_rect,
         );
         hit_map.register(btn_rect, MouseTarget::BackupInspectButton);
@@ -460,7 +470,8 @@ pub fn render_restore_modal(
         frame,
         chunks[4],
         scope.profiles,
-        focus == BackupRestoreField::ScopeProfiles,
+        hit_map.form_focus == crate::action::FormFocus::Field
+            && focus == BackupRestoreField::ScopeProfiles,
         t(
             lang,
             "订阅配置与源 YAML (profiles.json + sources/)",
@@ -473,7 +484,8 @@ pub fn render_restore_modal(
         frame,
         chunks[5],
         scope.overrides,
-        focus == BackupRestoreField::ScopeOverrides,
+        hit_map.form_focus == crate::action::FormFocus::Field
+            && focus == BackupRestoreField::ScopeOverrides,
         t(
             lang,
             "全局覆写 (overrides.yaml)",
@@ -486,7 +498,8 @@ pub fn render_restore_modal(
         frame,
         chunks[6],
         scope.daemon_settings,
-        focus == BackupRestoreField::ScopeSettings,
+        hit_map.form_focus == crate::action::FormFocus::Field
+            && focus == BackupRestoreField::ScopeSettings,
         t(
             lang,
             "守护进程设置 (cordd-settings.json，含自动更新间隔)",
@@ -502,7 +515,9 @@ pub fn render_restore_modal(
     let max_sx = chunks[7].x + chunks[7].width;
     let strat_lbl = format!(" {} ", t(lang, "恢复策略:", "Strategy:"));
     let strat_lbl_w = (theme::display_width(&strat_lbl) as u16).min(max_sx.saturating_sub(sx));
-    let strat_style = if focus == BackupRestoreField::Strategy {
+    let strat_style = if hit_map.form_focus == crate::action::FormFocus::Field
+        && focus == BackupRestoreField::Strategy
+    {
         theme::active_tint_style()
     } else {
         theme::modal_style()
@@ -629,7 +644,7 @@ pub fn render_restore_modal(
         chunks[10],
         &format!("[ {} (Esc) ]", t(lang, "取消", "Cancel")),
         &confirm_label,
-        true,
+        hit_map.form_focus,
         hit_map,
     );
 }

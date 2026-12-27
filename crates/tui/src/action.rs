@@ -1091,6 +1091,7 @@ pub enum Action {
     InputBackspace,
     InputClear,
     ModalSwitchField,
+    FocusForm(FormFocus),
     ModalConfirm,
     ModalCancel,
     ModalSelectCommand(usize),
@@ -1747,4 +1748,52 @@ pub enum Effect {
         raw_yaml: String,
         expected: String,
     },
+}
+
+/// 表单保留当前字段，以便按钮获得焦点时不丢失草稿位置。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FormFocus {
+    #[default]
+    Field,
+    Auxiliary,
+    Cancel,
+    Submit,
+}
+impl ModalState {
+    pub(crate) fn form_edges(&self) -> Option<(bool, bool)> {
+        use ModalState::*;
+        Some(match self {
+            ImportProfile { focus, .. } => {
+                (*focus == ImportField::Name, *focus == ImportField::Source)
+            }
+            DnsQuery { focus, .. } => (
+                *focus == DnsQueryField::Domain,
+                *focus == DnsQueryField::RecordType,
+            ),
+            EditProfile { focus, .. } => (
+                *focus == EditProfileField::Name,
+                *focus == EditProfileField::AgeKey,
+            ),
+            BackupExport { focus, .. } => (
+                *focus == BackupExportField::Path,
+                *focus == BackupExportField::ScopeSettings,
+            ),
+            BackupRestore { focus, .. } => (
+                *focus == BackupRestoreField::Path,
+                *focus == BackupRestoreField::Strategy,
+            ),
+            EditOverridesYaml { .. }
+            | EditPort { .. }
+            | EditUpdateInterval { .. }
+            | GeoUrlEdit { .. }
+            | LogExport { .. }
+            | MitmExportCa { .. }
+            | MitmEditHostname { .. }
+            | MitmRunScript { .. }
+            | TailnetEditField { .. }
+            | EditConfigOverride { .. }
+            | ExportProfile { .. } => (true, true),
+            _ => return None,
+        })
+    }
 }

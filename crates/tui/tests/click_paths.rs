@@ -77,6 +77,7 @@ impl Audit {
             );
             self.clicks += 1;
             match t {
+                MouseTarget::FormInput => assert!(next.is_text_input_active()),
                 MouseTarget::Palette(p) => assert_eq!(next.preferences.palette, *p),
                 MouseTarget::RefreshMode(mode) => assert_eq!(next.preferences.refresh_mode, *mode),
                 MouseTarget::Density(density) => assert_eq!(next.preferences.density, *density),
@@ -107,6 +108,13 @@ impl Audit {
     fn pages(&mut self, lang: UiLanguage, size: (u16, u16)) {
         let data = MockBackend::with_daemon_sample_data().snapshot();
         let mut base = support::sample(lang);
+        let mut port = base.clone();
+        port.modal = Some(ModalState::EditPort {
+            value: String::new(),
+            error: None,
+        });
+        port.form_focus = cordtui_tui::action::FormFocus::Submit;
+        self.screen(port, size);
         base.tools.geo_status = data.geo_status.unwrap_or_default();
         base.mitm_modules = data.mitm_modules;
         base.mitm_config = data.mitm_config;

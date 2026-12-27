@@ -15,6 +15,7 @@ use crate::state::AppState;
 use crate::theme::{self, icons};
 
 pub fn render(frame: &mut Frame<'_>, full_area: Rect, state: &mut AppState, hit_map: &mut HitMap) {
+    hit_map.form_focus = state.form_focus;
     hit_map.register(full_area, MouseTarget::ModalBackdrop);
 
     let Some(modal) = &state.modal else {
@@ -936,7 +937,11 @@ fn render_confirm_modal(
             buttons,
             &format!("[ {} (n) ]", t(lang, "取消", "Cancel")),
             &format!("[ {} (y) ]", t(lang, "确认", "Confirm")),
-            *focus_confirm,
+            if *focus_confirm {
+                crate::action::FormFocus::Submit
+            } else {
+                crate::action::FormFocus::Cancel
+            },
             hit_map,
         );
     }
@@ -1045,7 +1050,7 @@ fn render_import_modal(
         chunks[6],
         &format!("[ {} (Esc) ]", t(lang, "取消", "Cancel")),
         &format!("[ {} (Enter) ]", t(lang, "导入", "Import")),
-        true,
+        hit_map.form_focus,
         hit_map,
     );
 }
@@ -1142,7 +1147,7 @@ fn render_dns_query_modal(
         chunks[6],
         &format!("[ {} (Esc) ]", t(lang, "取消", "Cancel")),
         &format!("[ {} (Enter) ]", t(lang, "查询", "Query")),
-        true,
+        hit_map.form_focus,
         hit_map,
     );
 }
@@ -1163,29 +1168,59 @@ pub(crate) fn render_input_box(
     target: MouseTarget,
     hit_map: &mut HitMap,
 ) {
+    if rect.width < 3 || rect.height == 0 {
+        return;
+    }
+    let focused = focused && hit_map.form_focus == crate::action::FormFocus::Field;
+    let colors = theme::colors();
     let style = if focused {
         theme::active_tint_style()
     } else {
-        theme::inner_card_style()
+        theme::primary_text_style().bg(colors.bg_canvas)
     };
-    let text = if focused {
-        let tail = theme::input_tail(value, usize::from(rect.width.saturating_sub(2)));
-        let marker = if tail.len() < value.len() { "‹" } else { " " };
-        format!("{marker}{tail}_")
+    let width = usize::from(rect.width - 2);
+    let edge = "|";
+    let border = (if focused {
+        style.add_modifier(Modifier::BOLD)
     } else {
-        let source = matches!(
-            target,
-            MouseTarget::ImportSourceInput
-                | MouseTarget::EditProfileInput(crate::action::EditProfileField::SourceUrl)
-        );
-        let display = if source && value.contains("://") {
-            theme::redact_source_url(value)
-        } else {
-            theme::truncate_display(value, usize::from(rect.width.saturating_sub(1)))
-        };
-        format!(" {display}")
+        style
+    })
+    .fg(if focused {
+        colors.accent
+    } else {
+        colors.text_muted
+    });
+    frame.render_widget(Block::default().style(style), rect);
+    let source = matches!(
+        target,
+        MouseTarget::ImportSourceInput
+            | MouseTarget::EditProfileInput(crate::action::EditProfileField::SourceUrl)
+    );
+    let text = if focused {
+        let tail = theme::input_tail(value, width.saturating_sub(1));
+        format!("{tail}_")
+    } else if value.is_empty() {
+        "…".into()
+    } else if source && value.contains("://") {
+        theme::truncate_display(&theme::redact_source_url(value), width)
+    } else {
+        theme::truncate_display(value, width)
     };
-    frame.render_widget(Paragraph::new(text).style(style), rect);
+    let ink = if !focused && value.is_empty() {
+        style.fg(colors.text_muted)
+    } else {
+        style
+    };
+    frame.render_widget(
+        Paragraph::new(text).style(ink),
+        Rect::new(rect.x + 1, rect.y, rect.width - 2, 1),
+    );
+    for x in [rect.x, rect.right() - 1] {
+        frame.render_widget(
+            Paragraph::new(edge).style(border),
+            Rect::new(x, rect.y, 1, 1),
+        );
+    }
     hit_map.register(rect, target);
 }
 
@@ -1627,7 +1662,7 @@ pub(crate) fn render_cancel_confirm_buttons(
     area: Rect,
     cancel_label: &str,
     confirm_label: &str,
-    focus_confirm: bool,
+    focus: crate::action::FormFocus,
     hit_map: &mut HitMap,
 ) {
     let confirm_w = (theme::display_width(confirm_label) as u16).min(area.width);
@@ -1637,7 +1672,7 @@ pub(crate) fn render_cancel_confirm_buttons(
     if right_edge >= area.x + confirm_w {
         let confirm_x = right_edge - confirm_w;
         let confirm_rect = Rect::new(confirm_x, area.y, confirm_w, 1);
-        let style = if focus_confirm {
+        let style = if focus == crate::action::FormFocus::Submit {
             theme::pill_accent_style()
         } else {
             theme::pill_subtle_style()
@@ -1650,7 +1685,7 @@ pub(crate) fn render_cancel_confirm_buttons(
 
         if confirm_x > area.x + cancel_w {
             let cancel_rect = Rect::new(confirm_x - cancel_w - 1, area.y, cancel_w, 1);
-            let style = if !focus_confirm {
+            let style = if focus == crate::action::FormFocus::Cancel {
                 theme::pill_badge_style(theme::colors().text_on_accent, theme::colors().warning)
                     .add_modifier(theme::emphasis())
             } else {
@@ -1704,14 +1739,14 @@ pub(crate) fn render_simple_input_modal(
     ])
     .areas(inner);
     frame.render_widget(hint, hint_area);
-    render_input_box(frame, input, value, true, MouseTarget::ModalBody, hit_map);
+    render_input_box(frame, input, value, true, MouseTarget::FormInput, hit_map);
     frame.render_widget(warning, feedback);
     render_cancel_confirm_buttons(
         frame,
         buttons,
         &format!("[ {} (Esc) ]", t(lang, "取消", "Cancel")),
         &format!("[ {submit} (Enter) ]"),
-        true,
+        hit_map.form_focus,
         hit_map,
     );
 }

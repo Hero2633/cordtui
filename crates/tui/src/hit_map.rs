@@ -60,6 +60,7 @@ pub enum MouseTarget {
     /// 弹窗全屏遮罩：倒序遍历时优先命中并拦截所有底层点击与滚轮。
     ModalBackdrop,
     /// 弹窗内部非交互区域：防止点击弹窗内部空白时误关弹窗。
+    FormInput,
     ModalBody,
     /// 弹窗内可滚动列表或正文区。
     ModalScrollable,
@@ -306,6 +307,7 @@ impl From<ImportField> for MouseTarget {
 pub struct HitMap {
     entries: Vec<(Rect, MouseTarget)>,
     pointer: Option<(u16, u16)>,
+    pub(crate) form_focus: crate::action::FormFocus,
     disabled: Vec<Rect>,
     proxies: Vec<((usize, usize), String, String)>,
     connections: Vec<(usize, String, String, bool)>,

@@ -32,6 +32,85 @@ pub fn map_key_event(state: &AppState, key: KeyEvent) -> Action {
 
     // 弹窗打开时优先由弹窗消费按键。
     if let Some(modal) = &state.modal {
+        if let Some((first, last)) = modal.form_edges() {
+            use crate::action::FormFocus::*;
+            let yaml = matches!(modal, ModalState::EditOverridesYaml { .. });
+            let focus = state.form_focus;
+            let buttons = matches!(focus, Cancel | Submit);
+            let back = matches!(key.code, KeyCode::BackTab | KeyCode::Up)
+                || key.code == KeyCode::Tab && key.modifiers.contains(KeyModifiers::SHIFT);
+            let tab = matches!(key.code, KeyCode::Tab | KeyCode::BackTab);
+            if tab || ((!yaml || buttons) && matches!(key.code, KeyCode::Up | KeyCode::Down)) {
+                let clear = matches!(
+                    modal,
+                    ModalState::EditProfile {
+                        has_existing_age_key: true,
+                        ..
+                    }
+                );
+                let inspect = matches!(modal, ModalState::BackupRestore { .. });
+                return match (focus, back) {
+                    (Field, true) if first => Action::FocusForm(Submit),
+                    (Field, false) if last && clear => Action::FocusForm(Auxiliary),
+                    (Field, false) if last => Action::FocusForm(Cancel),
+                    (Field, false) if first && inspect => Action::FocusForm(Auxiliary),
+                    (Field, true)
+                        if matches!(
+                            modal,
+                            ModalState::BackupRestore {
+                                focus: BackupRestoreField::ScopeProfiles,
+                                ..
+                            }
+                        ) =>
+                    {
+                        Action::FocusForm(Auxiliary)
+                    }
+                    (Field, true)
+                        if !matches!(
+                            modal,
+                            ModalState::ImportProfile { .. } | ModalState::DnsQuery { .. }
+                        ) =>
+                    {
+                        Action::MoveUp
+                    }
+                    (Field, _) => Action::ModalSwitchField,
+                    (Cancel, true) if clear => Action::FocusForm(Auxiliary),
+                    (Cancel, true) | (Submit, false) => Action::FocusForm(Field),
+                    (Cancel, false) => Action::FocusForm(Submit),
+                    (Submit, true) => Action::FocusForm(Cancel),
+                    (Auxiliary, _) if inspect => Action::SelectBackupRestoreField(if back {
+                        BackupRestoreField::Path
+                    } else {
+                        BackupRestoreField::ScopeProfiles
+                    }),
+                    (Auxiliary, true) => Action::FocusForm(Field),
+                    (Auxiliary, false) => Action::FocusForm(Cancel),
+                };
+            }
+            if focus != Field {
+                return match key.code {
+                    KeyCode::Left | KeyCode::Right if buttons => {
+                        Action::FocusForm(if focus == Cancel { Submit } else { Cancel })
+                    }
+                    KeyCode::Esc => Action::ModalCancel,
+                    KeyCode::Enter | KeyCode::Char(' ') if focus == Cancel => Action::ModalCancel,
+                    KeyCode::Enter | KeyCode::Char(' ') if focus == Auxiliary => {
+                        if matches!(modal, ModalState::BackupRestore { .. }) {
+                            Action::InspectBackupArchive
+                        } else {
+                            Action::ToggleClearProfileAgeKey
+                        }
+                    }
+                    KeyCode::Enter | KeyCode::Char(' ') => Action::ModalConfirm,
+                    KeyCode::Char('s' | 'S')
+                        if yaml && key.modifiers.contains(KeyModifiers::CONTROL) =>
+                    {
+                        Action::ModalConfirm
+                    }
+                    _ => Action::Noop,
+                };
+            }
+        }
         return map_modal_key(modal, key);
     }
 
@@ -762,6 +841,7 @@ pub fn map_mouse_event(
                 }
                 // 弹窗可能恰好盖住上一次点击的位置，第二次按下不能代替确认。
                 MouseTarget::ModalConfirm if is_double => Action::Noop,
+                MouseTarget::FormInput => Action::FocusForm(crate::action::FormFocus::Field),
                 MouseTarget::ModalConfirm => Action::ModalConfirm,
                 MouseTarget::ModalCancel => Action::ModalCancel,
                 MouseTarget::CommandPaletteRow(idx) => Action::ModalSelectCommand(*idx),

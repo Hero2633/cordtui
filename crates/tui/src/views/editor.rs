@@ -160,7 +160,7 @@ pub(super) fn render(
                     offset,
                 },
             );
-            if selected {
+            if selected && hits.form_focus == crate::action::FormFocus::Field {
                 let x = field.x.saturating_add((col - offset) as u16);
                 if x < field.right() {
                     frame.buffer_mut()[(x, field.y)]
@@ -196,5 +196,5 @@ pub(super) fn render(
         Paragraph::new(position).style(theme::muted_style()),
         section(footer, 0, available),
     );
-    render_cancel_confirm_buttons(frame, footer, cancel, save, true, hits);
+    render_cancel_confirm_buttons(frame, footer, cancel, save, hits.form_focus, hits);
 }

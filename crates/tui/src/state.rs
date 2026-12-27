@@ -674,6 +674,7 @@ pub struct AppState {
     pub sysproxy_available: bool,
     pub sysproxy: SystemProxyStatus,
     pub capabilities: BackendCapabilities,
+    pub form_focus: crate::action::FormFocus,
     pub modal: Option<ModalState>,
     pending_form: Option<forms::Pending>,
     pub(crate) palette: palette::Palette,
@@ -733,6 +734,7 @@ impl AppState {
             sysproxy_available: false,
             sysproxy: SystemProxyStatus::default(),
             capabilities,
+            form_focus: Default::default(),
             modal: None,
             pending_form: None,
             palette: Default::default(),
@@ -1055,6 +1057,9 @@ impl AppState {
 
     /// 判断当前是否处于文本编辑态（搜索输入或文本弹窗），用于屏蔽单键快捷操作。
     pub fn is_text_input_active(&self) -> bool {
+        if self.form_focus != crate::action::FormFocus::Field {
+            return false;
+        }
         if let Some(modal) = &self.modal {
             if let ModalState::NodeSync(dialog) = modal {
                 return dialog.cursor.searching;
@@ -1136,6 +1141,79 @@ impl AppState {
     pub fn reduce(&mut self, action: Action) -> Vec<Effect> {
         if self.guard_form(&action) {
             return Vec::new();
+        }
+        if let Action::FocusForm(focus) = action {
+            if self
+                .modal
+                .as_ref()
+                .and_then(ModalState::form_edges)
+                .is_some()
+                && !self.tools.config_overrides_saving
+            {
+                use crate::action::FormFocus;
+                if focus == FormFocus::Field || focus == FormFocus::Auxiliary {
+                    let first = self.form_focus == FormFocus::Submit;
+                    match &mut self.modal {
+                        Some(ModalState::ImportProfile { focus, .. }) => {
+                            *focus = if first {
+                                ImportField::Name
+                            } else {
+                                ImportField::Source
+                            }
+                        }
+                        Some(ModalState::DnsQuery { focus, .. }) => {
+                            *focus = if first {
+                                DnsQueryField::Domain
+                            } else {
+                                DnsQueryField::RecordType
+                            }
+                        }
+                        Some(ModalState::EditProfile { focus, .. }) => {
+                            *focus = if first {
+                                EditProfileField::Name
+                            } else {
+                                EditProfileField::AgeKey
+                            }
+                        }
+                        Some(ModalState::BackupExport { focus, .. }) => {
+                            *focus = if first {
+                                BackupExportField::Path
+                            } else {
+                                BackupExportField::ScopeSettings
+                            }
+                        }
+                        Some(ModalState::BackupRestore { focus, .. }) => {
+                            *focus = if first {
+                                BackupRestoreField::Path
+                            } else {
+                                BackupRestoreField::Strategy
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                self.form_focus = focus;
+            }
+            return Vec::new();
+        }
+        if matches!(
+            action,
+            Action::ModalCancel
+                | Action::DismissOverlay
+                | Action::ModalConfirm
+                | Action::SelectImportField(_)
+                | Action::SelectDnsQueryField(_)
+                | Action::SelectEditProfileField(_)
+                | Action::SelectBackupExportField(_)
+                | Action::SelectBackupRestoreField(_)
+                | Action::ToggleBackupScope(_)
+                | Action::ToggleRestoreStrategy
+                | Action::EditYaml(_)
+                | Action::CycleProfileAutoUpdate
+                | Action::InspectBackupArchive
+        ) || self.modal.is_none()
+        {
+            self.form_focus = Default::default();
         }
         if self.handle_yaml(&action) {
             return Vec::new();
@@ -1624,6 +1702,7 @@ impl AppState {
             Action::InputClear => {
                 self.handle_input_clear();
             }
+            Action::FocusForm(_) => {}
             Action::ModalSwitchField => {
                 if let Some(modal) = &mut self.modal {
                     match modal {
