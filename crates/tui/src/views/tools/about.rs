@@ -175,6 +175,9 @@ fn controls(frame: &mut Frame<'_>, area: Rect, state: &AppState, hits: &mut HitM
         };
         frame.render_widget(Paragraph::new(text).style(style), rect);
         hits.register(rect, target);
+        if !enabled {
+            hits.disable_hover(rect);
+        }
         x += rect.width + 1;
     }
 }

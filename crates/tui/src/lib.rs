@@ -367,16 +367,6 @@ fn draw_frame<B: Backend>(
 ) -> Result<(), TuiError> {
     terminal.draw(|frame| {
         views::render(frame, state, hit_map);
-        if let Some(rect) = hit_map
-            .hover()
-            .filter(|r| hit_map.entries().iter().any(|(area, _)| area == r))
-        {
-            let line = views::row(rect.intersection(frame.area()), 0);
-            frame.buffer_mut().set_style(
-                line,
-                ratatui::style::Style::default().add_modifier(ratatui::style::Modifier::UNDERLINED),
-            );
-        }
     })?;
     Ok(())
 }

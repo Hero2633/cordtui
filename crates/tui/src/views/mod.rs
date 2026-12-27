@@ -92,8 +92,13 @@ pub(crate) fn render_pills_right(
 /// 顶层渲染入口：每帧先清空 `HitMap`，再按绘制顺序渲染并注册可点击区域。
 pub fn render(frame: &mut Frame<'_>, state: &mut AppState, hit_map: &mut HitMap) {
     theme::with_palette(state.preferences.palette, state.modal.is_some(), || {
-        render_frame(frame, state, hit_map)
+        render_frame(frame, state, hit_map);
     });
+    if hit_map.hover().is_some() {
+        theme::with_palette(state.preferences.palette, false, || {
+            hit_map.paint_hover(frame.buffer_mut())
+        });
+    }
 }
 
 fn render_frame(frame: &mut Frame<'_>, state: &mut AppState, hit_map: &mut HitMap) {

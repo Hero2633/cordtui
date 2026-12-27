@@ -305,7 +305,8 @@ impl From<ImportField> for MouseTarget {
 #[derive(Debug, Default, Clone)]
 pub struct HitMap {
     entries: Vec<(Rect, MouseTarget)>,
-    hover: Option<Rect>,
+    pointer: Option<(u16, u16)>,
+    disabled: Vec<Rect>,
     proxies: Vec<((usize, usize), String, String)>,
     connections: Vec<(usize, String, String, bool)>,
 }
@@ -317,6 +318,7 @@ impl HitMap {
 
     pub fn clear(&mut self) {
         self.entries.clear();
+        self.disabled.clear();
         self.proxies.clear();
         self.connections.clear();
     }
@@ -408,27 +410,63 @@ impl HitMap {
 
     /// 仅在可交互区域变化时请求重绘，忽略同一按钮内的移动。
     pub(crate) fn move_pointer(&mut self, x: u16, y: u16) -> bool {
-        let next = self
+        let previous = self.hover();
+        self.pointer = Some((x, y));
+        previous != self.hover()
+    }
+
+    pub(crate) fn disable_hover(&mut self, rect: Rect) {
+        self.disabled.push(rect);
+    }
+
+    // 重排或异步打开弹窗后，用新一帧的层级重新命中。
+    pub(crate) fn hover(&self) -> Option<Rect> {
+        let (x, y) = self.pointer?;
+        let (rect, target) = self
             .entries
             .iter()
             .rev()
-            .find(|(rect, _)| rect_contains(*rect, x, y))
-            .and_then(|(rect, target)| match target {
+            .find(|(r, _)| rect_contains(*r, x, y))?;
+        if self.disabled.contains(rect)
+            || matches!(
+                target,
                 MouseTarget::ScrollArea(_)
-                | MouseTarget::ModalBody
-                | MouseTarget::ModalBackdrop
-                | MouseTarget::ModalScrollable => None,
-                _ => Some(*rect),
-            });
-        let changed = self.hover != next;
-        self.hover = next;
-        changed
+                    | MouseTarget::ModalBody
+                    | MouseTarget::ModalBackdrop
+                    | MouseTarget::ModalScrollable
+            )
+        {
+            return None;
+        }
+        Some(*rect)
     }
-    pub(crate) fn hover(&self) -> Option<Rect> {
-        self.hover
+
+    pub(crate) fn paint_hover(&self, buf: &mut ratatui::buffer::Buffer) {
+        use ratatui::style::{Color, Modifier};
+        let Some(rect) = self.hover() else { return };
+        for pos in rect.intersection(buf.area).positions() {
+            let cell = &mut buf[pos];
+            match cell.bg {
+                Color::Rgb(r, g, b) => {
+                    let tint = |c: u8| {
+                        if g > 160 {
+                            c.saturating_sub(18)
+                        } else {
+                            c.saturating_add(18)
+                        }
+                    };
+                    cell.bg = Color::Rgb(tint(r), tint(g), tint(b));
+                }
+                Color::Indexed(_) if cell.bg != crate::theme::colors().bg_active_tint => {
+                    cell.bg = crate::theme::colors().bg_active_tint;
+                }
+                _ => cell.modifier.insert(Modifier::BOLD),
+            }
+        }
     }
+
     pub(crate) fn reset_pointer(&mut self) {
-        self.hover = None;
+        self.pointer = None;
     }
 
     /// 倒序命中检测：后绘制（层级更高）的组件优先命中。
@@ -639,4 +677,40 @@ mod tests {
         assert!(!tracker.register_click(10, 5, t0 + Duration::from_millis(700)));
         assert!(!tracker.register_click(11, 5, t0 + Duration::from_millis(750)));
     }
+}
+
+#[test]
+fn hover_tracks_the_topmost_live_control_without_underlining() {
+    use ratatui::{
+        buffer::Buffer,
+        style::{Color, Modifier},
+    };
+    let mut hits = HitMap::new();
+    let area = Rect::new(0, 0, 10, 3);
+    let button = Rect::new(6, 1, 4, 1);
+    hits.register(area, MouseTarget::HelpButton);
+    hits.register(button, MouseTarget::CommandPaletteButton);
+    let mut buf = Buffer::empty(area);
+    for cell in &mut buf.content {
+        cell.bg = Color::Rgb(22, 22, 22);
+    }
+    assert!(hits.move_pointer(0, 0));
+    assert!(!hits.move_pointer(1, 2));
+    hits.paint_hover(&mut buf);
+    assert!(
+        buf.content
+            .iter()
+            .all(|c| c.bg != Color::Rgb(22, 22, 22) && !c.modifier.contains(Modifier::UNDERLINED))
+    );
+    assert!(hits.move_pointer(7, 1));
+    assert_eq!(hits.hover(), Some(button));
+    hits.disable_hover(button);
+    assert_eq!(hits.hover(), None);
+    hits.clear();
+    hits.register(area, MouseTarget::HelpButton);
+    hits.register(area, MouseTarget::ModalBackdrop);
+    assert_eq!(hits.hover(), None);
+    hits.clear();
+    hits.register(area, MouseTarget::ScrollArea(ScrollRegion::ToolsInfo));
+    assert_eq!(hits.hover(), None);
 }

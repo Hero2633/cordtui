@@ -8,7 +8,7 @@
 
 **当前阶段**为 Phase 5，v0.1.3 已[正式发布](https://github.com/Hero2633/cordtui/releases/tag/v0.1.3)。六页界面默认采用 Obsidian，保留旧主题与配置兼容性。Phase 4 的 [FC-1～FC-12](docs/flclash-parity-gaps.md) 和本地节点同步 [NS-1～NS-10](docs/roadmap.md#node-sync) 已交付。
 
-- v0.1.4 [全局交互与表单计划](docs/design/interaction-plan.md)已建立，[UX-1～UX-7](docs/roadmap.md#interaction) 已完成至 UX-1。开发分支为 `feat/v0.1.4-interaction`。保留六个主页面和工具子页的布局，按已确认的原型调整表单留白与键鼠反馈。每项验收后同步进度，签名提交并核对开发分支对应提交的 CI。
+- v0.1.4 [全局交互与表单计划](docs/design/interaction-plan.md)已建立，[UX-1～UX-7](docs/roadmap.md#interaction) 已完成至 UX-2。开发分支为 `feat/v0.1.4-interaction`。保留六个主页面和工具子页的布局，按已确认的原型调整表单留白与键鼠反馈。每项验收后同步进度，签名提交并核对开发分支对应提交的 CI。
 - v0.1.3 [版本管理方案](docs/version-management.md)的[路线图 UP-1～UP-5](docs/roadmap.md#version-management)均已在 `feat/v0.1.3-upgrade` 完成。验收记录涵盖[关于页交互](docs/design/updates.md)、[双架构兼容性](docs/compatibility.md)和[升级与回退](docs/design/vm-checks.md#upgrade-013)。按[发布维护](CONTRIBUTING.md#发布维护)复核开发分支、主线同一提交的 CI 和正式产物，保留旧版及原配置。
 - UI-5.23、UI-5.24、UI-5.25 和 UI-5.49 已完成[表单、重连和终端适配验收](docs/design/interaction.md)。v0.1.1 到 v0.1.2 的[原位升级](docs/design/vm-checks.md)已验证。
 - UI-5.39 已完成[六项短时负载测试](docs/design/performance.md)。8～24 小时长稳未执行，该项保留未勾选状态。
