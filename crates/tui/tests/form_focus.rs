@@ -133,3 +133,81 @@ fn profile_rejects_invalid_drafts_and_accepts_interval_bounds() {
         }
     }
 }
+#[test]
+fn profile_focus_and_mask_survive_theme_density_and_language_changes() {
+    use cordtui_domain::UiLanguage;
+    use ratatui::{Terminal, backend::TestBackend};
+    let mut s = profile();
+    if let Some(ModalState::EditProfile {
+        source_url,
+        age_key_input,
+        has_existing_age_key,
+        ..
+    }) = &mut s.modal
+    {
+        *source_url = "https://example.com/private-path".into();
+        *age_key_input = "hidden-value".into();
+        *has_existing_age_key = true;
+    }
+    for _ in 0..5 {
+        press(&mut s, KeyCode::Tab);
+    }
+    assert_eq!(s.form_focus, FormFocus::Auxiliary);
+    press(&mut s, KeyCode::Tab);
+    press(&mut s, KeyCode::Tab);
+    assert_eq!(s.form_focus, FormFocus::Submit);
+    for lang in [UiLanguage::ZhCn, UiLanguage::EnUs] {
+        s.language = lang;
+        for palette in preferences::Palette::ALL {
+            s.preferences.palette = palette;
+            for density in preferences::Density::ALL {
+                s.preferences.density = density;
+                for (w, h) in [
+                    (60, 20),
+                    (80, 24),
+                    (100, 30),
+                    (120, 36),
+                    (140, 42),
+                    (160, 45),
+                    (200, 55),
+                ] {
+                    let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+                    let mut hits = HitMap::new();
+                    terminal.draw(|f| render(f, &mut s, &mut hits)).unwrap();
+                    let buf = terminal.backend().buffer();
+                    let text = buf.content.iter().map(|c| c.symbol()).collect::<String>();
+                    assert!(!text.contains("private-path") && !text.contains("hidden-value"));
+                    let save = hits.center_of(&MouseTarget::ModalConfirm).unwrap();
+                    let cancel = hits.center_of(&MouseTarget::ModalCancel).unwrap();
+                    assert_ne!(buf[save].bg, buf[cancel].bg);
+                    assert!(
+                        hits.center_of(&MouseTarget::EditProfileClearAgeKey)
+                            .is_some()
+                    );
+                }
+            }
+        }
+    }
+    press(&mut s, KeyCode::BackTab);
+    press(&mut s, KeyCode::BackTab);
+    assert_eq!(s.form_focus, FormFocus::Auxiliary);
+    press(&mut s, KeyCode::Char(' '));
+    press(&mut s, KeyCode::Tab);
+    press(&mut s, KeyCode::Tab);
+    assert!(press(&mut s, KeyCode::Enter).is_empty());
+    assert!(matches!(
+        s.modal,
+        Some(ModalState::Confirm {
+            focus_confirm: false,
+            ..
+        })
+    ));
+    press(&mut s, KeyCode::Esc);
+    assert!(matches!(
+        s.modal,
+        Some(ModalState::EditProfile {
+            clear_age_key: true,
+            ..
+        })
+    ));
+}

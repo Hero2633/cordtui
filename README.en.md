@@ -76,6 +76,10 @@ Guides in Chinese · [Keyboard and mouse](docs/keybindings.md) · [Node sync](do
 
 ## Screenshots
 
+Press `e` on Profiles to edit a profile. Use `Tab` and `Shift+Tab` to move between fields, Cancel and Save. Hovering over a node highlights the target without switching routes.
+
+![Profile editor at 80×24](docs/images/en/edit-profile.png)
+
 | Dashboard | Profiles |
 | --- | --- |
 | ![Current route and live throughput](docs/images/en/dashboard.png) | ![Subscriptions and local profiles](docs/images/en/profiles.png) |
@@ -86,7 +90,7 @@ Guides in Chinese · [Keyboard and mouse](docs/keybindings.md) · [Node sync](do
 
 ## Upgrades and recovery
 
-In v0.1.3, **Tools → About** shows the client and daemon as a pair, with a separate row for Concord. Press `u` to check now or turn off the default daily checks. Installation requires confirmation. **Upgrade all** skips unverified core combinations. See the [compatibility matrix](docs/compatibility.md).
+In v0.1.4, **Tools → About** shows the client and daemon as a pair, with a separate row for Concord. Press `u` to check now or turn off the default daily checks. Installation requires confirmation. **Upgrade all** skips unverified core combinations. See the [compatibility matrix](docs/compatibility.md).
 
 The v0.1.2 updater handles the first upgrade. Back up your configuration and subscription sources, and keep an independent management connection available. These commands update `cordtui` and `cordd` to the latest stable release and keep your installed Concord version. The upgrade restarts an active `cordd.service`, which may briefly interrupt proxy connections.
 
@@ -98,7 +102,7 @@ cordd --version
 cordtui status
 ```
 
-The v0.1.3 updater verifies checksums, both programs and the core configuration before replacing files. It attempts a full rollback if a switch or health check fails. Keep the backups if recovery is incomplete. See the [release notes](docs/releases/v0.1.3.md).
+The v0.1.4 updater verifies checksums, both programs and the core configuration before replacing files. It attempts a full rollback if a switch or health check fails. Keep the backups if recovery is incomplete. See the [release notes](docs/releases/v0.1.4.md).
 
 When upgrading from v0.1.0, record your routing mode, TUN state and manual selections first. Review them after the upgrade and reapply any settings the old version did not persist. See [backup, upgrade and rollback (Chinese)](docs/user-guide.md#upgrade).
 

@@ -6,12 +6,13 @@
 
 Phase 4 的 FC-1～FC-12 和[本地节点同步](#node-sync)均已交付。v0.1.3 的[双架构候选包](compatibility.md)与[旧版升级、故障回退](design/vm-checks.md#upgrade-013)已通过验收。
 
-正在实施 [v0.1.4 全局交互与表单改进](#interaction)。参阅[交互验收记录](design/interaction-014.md)。
+已完成 [v0.1.4 全局交互与表单改进](#interaction)。参阅[交互验收记录](design/interaction-014.md)。
 
 UI-5.39 的六项隔离短时负载测试已完成。8～24 小时长稳未执行，仍保留未勾选状态。外部账号、线路和模块的验证限制见[实机记录](design/vm-checks.md)。
 
 | 版本 | 主要变化 | 验收依据 |
 | --- | --- | --- |
+| v0.1.4 | 全局悬停、表单焦点与配置更新提示 | [交互与性能](design/interaction-014.md) |
 | v0.1.3 | 版本检查、兼容性、配套升级与恢复 | [关于页](design/updates.md) · [升级演练](design/vm-checks.md#upgrade-013) |
 | v0.1.2 | 表单提交、断连恢复、窄屏布局与颜色对比 | [交互记录](design/interaction.md) |
 | v0.1.1 | 持久化、节点同步、搜索、刷新与界面密度 | [恢复矩阵](persistence.md) · [节点同步](design/node-sync.md) · [终端性能](design/performance.md) |
@@ -29,7 +30,7 @@ UI-5.39 的六项隔离短时负载测试已完成。8～24 小时长稳未执�
 - [x] UX-4 实现配置编辑的 21 行留白版，验证本地文件、远程订阅、实际更新间隔与失败恢复。
 - [x] UX-5 迁移其余表单和弹窗，覆盖导入、DNS、备份恢复、YAML、节点同步及多层确认。
 - [x] UX-6 逐页复核六个主页面和 18 个工具子页，验证焦点、选中、生效与悬停互不干扰。
-- [ ] UX-7 完成双语七尺寸、主题、真实终端、隔离环境、性能及回退验收，同步操作文档。
+- [x] UX-7 完成双语七尺寸、主题、真实终端、隔离环境、性能及回退验收，同步操作文档。
 
 <a id="version-management"></a>
 

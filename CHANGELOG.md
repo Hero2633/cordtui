@@ -6,6 +6,12 @@
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-27
+
+- 悬停反馈覆盖命中的按钮或行，节点延迟独立命中。保留主页面和工具子页布局。
+- 空输入框显示边界。表单的取消和提交按钮支持键盘遍历。优化导入、DNS、备份恢复和配置编辑的留白与提示。
+- 编辑配置时读取全局更新间隔，区分本地文件、关联节点和远程订阅。修正校验失败后的焦点。
+
 ## [0.1.3] - 2026-12-27
 
 ### 版本管理
@@ -59,7 +65,8 @@
 - 提供非交互 CLI、systemd 安装脚本和四种 Linux 构建。每包包含 `cordtui` 和 `cordd`，Concord 单独安装。
 - 早期开发版的 HTTP 控制器后端、独立内核服务和外部订阅定时器已移除。首次正式发布不提供旧开发版配置的自动迁移。
 
-[Unreleased]: https://github.com/Hero2633/cordtui/compare/v0.1.3...HEAD
+[Unreleased]: https://github.com/Hero2633/cordtui/compare/v0.1.4...HEAD
+[0.1.4]: https://github.com/Hero2633/cordtui/releases/tag/v0.1.4
 [0.1.3]: https://github.com/Hero2633/cordtui/releases/tag/v0.1.3
 [0.1.2]: https://github.com/Hero2633/cordtui/releases/tag/v0.1.2
 [0.1.1]: https://github.com/Hero2633/cordtui/releases/tag/v0.1.1

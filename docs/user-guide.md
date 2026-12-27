@@ -51,10 +51,10 @@ sudo bash install-cordtui.sh
 
 #### 2. 准备同版本的文件
 
-以下命令以 [v0.1.3](https://github.com/Hero2633/cordtui/releases/tag/v0.1.3) 的 musl 包为例。在空目录中打开终端，设定文件名并下载对应标签的安装脚本。使用其他版本时修改 `tag`，使用 GNU 包时将 `abi` 改为 `gnu`。后续命令在同一终端执行。
+以下命令以 [v0.1.4](https://github.com/Hero2633/cordtui/releases/tag/v0.1.4) 的 musl 包为例。在空目录中打开终端，设定文件名并下载对应标签的安装脚本。使用其他版本时修改 `tag`，使用 GNU 包时将 `abi` 改为 `gnu`。后续命令在同一终端执行。
 
 ```sh
-tag=v0.1.3
+tag=v0.1.4
 abi=musl
 pkg="cordtui-${tag}-$(uname -m)-unknown-linux-${abi}.tar.gz"
 curl -fsSLo install-cordtui.sh "https://raw.githubusercontent.com/Hero2633/cordtui/$tag/scripts/install.sh"
@@ -126,6 +126,14 @@ cordtui
 | `6` 工具 | 方向键选择，`Enter` 进入子页。管理网络、资源、日志、备份和终端偏好 |
 
 `Ctrl+P` 或 `:` 搜索命令、节点、策略组、配置与设置，也可按 YAML 键名查找。`Tab` 切换分类。节点和配置先定位，再按 `Enter` 确认切换。`mode rule` 等命令会直接执行。最近五项只保留到客户端退出。
+
+### 编辑配置与自动更新
+
+在配置页选择一行，按 `e`。字段标签在输入框上方。空框里的提示不会写入配置。用 `Tab` 和 `Shift+Tab` 正反切换，空格切换自动更新。输入时按 `Enter` 可以直接提交。焦点在底部按钮上时，左右键切换按钮，`Enter` 执行当前按钮。`Esc` 逐层返回。长错误可用 `PgUp` 和 `PgDn` 阅读。关闭窗口不会撤回已发送的请求。
+
+- 本地 YAML 不会自动下载。开启[节点同步](#node-sync)后，已关联的节点随来源订阅更新。填写订阅地址并保存会转为远程订阅。
+- 远程订阅显式禁用时不自动更新。单独间隔为 1～43200 分钟，优先于全局值。留空时显示守护进程返回的实际全局间隔，零表示关闭。间隔是到期判断条件，实际时间还取决于调度和网络。
+- 已保存的 Age 私钥留空保留。选择清除后，保存前还需确认。地址失焦后脱敏，分享截图前请确认焦点不在地址上。
 
 ### 读懂连接和流量
 

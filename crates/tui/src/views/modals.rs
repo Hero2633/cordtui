@@ -1216,7 +1216,8 @@ pub(crate) fn input_with_hint(
     } else {
         theme::primary_text_style().bg(colors.bg_canvas)
     };
-    let width = usize::from(rect.width - 2);
+    let pad = u16::from(rect.width >= 8);
+    let width = usize::from(rect.width - 2 - pad * 2);
     let edge = "|";
     let border = (if focused {
         style.add_modifier(Modifier::BOLD)
@@ -1251,7 +1252,7 @@ pub(crate) fn input_with_hint(
     };
     frame.render_widget(
         Paragraph::new(text).style(ink),
-        Rect::new(rect.x + 1, rect.y, rect.width - 2, 1),
+        Rect::new(rect.x + 1 + pad, rect.y, width as u16, 1),
     );
     for x in [rect.x, rect.right() - 1] {
         frame.render_widget(
@@ -1713,7 +1714,7 @@ pub(crate) fn render_cancel_confirm_buttons(
         let style = if focus == crate::action::FormFocus::Submit {
             theme::pill_accent_style()
         } else {
-            theme::pill_subtle_style()
+            theme::pill_subtle_style().bg(theme::colors().bg_track)
         };
         frame.render_widget(
             Paragraph::new(Span::styled(confirm_label, style)),
@@ -1727,7 +1728,7 @@ pub(crate) fn render_cancel_confirm_buttons(
                 theme::pill_badge_style(theme::colors().text_on_accent, theme::colors().warning)
                     .add_modifier(theme::emphasis())
             } else {
-                theme::pill_subtle_style()
+                theme::pill_subtle_style().bg(theme::colors().bg_track)
             };
             frame.render_widget(
                 Paragraph::new(Span::styled(cancel_label, style)),

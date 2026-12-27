@@ -45,6 +45,18 @@ const MATRIX: &[Combination] = &[
         arch: "aarch64",
         result: Compatibility::Verified,
     },
+    Combination {
+        client: "0.1.4",
+        kernel: "v0.1.1+3",
+        arch: "x86_64",
+        result: Compatibility::Verified,
+    },
+    Combination {
+        client: "0.1.4",
+        kernel: "v0.1.1+3",
+        arch: "aarch64",
+        result: Compatibility::Verified,
+    },
 ];
 
 pub fn lookup(client: &str, kernel: &str, arch: &str) -> Compatibility {
@@ -76,6 +88,7 @@ mod tests {
             Compatibility::Verified
         );
         for arch in ["x86_64", "aarch64"] {
+            assert_eq!(lookup("0.1.4", "v0.1.1+3", arch), Compatibility::Verified);
             assert_eq!(lookup("0.1.3", "v0.1.1+3", arch), Compatibility::Verified);
         }
         for (app, core, arch) in [

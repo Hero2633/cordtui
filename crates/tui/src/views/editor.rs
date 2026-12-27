@@ -120,7 +120,7 @@ pub(super) fn render(
         let y = (n - editor.top) as u16;
         let rect = row(body, y);
         let field = section(rect, gutter, rect.width.saturating_sub(gutter));
-        let selected = active == n;
+        let selected = active == n && hits.form_focus == crate::action::FormFocus::Field;
         let style = if selected {
             theme::active_tint_style()
         } else {
@@ -160,7 +160,7 @@ pub(super) fn render(
                     offset,
                 },
             );
-            if selected && hits.form_focus == crate::action::FormFocus::Field {
+            if selected {
                 let x = field.x.saturating_add((col - offset) as u16);
                 if x < field.right() {
                     frame.buffer_mut()[(x, field.y)]

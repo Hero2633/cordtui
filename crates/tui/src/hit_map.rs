@@ -448,6 +448,10 @@ impl HitMap {
         let Some(rect) = self.hover() else { return };
         for pos in rect.intersection(buf.area).positions() {
             let cell = &mut buf[pos];
+            if (pos.x == rect.x || pos.x + 1 == rect.right()) && cell.symbol() == "|" {
+                cell.fg = crate::theme::colors().accent;
+                cell.modifier.insert(Modifier::BOLD);
+            }
             match cell.bg {
                 Color::Rgb(r, g, b) => {
                     let tint = |c: u8| {
@@ -459,7 +463,10 @@ impl HitMap {
                     };
                     cell.bg = Color::Rgb(tint(r), tint(g), tint(b));
                 }
-                Color::Indexed(_) if cell.bg != crate::theme::colors().bg_active_tint => {
+                Color::Indexed(_)
+                    if cell.bg != crate::theme::colors().bg_active_tint
+                        && cell.bg != crate::theme::colors().accent =>
+                {
                     cell.bg = crate::theme::colors().bg_active_tint;
                 }
                 _ => cell.modifier.insert(Modifier::BOLD),

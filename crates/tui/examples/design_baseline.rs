@@ -36,7 +36,93 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("compact") => Density::Compact,
         _ => return Err("expected comfortable, balanced or compact".into()),
     };
-    if args.next().as_deref() == Some("--updates") {
+    let mode = args.next();
+    if mode.as_deref() == Some("--gallery") {
+        base.profiles.store_available = true;
+        let zh = lang == UiLanguage::ZhCn;
+        base.profiles.entries[0].name = if zh { "本地示例" } else { "Local sample" }.into();
+        let mut remote = base.profiles.entries[0].clone();
+        remote.name = if zh { "远程示例" } else { "Remote sample" }.into();
+        remote.active = false;
+        remote.id = "remote".into();
+        remote.source_url = Some("https://example.com/demo.yaml".into());
+        base.profiles.entries.push(remote);
+        base.runtime_info.get_or_insert_default().daemon_version =
+            Some(env!("CARGO_PKG_VERSION").into());
+        if let Some(r) = base.persisted_traffic_report.as_mut() {
+            use cordtui_domain::{TrafficBucket, TrafficRankItem};
+            r.buckets = (0..24)
+                .map(|i| TrafficBucket {
+                    label: format!("{i:02}:00"),
+                    proxy_bytes: ((i * 41 + 13) % 57 + 3) * 1048576,
+                    direct_bytes: ((i * 7 + 4) % 16 + 1) * 1048576,
+                })
+                .collect();
+            r.proxy_bytes = r.buckets.iter().map(|b| b.proxy_bytes).sum();
+            r.direct_bytes = r.buckets.iter().map(|b| b.direct_bytes).sum();
+            r.total_bytes = r.proxy_bytes + r.direct_bytes;
+            r.proxy_ratio_percent = (100 * r.proxy_bytes / r.total_bytes) as u8;
+            r.upload_bytes = r.total_bytes / 8;
+            r.download_bytes = r.total_bytes - r.upload_bytes;
+            let list = |ns: [&str; 3]| {
+                ns.into_iter()
+                    .zip([5, 2, 1])
+                    .map(|(name, x)| TrafficRankItem {
+                        name: name.into(),
+                        total_bytes: r.total_bytes * x / 8,
+                    })
+                    .collect::<Vec<_>>()
+            };
+            r.top_apps = list(["Browser", "Terminal", "Updater"]);
+            r.top_nodes = list(["HK-01", "JP-01", "DIRECT"]);
+            r.top_domains = list(["example.com", "example.org", "example.net"]);
+            r.all_apps = r.top_apps.clone();
+            r.all_domains = r.top_domains.clone();
+            r.all_nodes = r.top_nodes.clone();
+            r.total_app_count = 3;
+            r.total_domain_count = 3;
+            r.total_node_count = 3;
+        }
+
+        let mut edit = base.clone();
+        edit.reduce(Action::SwitchTab(Tab::Profiles));
+        edit.reduce(Action::OpenEditProfileModal);
+        capture(dir, size, "EditProfile", edit)?;
+        let mut proxy = base.clone();
+        let catalog = &mut proxy.proxies.catalog;
+        for (i, region) in [
+            "SG", "TW", "DE", "US", "GB", "FR", "CA", "AU", "NL", "IT", "ES", "KR", "IN", "BR",
+            "FI", "SE",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let name = format!("{region}-01");
+            catalog.groups[0].members.push(name.clone());
+            catalog.nodes.push(cordtui_domain::ProxyNode {
+                name,
+                node_type: if i % 2 == 0 { "Trojan" } else { "Shadowsocks" }.into(),
+                delay_ms: Some(32 + (i as u32 * 37) % 210),
+                alive: true,
+                udp: true,
+            });
+        }
+
+        proxy.reduce(Action::SwitchTab(Tab::Proxies));
+        proxy.proxies.selected_node = 1;
+        let mut terminal = Terminal::new(TestBackend::new(size.0, size.1))?;
+        let mut hits = HitMap::new();
+        terminal.draw(|f| render(f, &mut proxy, &mut hits))?;
+        if let Some((x, y)) = hits.center_of(&cordtui_tui::MouseTarget::ProxyNodeDelayButton {
+            group_index: 0,
+            node_index: 4,
+        }) {
+            hits.move_pointer(x, y);
+            terminal.draw(|f| render(f, &mut proxy, &mut hits))?;
+        }
+        support::write_cells(dir, "Hover", terminal.backend().buffer())?;
+    }
+    if mode.as_deref() == Some("--updates") {
         use cordtui_domain::release::Release;
         use cordtui_tui::{UpgradeScope, state::now_unix_secs};
         let client = env!("CARGO_PKG_VERSION");
