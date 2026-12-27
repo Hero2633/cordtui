@@ -41,3 +41,7 @@
 | Help、ProfilePreview、TailnetPeerDetail、TailnetLoginUrl、TrafficItemDetail、RuleSetPreview、LogDetail、ValidationWarnings、MemoryDetail、ProfileDetail、ServiceStatusDetail、LoadingProfile | 详情、告警及等待状态沿用原有关闭、滚动和专用操作，无表单提交循环 |
 
 用工作区的表单回执、配置覆写、节点同步与集成用例复核。断连或超时应先核对结果。关闭窗口不会撤回已发请求。
+
+## UX-6 六页和工具子页
+
+对照 c9ed098，表单迁移后 392 屏页面样例逐格相同。将候选包版本设为 0.1.4 后仅关于页版本相关内容变化。34 项固定校验未改动。点击审计覆盖六页及 18 个工具子页，保留仪表盘探测、配置选行和激活、请求三页签、流量下钻与工具返回路径。新增中英文三尺寸延迟悬停测试，核对目标外的字符、样式、当前焦点及单击测速动作。开发分支构建候选包和运行原生验证，只有标签可发布。

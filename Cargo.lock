@@ -245,7 +245,7 @@ dependencies = [
 
 [[package]]
 name = "cordtui-app"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "anyhow",
  "clap",
@@ -263,7 +263,7 @@ dependencies = [
 
 [[package]]
 name = "cordtui-backend-daemon"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "async-trait",
  "cordtui-domain",
@@ -275,7 +275,7 @@ dependencies = [
 
 [[package]]
 name = "cordtui-concord-ipc"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "hex",
  "hmac",
@@ -291,7 +291,7 @@ dependencies = [
 
 [[package]]
 name = "cordtui-cordd"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "anyhow",
  "clap",
@@ -312,7 +312,7 @@ dependencies = [
 
 [[package]]
 name = "cordtui-domain"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "async-trait",
  "serde",
@@ -324,7 +324,7 @@ dependencies = [
 
 [[package]]
 name = "cordtui-profile-store"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "async-trait",
  "cordtui-domain",
@@ -344,7 +344,7 @@ dependencies = [
 
 [[package]]
 name = "cordtui-tui"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "cordtui-domain",
  "crossterm",

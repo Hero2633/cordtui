@@ -411,7 +411,7 @@ impl HitMap {
     }
 
     /// 仅在可交互区域变化时请求重绘，忽略同一按钮内的移动。
-    pub(crate) fn move_pointer(&mut self, x: u16, y: u16) -> bool {
+    pub fn move_pointer(&mut self, x: u16, y: u16) -> bool {
         let previous = self.hover();
         self.pointer = Some((x, y));
         previous != self.hover()

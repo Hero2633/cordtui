@@ -826,3 +826,49 @@ fn resource_toolbar_fits_with_large_counts_in_both_languages() {
         }
     }
 }
+
+#[test]
+fn hover_preserves_proxy_focus_and_the_delay_click_only_tests_latency() {
+    for lang in [UiLanguage::ZhCn, UiLanguage::EnUs] {
+        let mut app = support::sample(lang);
+        app.reduce(Action::SwitchTab(Tab::Proxies));
+        app.proxies.selected_node = 1;
+        for (w, h) in [(80, 24), (120, 36), (160, 45)] {
+            let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+            let mut hits = HitMap::new();
+            term.draw(|f| render(f, &mut app, &mut hits)).unwrap();
+            let before = term.backend().buffer().clone();
+            let selected = app.proxies.selected_node;
+            let (rect, _) = hits
+                .entries()
+                .iter()
+                .find(|(_, t)| {
+                    matches!(t, MouseTarget::ProxyNodeDelayButton { group_index: 0, .. })
+                })
+                .cloned()
+                .unwrap();
+            assert!(hits.move_pointer(rect.x, rect.y));
+            term.draw(|f| render(f, &mut app, &mut hits)).unwrap();
+            let after = term.backend().buffer();
+            assert_eq!(selected, app.proxies.selected_node);
+            assert_ne!(before, *after);
+            for p in before.area.positions() {
+                if !rect.contains(p) {
+                    assert_eq!(before[p], after[p]);
+                }
+            }
+            let action = map_mouse_event(
+                &hits,
+                &mut DoubleClickTracker::new(),
+                MouseEvent {
+                    kind: MouseEventKind::Down(MouseButton::Left),
+                    column: rect.x,
+                    row: rect.y,
+                    modifiers: KeyModifiers::NONE,
+                },
+                Instant::now(),
+            );
+            assert!(matches!(action, Action::TestProxyNodeDelay { .. }));
+        }
+    }
+}

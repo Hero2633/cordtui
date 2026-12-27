@@ -2,7 +2,7 @@ name: Release
 
 on:
   push:
-    branches: [feat/v0.1.3-upgrade]
+    branches: [feat/v0.1.3-upgrade, feat/v0.1.4-interaction]
     tags: ["v*.*.*"]
     paths:
       - Cargo.toml
