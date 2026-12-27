@@ -87,3 +87,7 @@ cordtui status
 [架构](docs/architecture.md) · [IPC 协议](docs/concord-protocol.md) · [性能实测](docs/design/performance.md) · [路线图](docs/roadmap.md) · [贡献指南](CONTRIBUTING.md)
 
 本项目采用 [GPL-3.0-or-later](LICENSE)，独立开发，与 Concord 及 FlClash 官方无隶属关系。详见[第三方声明](THIRD_PARTY_NOTICES.md)。
+
+## 致谢
+
+感谢 [LINUX DO](https://linux.do/) 社区为 cordtui 带来的灵感。

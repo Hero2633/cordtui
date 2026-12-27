@@ -89,3 +89,7 @@ When upgrading from v0.1.0, record your routing mode, TUN state and manual selec
 ## License
 
 [GPL-3.0-or-later](LICENSE). cordtui is an independent project with no official affiliation with Concord or FlClash. See [third-party notices](THIRD_PARTY_NOTICES.md).
+
+## Acknowledgments
+
+Thanks to the [LINUX DO](https://linux.do/) community for inspiring cordtui.
