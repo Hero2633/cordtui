@@ -1,6 +1,6 @@
 # 界面密度与窄屏校验
 
-UI-5.12 沿用 Obsidian 的正式布局。按 Ctrl+P 输入 `density` 或“密度”进入外观。用 `c` 或点击选择舒适、均衡、紧凑。默认舒适。三档控制内容边距、工具与设置行距、请求列表信息量、配置卡片间隔。代理页的网格与卡片大小仍使用该页的独立偏好。窄屏优先保留入口、数值和可见的当前项。大屏给长标签、详情和分组更多空间。
+UI-5.12 验证三档密度在正式布局中的显示与持久化。按 Ctrl+P 输入 `density` 或“密度”进入主题设置。用 `c` 或点击选择舒适、均衡、紧凑。默认舒适。三档控制内容边距、工具与设置行距、请求列表信息量、配置卡片间隔。代理页的网格与卡片大小仍使用该页的独立偏好。窄屏优先保留入口、数值和可见的当前项。大屏给长标签、详情和分组更多空间。
 
 | 原 60×20 请求页 | 改动后 |
 | --- | --- |
@@ -25,8 +25,9 @@ UI-5.12 沿用 Obsidian 的正式布局。按 Ctrl+P 输入 `density` 或“密�
 - TestBackend 对三档密度和双语七尺寸做 7,758 次额外点击检查。工作区 232 项测试及 25,902 次通用点击通过，压力绘制 3,500 帧 P95 1.208 ms。按以下步骤采集三组各 392 张单元格快照，核对旧基准中变更的 24 张图。新增双语 60 列命令、请求和主题基准。
 
 ```bash
+out="$(mktemp -d)"
 for mode in comfortable balanced compact; do
-  scripts/design/capture.sh "target/design/check-$mode" "$mode"
+  scripts/design/capture.sh "$out/$mode" "$mode"
 done
 cargo test -p cordtui-tui --test click_paths appearance_controls
 ```

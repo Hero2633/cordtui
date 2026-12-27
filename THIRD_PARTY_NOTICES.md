@@ -7,31 +7,24 @@
 - **Concord**
   - Repository: https://github.com/concord-net/concord
   - License: GPL-3.0-or-later
-  - 说明：`cordtui` 通过进程边界（原生 IPC 协议）驱动上游 Concord 二进制，不直接修改其源码。若发行包附带预编译 `concord` 二进制，将在对应 Release Notes 中注明精确版本号、Commit SHA 及源码获取地址。
+  - 说明：`cordtui` 通过进程边界（原生 IPC 协议）驱动上游 Concord 二进制，不直接修改其源码。当前发布包只包含本项目的两个程序及许可文件。安装脚本单独获取 Concord。若未来捆绑其二进制，应标明对应版本、提交及源代码获取地址。
   - 协议契约测试夹具：`crates/concord-ipc/tests/fixtures/concord_api_schema.json` 来源于上游 `concord-net/concord` 仓库的 `schema/api.json`（commit `7305c410cbba7d09e75aef7f9e74c8cf85f375c3`，`GPL-3.0-or-later`），仅用于本地协议契约测试。
 - **FlClash**
   - Repository: https://github.com/concord-net/FlClash
   - License: GPL-3.0
   - 说明：`cordtui` 的页面功能规划与交互体验受 FlClash 启发，未复用其品牌名称、应用图标或官网素材。
 
-## 核心 Rust 开源依赖
+## Rust 直接依赖
 
-- `regex` (MIT / Apache-2.0)
-- `rquickjs` / QuickJS-NG (MIT)
-- `saphyr-parser` (MIT / Apache-2.0)
-- `ratatui` (MIT)
-- `unicode-segmentation` / `unicode-width` (MIT / Apache-2.0)
-- `crossterm` (MIT)
-- `tokio` / `tokio-util` (MIT)
-- `rustix` (MIT / Apache-2.0)
-- `async-trait` (MIT / Apache-2.0)
-- `futures-util` (MIT / Apache-2.0)
-- `reqwest` (MIT / Apache-2.0)
-- `serde` / `serde_json` / `serde_yaml_ng` / `toml` (MIT / Apache-2.0)
-- `clap` (MIT / Apache-2.0)
-- `thiserror` / `anyhow` (MIT / Apache-2.0)
-- `hmac` / `sha2` / `hex` / `rand` (MIT / Apache-2.0)
-- `tracing` / `tracing-subscriber` (MIT)
+下表按 Cargo 包的 `license` 字段分组，包含工作区直接使用的第三方 crate。完整依赖版本见 `Cargo.lock`。可用 `cargo metadata --locked --format-version 1` 核对来源和许可证表达式。
+
+| 许可证表达式 | Crate |
+| --- | --- |
+| `MIT` | `crossterm`、`ratatui`、`rquickjs`、`serde_yaml_ng`、`tokio`、`tokio-util`、`tracing`、`tracing-subscriber` |
+| `MIT OR Apache-2.0` | `anyhow`、`async-trait`、`clap`、`futures-util`、`hex`、`hmac`、`rand`、`regex`、`reqwest`、`saphyr-parser`、`serde`、`serde_json`、`sha2`、`thiserror`、`toml`、`unicode-segmentation`、`unicode-width` |
+| `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` | `rustix` |
+
+配置扩展脚本通过 `rquickjs` 使用 QuickJS-NG（MIT）。各项目的完整许可条件以其源码所附许可文件为准。
 
 ## 设计验证工具
 

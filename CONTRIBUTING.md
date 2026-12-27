@@ -1,45 +1,63 @@
-# 贡献指南（Contributing）
+# 贡献指南
 
-感谢参与 `cordtui` 的开发与维护。提交变更前请先阅读 [AGENTS.md](AGENTS.md) 中的架构边界与脱敏规范。
+[项目文档](docs/README.md) · [开发路线图](docs/roadmap.md) · [模块边界](docs/architecture.md) · [实现与测试索引](docs/implementation.md)
+
+## 准备开发环境
+
+在 Linux 上安装 Git、稳定版 Rust、Rustfmt 和 Clippy。工作区使用 Rust 2024，`Cargo.toml` 声明的最低 Rust 版本为 1.85。CI 使用稳定版工具链。离线预览和常规测试不需要安装系统服务或提供订阅。
+
+```sh
+git clone https://github.com/Hero2633/cordtui.git
+cd cordtui
+rustup component add rustfmt clippy
+cargo build --locked -p cordtui-app -p cordtui-cordd
+cargo run --locked -p cordtui-tui --example design_preview -- baseline
+```
+
+最后一条命令在交互终端中用示例数据展示正式渲染器。首次构建会获取依赖。预览可检查布局与导航，实际代理转发要在隔离的 Linux 环境中验证。
 
 ## 开发流程
 
-1. 一般变更从 `main` 切分支。后续设计任务从最新 `main` 切出，按[阶段入口](docs/design/README.md)检查实测记录和待办。可用分支名包括
-   - `feat/<short-name>`
-   - `fix/<short-name>`
-   - `docs/<short-name>`
-   - `refactor/<short-name>`
-2. 按模块边界完成实现并补充单元测试（参见 [docs/implementation.md](docs/implementation.md)）。
-3. 提交前执行本地检查（与 `.github/workflows/ci.yml` 保持一致）：
-   ```bash
-   cargo fmt --all -- --check
-   cargo check --workspace --all-targets
-   cargo clippy --workspace --all-targets -- -D warnings
-   cargo test --workspace
-   cargo test --locked -p cordtui-tui --example design_preview
-   scripts/design/capture.sh target/design/check
-   (cd target/design/check && sha256sum --check ../../../scripts/design/obsidian.sha256)
-   ```
-4. 确认变更中不含任何本机绝对路径、用户名、邮箱、真实订阅 URL 或密钥。
+1. 读[工程规范](AGENTS.md)，运行 `git status -sb`、`git worktree list` 和 `git log -1 --oneline`，确认当前分支和现有改动。从最新 `main` 创建 `feat/<name>`、`fix/<name>` 或 `docs/<name>`。
+2. 用最小样例复现问题。说明预期行为、实际结果和影响范围。在[实现索引](docs/implementation.md)找到对应测试。新增协议或配置字段时说明旧版本的行为。
+3. 修改代码并补充回归测试。同步用户指南、按键或协议说明。完成路线图任务时，在同一提交更新[路线图](docs/roadmap.md)和 [AGENTS.md](AGENTS.md) 的阶段摘要。
+4. 运行下方检查。提交前审核 `git diff --cached`，确认只包含本次变更。PR 描述中列出验证范围、未验证项和必要的回退步骤。
 
-## TUI 设计变更
+<a id="checks"></a>
 
-先读[项目 Skill](.agents/skills/cordtui-design/SKILL.md)，按[功能矩阵](docs/design/baseline.md)复现相关任务，保存修改前的脱敏基线。对照[设计规范](docs/design/system.md)实施，按[评审表](docs/design/acceptance.md)交付前后图、按键和鼠标路径、资源成本及未验证项。选型和样板页两个决策点按[路线图](docs/roadmap.md)记录。验收后在同一提交更新任务状态和 AGENTS.md。
+## 提交前检查
 
-## Commit 规范
+在仓库根目录执行。采集器要求输出目录尚不存在。下列命令与 [CI](.github/workflows/ci.yml) 对齐。
 
-遵循 Conventional Commits：
-
-```text
-<type>(<scope>): <concise summary>
+```bash
+cargo fmt --all -- --check
+cargo check --workspace --all-targets --locked
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo test --locked -p cordtui-tui --example design_preview
+out="$(mktemp -d)/screens"
+scripts/design/capture.sh "$out"
+test "$(find "$out" -name '*.cells' | wc -l)" -eq 392
+baseline="$PWD/scripts/design/obsidian.sha256"
+(cd "$out" && sha256sum --check "$baseline")
+git diff --check
+git diff --cached --check
 ```
 
-- `type`：`feat`、`fix`、`docs`、`refactor`、`perf`、`test`、`chore`、`ci`、`build`
-- `scope`：`domain`、`concord-ipc`、`cordd`、`backend-daemon`、`profile-store`、`tui`、`app`、`packaging`、`docs`
-- 示例：`feat(tui): add mouse hit-testing for proxy group list`
-- **作者签名（DCO `Signed-off-by`）**：所有提交须使用 `git commit -s` 附加作者个人签名 `Signed-off-by: <Name> <<email>>`。
-- **AI 协作署名**：若本次提交由 AI Agent 协助完成，须在提交正文后空一行的 trailer 区块中附加 `Co-authored-by: <Agent 账号名> <<GitHub 绑定邮箱>>`（优先填写该 Agent 官方 GitHub 账号/Bot 的 `<id>+<login>@users.noreply.github.com` 邮箱以便 GitHub 正常显示对应 AI 头像；多 Agent 协同时按行逐一列出，具体规则见 [AGENTS.md](AGENTS.md)）。
+- **界面变更**按[设计规范](docs/design/system.md)和[验收方法](docs/design/acceptance.md)提供双语、窄屏、键鼠和终端恢复证据。提交脱敏前后图，比较相同负载下的 CPU、RSS 和终端输出。逐项核实视觉差异后再更新相应参考值。
+- **运行行为变更**在独立环境中验证成功、失败和恢复路径。使用真实服务时先备份，确认管理路由可用，避免多个进程共用配置或控制套接字。
+- **隐私检查**覆盖提交内容、图片、测试夹具和日志。使用 `example.com`、相对路径和生成的样例。不得提交真实订阅、令牌、证书私钥、节点、主机标识或个人路径。
 
-## 协议声明
+## 提交与许可
 
-向本仓库提交的代码贡献将统一以 `GPL-3.0-or-later` 协议发布。
+采用 Conventional Commits，例如 `fix(tui): preserve drafts after a rejected save`。一个提交聚焦一项可独立验证的变更。
+
+使用 `git commit -s` 添加 DCO 的 `Signed-off-by`。有 AI 协作时，按[署名规则](AGENTS.md#attribution)在同一尾注区添加经核实的 `Co-authored-by`。贡献按 [GPL-3.0-or-later](LICENSE) 发布。引入新依赖或上游材料时更新[第三方声明](THIRD_PARTY_NOTICES.md)。
+
+## 发布维护
+
+发布前核对工作区版本、`Cargo.lock`、中英文安装示例与 [CHANGELOG](CHANGELOG.md)。确认主线 CI 通过、目标标签不存在，再从核验过的提交创建带注释的版本标签。保留已有发布标签和资产。
+
+[Release 工作流](.github/workflows/release.yml)由 `v*.*.*` 标签触发。`cargo zigbuild` 构建 x86-64 与 ARM64 各自的 GNU 和 musl 包。每个归档包含 `cordtui`、`cordd`、`LICENSE` 和 `THIRD_PARTY_NOTICES.md`，另有一份 `SHA256SUMS`。
+
+发布后核对版本说明、标签、资产数量与正式版状态。下载归档验证校验和、架构与两个程序的版本。使用上一正式版执行[升级流程](docs/user-guide.md#upgrade)，记录服务、配置、节点选择和实际转发结果。区分模拟器启动检查与真实环境中的业务验证。

@@ -1,24 +1,21 @@
-# Concord 原生 IPC 与 `cordd` 控制面协议速查手册
+# Concord 原生 IPC 与 cordd 控制协议
 
-本文档汇总上游 Concord 内核的**原生 IPC / JSON-RPC 2.0 协议契约**以及 **`cordd` 面向 `cordtui` 的 `ctl.sock` 线协议契约**，供开发与维护时直接查阅，无需反复翻阅源码。
+[架构](architecture.md) · [实现与测试](implementation.md) · [持久化矩阵](persistence.md)
 
-> **上游核实基线**：
-> - 上游仓库：`https://github.com/concord-net/concord`
-> - 包版本与快照：`0.1.1` 开发快照（位于 `v0.1.1` tag 之后）
-> - 核实 Commit：`7305c410cbba7d09e75aef7f9e74c8cf85f375c3`
-> - 后续推进上游内核版本时，须对照更新本基线并重跑契约测试。
+| 连接 | 协议 | 实现 |
+| --- | --- | --- |
+| `cordtui` → `cordd` | `ctl.sock`、`CtlEnvelope`，版本 1 | [领域消息](../crates/domain/src/daemon_proto.rs) · [客户端](../crates/backend-daemon/src) · [服务端](../crates/cordd/src/server.rs) |
+| `cordd` ↔ Concord | `concord-ipc/1`、JSON-RPC 2.0 | [原生客户端](../crates/concord-ipc/src) · [上游方法契约](../crates/concord-ipc/tests/contract.rs) |
 
----
+原生接口依据 [Concord `7305c410`](https://github.com/concord-net/concord/tree/7305c410cbba7d09e75aef7f9e74c8cf85f375c3) 和[本地 schema 夹具](../crates/concord-ipc/tests/fixtures/concord_api_schema.json)核对。下文的 `v0.1.1+3` 指 Concord 的兼容版本。更新上游基线时应同步夹具、来源声明和契约测试，并检查旧版回包是否仍可解析。
 
-## 一、上游 Concord 原生 IPC / JSON-RPC 2.0 契约
-
-> 本节对应 `crates/concord-ipc` 与 `crates/cordd` 的已核实协议契约（对照上游 `schema/api.json` 及 `crates/ipc`、`crates/message`、`crates/proto` 源码）。
+## Concord 原生 IPC
 
 ### 1. 进程启动与反向连接
 1. `cordd` 在 `0700` 私有目录监听 Unix Domain Socket（权限 `0600`），生成 32 字节小写十六进制 ASCII `token`（`[0-9a-f]{32}`）。
 2. `cordd` 启动 `concord <socket_path>`（唯一位置参数），向子进程 `stdin` 写入 `<token>\n`（上游行上限 34 字节）后立即关闭 `stdin`。
 3. `concord` 反向 `dial` 该 Socket，并作为发起方（Initiator）启动握手。
-4. **生命周期绑定**：当且仅当该条 IPC 连接断开（或收到 SIGTERM/SIGINT）时，`concord` 自动清理 TUN 路由并退出（清理超时 3s）。
+4. **生命周期绑定**：该 IPC 连接断开或收到 SIGTERM、SIGINT 时，`concord` 自动清理 TUN 路由并退出（清理超时 3s）。
 5. **配置预校验**：`concord -t -c <config.yaml>` 可在不影响运行态的前提下校验 YAML，成功返回 `{"warnings": [...]}`（退出码 `0`），失败返回 `{"error": "..."}`（退出码 `1`）。
 
 ### 2. `concord-ipc/1` 双向 HMAC-SHA256 握手
@@ -37,13 +34,13 @@
 - **标准启动序列**：
   1. `core.hello`（协商协议版本、能力集 `methods`/`features` 与 `limits.maxMessage`）
   2. `core.init`（传入工作目录 `home`；`config.apply(whole)` 路径应保持位于 `home` 目录内以兼容特权模式校验）
-  3. `config.apply`（`source` 支持 `whole`、`fallback` 或重启秒级恢复的 `replay`；仅当 `hello.features.checksProfileSha256 == true` 时附带 `whole.sha256`，以同时兼容 `v0.1.1+3` 与最新 `main`）
-  4. `engine.start`（传入空对象 `{}` 双向兼容 `v0.1.1+3` 与 `main`，打开监听端口与 TUN，并通过 `engine.state` 持续跟踪运行状态与 `faults`）
+  3. `config.apply`（`source` 支持 `whole`、`fallback` 或重启秒级恢复的 `replay`；仅当 `hello.features.checksProfileSha256 == true` 时附带 `whole.sha256`，以同时兼容 `v0.1.1+3` 与所记录的上游快照）
+  4. `engine.start`（传入空对象 `{}` 双向兼容 `v0.1.1+3` 与所记录的上游快照，打开监听端口与 TUN，并通过 `engine.state` 持续跟踪运行状态与 `faults`）
 
 ### 4. JSON-RPC 2.0 取消、背压（`$/credit`）、关键方法约定与 `seq` 同步
 - **请求与流取消**：统一使用通知方法 **`$/cancel`**（而非 `$/cancelRequest`），参数为 `{"id": <req_id>}`；取消流订阅同样发送 `$/cancel` 并携带开启该流时的请求 `id`。
 - **背压流（`$/credit`）**：订阅流开启后，消费端发送 `{"method":"$/credit","params":{"sub":<u64>,"n":<u64>}}` 授予额度（`n=0` 立即冲刷当前批处理窗口而不增额）；无额度时内核不产生事件。
-- **关键方法约定（实核记录）**：
+- **关键方法**：
   - **内存与运行统计**：无 `memory.watch` 流；统一通过 unary 方法 **`core.stats`**（`{ view?: "summary" | "detail" }`）轮询获取 `rss`、`process` 等指标。
   - **缓存清理**：无 `cache.*` 命名空间；对应方法为 **`dns.clearCache`** 与 **`dns.flushFakeIp`**。
   - **规则管理**：原生 IPC `rule.*` 仅提供 **`rule.list`**，不提供单条规则启禁用接口（如需调整规则应通过订阅覆写 + `config.apply` 处理）。
@@ -59,17 +56,21 @@
   3. 丢弃所有 `<= 基准 seq` 的 `stateChanged` 事件，按序应用更新；
   4. 收到 `Resync` 时重复步骤 1~3。
 
----
+## 客户端控制协议
 
-## 二、`cordd` 控制面 `ctl.sock` 线协议契约
-
-- **传输层**：Unix Domain Socket（系统级固定路径 `/run/cordtui/ctl.sock`，父目录权限 `0750`，Socket 文件权限 `0660`，属组 `cordtui`）。
+- **传输层**：Unix Domain Socket（系统默认路径 `/run/cordtui/ctl.sock`，父目录权限 `0750`，Socket 文件权限 `0660`，属组 `cordtui`）。
 - **帧格式**：**4 字节小端 `u32` 长度前缀 + UTF-8 JSON 编码的 `CtlEnvelope`**（单帧上限 `64 MiB`，禁止 0 字节帧，写超时 `10s`，单连接发送队列有界容量 `256`）。
 - **协议版本**：`CTL_PROTOCOL_VERSION = 1`（定义于 `crates/domain/src/daemon_proto.rs`）。
 - **消息模型**：
   - 请求 / 响应：`CtlRequest`（覆盖 `CoreBackend` 全部 unary 方法、`ProfileStore` 全部方法、能力协商与设置读写）与 `CtlResponse` / `CtlError`。
   - 流式订阅：每条按需订阅独占一条 Unix Socket 长连接，推送 `CtlStreamFrame`（含 `Data` / `Reconnecting` / `ResyncRequired` / `Closed` 语义）；客户端退订或 `Drop` 时尽力发送 `Unsubscribe` 并立即关闭连接，按需上游流在最后一个订阅者离开时通过 `$/cancel` 退订。连接账本与近期记录由守护进程持续维护。
 - **并发与串行保护**：多终端可同时连接 `ctl.sock`；所有订阅元数据与配置落盘由 `cordd` 进程串行代理，避免多客户端并发直写配置目录造成漂移。
+
+### 超时与重连
+
+[客户端适配器](../crates/backend-daemon/src/lib.rs)默认给常规请求 10 秒，给慢操作 120 秒。客户端等待超时不代表服务端没有提交。重新读取状态后再决定是否重试。
+
+客户端重新订阅流量、日志和 DNS 成功后，本地适配器发送一次 `ResyncRequired`。流量触发当前页刷新，日志无需等待新记录即可撤下重连通知，DNS 重读近期记录。控制面帧格式不变。
 
 ### 出口探测与连接历史
 
@@ -85,11 +86,11 @@
 
 ### 配置扩展与分享链接
 
-控制面新增 `profile_extension`（参数 `id` 和可选 `content`，省略或 null 表示读取，空字符串表示清除）与 `profile_links`（参数 `id`），均返回 `profile_text`。两者使用慢请求超时。守护进程通过 Concord 原生 `convert.decodeLinks` 和 `convert.encodeLinks` 处理分享链接。扩展保存在私有配置索引中，常规配置列表不返回扩展正文。客户端与守护进程需配套升级。
+控制面提供 `profile_extension`（参数 `id` 和可选 `content`，省略或 null 表示读取，空字符串表示清除）与 `profile_links`（参数 `id`），均返回 `profile_text`。两者使用慢请求超时。守护进程通过 Concord 原生 `convert.decodeLinks` 和 `convert.encodeLinks` 处理分享链接。扩展保存在私有配置索引中，常规配置列表不返回扩展正文。客户端与守护进程需配套升级。
 
 新版客户端通过 `profile_save_extension` 传递 `id`、打开编辑器时的 `expected` 原文与 `content` 新正文。守护进程在控制写锁内检查原文，已变化时返回 `409 stale_extension`，校验成功才修改索引。单独的方法避免旧守护进程忽略校验参数。旧客户端的 `profile_extension` 仍可读写，但旧写法无法检测并发冲突。
 
-### v0.1.1 持久化和并发语义
+### 持久化和并发语义
 
 - 控制面 `profile_activate` 使用 `id`，成功返回 `active_config`，已经校验、落盘并重载。`profile_update` 若提交时条目处于激活状态，也完成同样的应用步骤。旧 `profile_build_active_config` 保留纯构建行为。客户端与服务端须配套升级。
 - `patch_general` 以原生 `config.patch` 热改并核对 `config.general` 和 `engine.state`。写回快照和覆写的只有明确传入的键。应用配置时 `whole.selection` 仅含当前订阅的手选与固定映射。`proxy.select` 后回读 Selector 的 `now` 或自动组的 `fixed`，空固定表示解除。只有快照摘要与前次成功应用相符且无需重放显式选择时才尝试 replay。
@@ -112,5 +113,3 @@
 | `profile_delete_preview`、`profile_delete_confirmed` | `id`，确认另传 `version` | 查询影响及版本，确认时复查。有关联的来源不能用普通删除绕过确认 |
 
 编辑版本覆盖目标及相关来源的配置、元数据和关联。选组偏好独立变更。过期提交返回 `stale_node_sync`，客户端保留草稿直至确认刷新。接口不返回 YAML、URL 或上游参数。代理目录新增可选的 `missing_nodes`，仅包含激活配置的缺失本地名。流增量保留该集合，重新加载激活配置时重建。原始 `alive` 与 `delay_ms` 不变。
-
-客户端重新订阅流量、日志和 DNS 成功后，本地适配器发送一次 `ResyncRequired`。流量触发当前页刷新，日志无需等待新记录即可撤下重连通知，DNS 重读近期记录。控制面帧格式不变。

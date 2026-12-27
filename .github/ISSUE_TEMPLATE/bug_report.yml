@@ -1,31 +1,32 @@
-name: Bug Report
-description: 反馈程序缺陷或异常行为
+name: Bug report · 缺陷报告
+description: 报告能够复现的异常行为
 labels: ["bug"]
 body:
+  - type: markdown
+    attributes:
+      value: 请使用最小示例。不要提交真实订阅、配置或日志全文、节点名称、网络地址、主机标识和凭据。截图也需脱敏。
   - type: textarea
     id: description
     attributes:
-      label: 问题描述
-      description: 简明描述遇到的现象与预期行为
+      label: 实际结果与预期结果
+      description: 描述受影响的功能、发生频率以及能否恢复。
     validations:
       required: true
   - type: textarea
     id: steps
     attributes:
       label: 复现步骤
-      placeholder: |
-        1. 确保 cordd.service 正在运行 ...
-        2. 打开 cordtui 并执行 ...
+      description: 列出初始状态、按键或命令。如果问题出现在升级后，请注明升级前后的版本。
     validations:
       required: true
   - type: textarea
     id: environment
     attributes:
-      label: 运行环境（请脱敏，勿粘贴真实订阅或密钥）
+      label: 运行环境
+      description: 仅填写版本、平台和终端特征。无需粘贴完整状态输出。
       placeholder: |
-        - OS / Arch:
-        - Terminal / SSH Client:
-        - cordtui version:
-        - concord version:
+        cordtui / cordd / Concord 版本
+        Linux 发行版、架构、安装方式
+        终端类型、尺寸、语言、配色及是否使用 SSH 或 tmux
     validations:
       required: true

@@ -4,7 +4,7 @@
 
 ## 双尺寸实拍
 
-以下为 Ghostty 中使用脱敏数据运行正式渲染器的截图。旧版对照见[仪表盘](baseline/Dashboard.png)、[代理](baseline/Proxies.png)和[常规](baseline/Tools-General.png)。
+以下截图记录 v0.1.0 在 Ghostty 中使用脱敏数据时的布局。旧版对照见[仪表盘](baseline/Dashboard.png)、[代理](baseline/Proxies.png)和[常规](baseline/Tools-General.png)。
 
 | 页面 | 120×36 | 80×24 | 操作与判断 |
 | --- | --- | --- | --- |
@@ -21,8 +21,10 @@
 ```bash
 cargo run --locked -p cordtui-tui --example design_preview -- baseline
 cargo test --release -p cordtui-tui --test click_paths -- --include-ignored --nocapture
-scripts/design/capture.sh target/design/obsidian
-(cd target/design/obsidian && sha256sum --check ../../../scripts/design/obsidian.sha256)
+out="$(mktemp -d)/screens"
+scripts/design/capture.sh "$out"
+manifest="$PWD/scripts/design/obsidian.sha256"
+(cd "$out" && sha256sum --check "$manifest")
 ```
 
 ## 交互与配置
@@ -40,7 +42,7 @@ scripts/design/capture.sh target/design/obsidian
 | 覆写 | 逐组填写、保存、清空，对照 overrides.yaml 与运行目录 active.yaml。常规 24、网络 6、TUN 19、Sniffer 11、NTP 6、DNS 核心 12、FakeIP 5、Nameserver 9、回退过滤 5，共 97 项一致 |
 | 回退演练 | 新版保存 Obsidian，基线 8d956c5 能读取偏好、执行 status、打开同一测试配置。再启动新版仍选中 Obsidian，保留 F7。若旧版重存偏好，新版沿用旧版选择 |
 
-## 性能与边界
+## 首版性能与验证范围
 
 按[验收方法](acceptance.md)用同一台 Linux x86_64 虚拟机、musl release、120×36 PTY、相同隔离服务对照。下表取每页 3 轮各 30 秒复测的中位数，括号内为 CPU 范围。RSS 为每轮采样峰值的中位数。输出统计 PTY 原始字节，实际 SSH 流量取决于传输环境。
 

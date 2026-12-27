@@ -6,6 +6,7 @@
 
 ```bash
 python3 -B scripts/design/test_measure.py
+cargo build --release --locked -p cordtui-app
 python3 scripts/design/measure.py --binary target/release/cordtui --latency 30
 cargo test --release --locked -p cordtui-tui --test click_paths repeated_rendering -- --ignored --nocapture
 ```
@@ -81,9 +82,9 @@ VM 的 120×36 PTY 在工具页重复 20 次 Ctrl+P、输入 `mode`、Esc，按�
 | 均衡 | 74 | 1.333%（1.333～1.600%） | 6.750 | 4,313 |
 | 流畅 | 147 | 2.067%（2.000～2.200%） | 6.707 | 5,986 |
 
-## UI-5.39 · 隔离 VM 短压
+## UI-5.39 · 隔离环境短时负载测试
 
-每组使用单独的网络命名空间、回环源、守护进程和 120×36 PTY。六组可以并行，共享宿主机调度。使用本轮表单改动时的 musl 开发客户端和正式版 0.1.1 守护进程。每秒从 procfs 采样。CPU 为进程 user + system 时间增量除以实测时长，100% 为单核。RSS、FD、线程按初始 / 峰值 / 结束记录。计时结束切到配置页，下一列是 1 秒后的守护进程 FD，不代表直接统计内核订阅。
+每组使用单独的网络命名空间、回环源、守护进程和 120×36 PTY。并行测试共享宿主机调度。使用v0.1.2 发布前的 musl 开发客户端和 v0.1.1 正式版守护进程。每秒从 procfs 采样。CPU 为进程 user + system 时间增量除以实测时长，100% 为单核。RSS、FD、线程按初始 / 峰值 / 结束记录。计时结束切到配置页，下一列是 1 秒后的守护进程 FD，不代表直接统计内核订阅。
 
 | 页面 | 秒 | 实际负载 | PTY B/s | 切页后 FD |
 | --- | ---: | --- | ---: | ---: |

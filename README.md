@@ -2,9 +2,9 @@
 
 **简体中文** · [English](README.en.md)
 
-面向 Linux 服务器的终端代理客户端。通过 SSH 管理订阅、切换策略组、检查连接与流量。由 systemd 托管的后台服务在终端断开后继续转发流量、更新订阅并记录用量。
+面向 Linux 服务器的终端代理客户端。通过 SSH 管理订阅、切换策略组、检查连接与流量。断开 SSH 后，后台服务 `cordd` 继续转发流量，按计划更新订阅并记录用量。
 
-[下载 v0.1.2](https://github.com/Hero2633/cordtui/releases/tag/v0.1.2) · [安装](#安装) · [界面预览](#界面预览) · [使用手册](docs/user-guide.md) · [更新记录](CHANGELOG.md)
+[下载 v0.1.2](https://github.com/Hero2633/cordtui/releases/tag/v0.1.2) · [安装](#安装) · [界面预览](#界面预览) · [使用手册](docs/user-guide.md) · [文档索引](docs/README.md) · [更新记录](CHANGELOG.md)
 
 ![代理节点与策略组的批量测速结果](docs/images/zh/proxies.png)
 
@@ -33,7 +33,7 @@ cordtui
 3. 按 **2** 进入代理页，选择策略组。按 **T** 批量测速，点击节点或用方向键选中后按 **Enter** 切换。
 4. 按 **Ctrl+P** 搜索 `copyEnv`，将显示的命令复制到需要代理的 shell 中执行。按 **4** 查看请求，按 **q** 退出客户端。
 
-远程修改 TUN 路由前，建议保留第二个管理会话，以免 SSH 连接中断。
+远程启用 TUN 前，请确认管理流量可绕过隧道，并保留独立的控制台访问方式。
 
 ## 功能概览
 
@@ -48,7 +48,7 @@ cordtui
 
 支持鼠标点击和滚轮。按 **?** 查看快捷键，按 **Ctrl+P** 搜索命令、策略组、节点、订阅和设置。
 
-[使用手册](docs/user-guide.md) · [按键与鼠标](docs/keybindings.md) · [节点同步](docs/design/node-sync.md) · [YAML 编辑器](docs/design/interaction.md)
+[使用手册](docs/user-guide.md) · [按键与鼠标](docs/keybindings.md) · [节点同步](docs/user-guide.md#node-sync) · [配置扩展](docs/user-guide.md#extensions) · [命令行](docs/cli.md)
 
 ## 界面预览
 
@@ -62,14 +62,17 @@ cordtui
 
 ## 升级与恢复
 
-从 v0.1.0 升级前，请先记下 TUN、代理模式和手选节点。同时升级客户端与守护进程后，核对这些设置并保存。后续重启将恢复网络设置和各订阅的手动选择，未固定的自动组继续按健康状态选路。
+升级前请备份配置和订阅源。以下命令仅升级 `cordtui` 与 `cordd`，保留现有 Concord。升级会重启正在运行的 `cordd.service`，代理连接可能短暂中断。
 
 ```sh
-sudo cordtui upgrade --dry-run
-sudo cordtui upgrade
+sudo cordtui upgrade --cordtui-only --version v0.1.2 --dry-run
+sudo cordtui upgrade --cordtui-only --version v0.1.2
+cordtui --version
+cordd --version
+cordtui status
 ```
 
-切换版本前请备份配置和订阅索引。运行 `sudo cordtui uninstall` 可卸载程序并保留配置。详见[持久化矩阵与重启验证](docs/persistence.md)。
+从 v0.1.0 升级时，先记录代理模式、TUN 和手动选择。升级后核对并重新设置旧版未保存的值。详见[备份、升级与回退](docs/user-guide.md#upgrade)。
 
 ## 架构与许可
 

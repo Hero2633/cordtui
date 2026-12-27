@@ -1,16 +1,16 @@
 # 改造前基线与回归清单
 
-产品代码取自 `8d956c5`，本地标记 `phase5-baseline-8d956c5`。改造后的页面与测试结果见[当前客户端](obsidian.md)。重现旧画面时可在含本页的准备提交上运行，稳定版提交本身没有采集器。
+基线来自提交 `8d956c5`，用于识别改造前的布局问题。下表保留历史图像和回归检查项。改造后的结果见[v0.1.0 验收](obsidian.md)和[当前交互记录](interaction.md)。
 
 ## 可重现的界面问题
 
 以下 PNG 由真实 Ratatui 渲染代码和仓库模拟数据生成。字体和字重由离线工具近似，最终验收还需真实终端。
 
-| 优先检查 | 证据 | 原型必须回答的问题 |
+| 优先检查 | 证据 | 回归检查 |
 | --- | --- | --- |
-| 仪表盘 80×24 | [出站选项和系统代理标签只剩开头字符，服务名称也被截断](baseline/Dashboard.png) | 缩窄后能否读全模式名、分辨开关并查看完整服务状态？尝试改为当前值加展开选择。 |
-| 常规 80×24 | [字段、YAML 键、说明和值同处一行，多行说明截断](baseline/Tools-General.png) | 能否默认保留名称和值，选中后再完整解释字段和继承关系？ |
-| 代理 120×36 | [四个成员上方有两排操作，当前出口与光标落在同一项](baseline/Proxies.png) | 能否将低频操作收进更多菜单，移动焦点后依然看出正在使用的出口？ |
+| 仪表盘 80×24 | [出站选项和系统代理标签只剩开头字符，服务名称也被截断](baseline/Dashboard.png) | 窄屏应能读全模式名、分辨开关并查看完整服务状态。 |
+| 常规 80×24 | [字段、YAML 键、说明和值同处一行，多行说明截断](baseline/Tools-General.png) | 保留名称和值，选中后显示字段说明与继承关系。 |
+| 代理 120×36 | [四个成员上方有两排操作，当前出口与光标落在同一项](baseline/Proxies.png) | 移动焦点后仍能分辨当前生效节点，次要操作保持可达。 |
 
 ## 功能保留矩阵
 
@@ -38,8 +38,4 @@ Linux x86_64，musl release，已安装的客户端及守护进程与本地构�
 | 仪表盘 | 0.233% | 5.96 MiB | 287.19 B/s |
 | 工具菜单 | 0.217% | 6.09 MiB | 95.19 B/s |
 
-这是单轮空闲参考。工具菜单依然有输出，后续检查侧栏遥测和时钟的更新范围。数据不含守护进程、内核、网络传输头或压缩开销。没有测得首帧、输入延迟、P95、满载或长稳结果，按[验收方法](acceptance.md)补测。
-
-## 设计参考的采用范围
-
-项目 Skill 内置任务排序、可视化复现、原型对照和评审步骤。借鉴 [Anti UI Slop](https://github.com/github/awesome-copilot/tree/main/skills/anti-ui-slop) 的可见问题审查、[Impeccable](https://github.com/pbakaus/impeccable) 的分阶段打磨思路。需要额外灵感时可查阅 [Frontend Design](https://github.com/anthropics/skills/tree/main/skills/frontend-design) 与 [UI UX Pro Max](https://github.com/nextlevelbuilder/ui-ux-pro-max-skill)。后两者偏网页与移动端，字体、像素、动效方案不可直接搬到 SSH。没有引入第三方 Skill 的代码、安装器或在线服务，外部工具不可用时继续按本仓库规范执行。
+以上为单轮空闲采样，仅覆盖客户端。响应延迟、多轮资源比较和短时负载见[性能测量](performance.md)。

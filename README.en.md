@@ -4,7 +4,7 @@
 
 A terminal proxy client for Linux servers. Manage subscriptions, select routes and inspect connections over SSH. A systemd service keeps forwarding traffic, refreshing profiles and recording usage after you disconnect.
 
-[Download v0.1.2](https://github.com/Hero2633/cordtui/releases/tag/v0.1.2) · [Install](#install) · [Screenshots](#screenshots) · [User guide (Chinese)](docs/user-guide.md) · [Changelog](CHANGELOG.md)
+[Download v0.1.2](https://github.com/Hero2633/cordtui/releases/tag/v0.1.2) · [Install](#install) · [Screenshots](#screenshots) · [User guide (Chinese)](docs/user-guide.md) · [Documentation (Chinese)](docs/README.md) · [Changelog](CHANGELOG.md)
 
 ![Batch latency results for a proxy group](docs/images/en/proxies.png)
 
@@ -33,7 +33,7 @@ For manual installation, the [release](https://github.com/Hero2633/cordtui/relea
 3. Press **2** to choose a proxy group. Press **T** to test the group, then click a node or use the arrow keys and **Enter**.
 4. Press **Ctrl+P**, type `copyEnv` and copy the displayed exports into the shell where you need the proxy. Press **4** to inspect requests. Press **q** to leave the client.
 
-Keep a second management session available when changing TUN routes over SSH.
+Before enabling TUN over SSH, check that your management route bypasses the tunnel and keep an independent console available.
 
 ## Features
 
@@ -48,7 +48,7 @@ Keep a second management session available when changing TUN routes over SSH.
 
 Click the tabs and controls or press **?** for shortcuts. **Ctrl+P** searches commands, groups, nodes, profiles and settings. English and Simplified Chinese are available.
 
-[Keyboard and mouse](docs/keybindings.md) · [Node sync walkthrough](docs/design/node-sync.md) · [YAML editor](docs/design/interaction.md)
+Guides in Chinese · [Keyboard and mouse](docs/keybindings.md) · [Node sync](docs/user-guide.md#node-sync) · [Profile extensions](docs/user-guide.md#extensions) · [CLI](docs/cli.md)
 
 ## Screenshots
 
@@ -62,14 +62,17 @@ Click the tabs and controls or press **?** for shortcuts. **Ctrl+P** searches co
 
 ## Upgrades and recovery
 
-Before upgrading from v0.1.0, record your current TUN state, mode and manual selections. Upgrade both binaries, then review and save your choices. Subsequent restarts restore explicit choices per profile and leave automatic groups free to select a healthy node.
+Back up your configuration and subscription sources before upgrading. These commands update `cordtui` and `cordd` together and keep your installed Concord version. The upgrade restarts an active `cordd.service`, which may briefly interrupt proxy connections.
 
 ```sh
-sudo cordtui upgrade --dry-run
-sudo cordtui upgrade
+sudo cordtui upgrade --cordtui-only --version v0.1.2 --dry-run
+sudo cordtui upgrade --cordtui-only --version v0.1.2
+cordtui --version
+cordd --version
+cordtui status
 ```
 
-Back up the configuration and profile index before switching versions. To remove the installation while retaining configuration, run `sudo cordtui uninstall`. See [persistence and recovery](docs/persistence.md) for storage locations and restart behavior.
+When upgrading from v0.1.0, record your routing mode, TUN state and manual selections first. Review them after the upgrade and reapply any settings the old version did not persist. See [backup, upgrade and rollback (Chinese)](docs/user-guide.md#upgrade).
 
 ## How it works
 
