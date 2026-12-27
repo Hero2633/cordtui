@@ -4,6 +4,7 @@ pub mod cli;
 pub mod convert;
 pub mod core_manager;
 pub mod hub;
+mod image;
 pub mod ledger;
 pub mod mitm;
 pub mod probe;

@@ -303,6 +303,7 @@ impl MockBackend {
                 backend_mode: "daemon".into(),
                 capabilities: BackendCapabilities::daemon_native(),
                 has_active_profile: true,
+                ..Default::default()
             });
             state.snapshot.capture_overview = Some(CaptureOverview {
                 http_requests: 12,
@@ -970,6 +971,7 @@ impl CoreBackend for MockBackend {
                 backend_mode: "daemon".into(),
                 capabilities: state.capabilities,
                 has_active_profile: true,
+                ..Default::default()
             }))
     }
 
@@ -1578,6 +1580,7 @@ impl CoreBackend for MockBackend {
                 backend_mode: "daemon".into(),
                 capabilities: caps,
                 has_active_profile: true,
+                ..Default::default()
             });
         info.engine_state = "running".into();
         info.started_at_unix = Some(now);
@@ -1601,6 +1604,7 @@ impl CoreBackend for MockBackend {
                 backend_mode: "daemon".into(),
                 capabilities: caps,
                 has_active_profile: true,
+                ..Default::default()
             });
         info.engine_state = "stopped".into();
         info.started_at_unix = None;

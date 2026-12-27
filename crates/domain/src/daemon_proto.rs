@@ -858,6 +858,7 @@ mod tests {
                 backend_mode: "daemon".into(),
                 capabilities: BackendCapabilities::daemon_native(),
                 has_active_profile: true,
+                ..Default::default()
             }),
             CtlResponse::DaemonSettings(DaemonSettings {
                 subscription_update_interval_secs: 43_200,

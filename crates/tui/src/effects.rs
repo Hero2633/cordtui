@@ -279,15 +279,24 @@ impl EffectExecutor {
     /// 同步处理流生命周期变更，其余 RPC 与探针请求全部异步 spawn 执行。
     pub fn dispatch(&self, effect: Effect) {
         match effect {
-            Effect::CheckRelease(port) => {
+            Effect::CheckRelease(component, port, mut previous) => {
                 let handler = self.config.check_release;
                 let tx = self.event_tx.clone();
                 tokio::spawn(async move {
-                    let result =
-                        tokio::task::spawn_blocking(move || handler.ok_or("Unavailable")?(port))
-                            .await
-                            .unwrap_or_else(|_| Err("Update check failed".into()));
-                    let _ = tx.send(BackendEvent::ReleaseChecked(result)).await;
+                    if let Some(handler) = handler {
+                        tokio::select! {
+                            _ = tx.closed() => return,
+                            result = handler(component, port,previous.clone()) => previous = result,
+                        }
+                    } else {
+                        previous.finish(
+                            Err(cordtui_domain::release::CheckError::Network),
+                            crate::state::now_unix_secs(),
+                        );
+                    }
+                    let _ = tx
+                        .send(BackendEvent::ReleaseChecked(component, previous))
+                        .await;
                 });
             }
             Effect::Persist(prefs) => {

@@ -519,6 +519,31 @@ fn render_status_json(
         uptime_secs.map_or_else(|| "null".to_owned(), |v| v.to_string())
     );
     let _ = writeln!(out, "  \"version\": {},", json_string(&version.version));
+    let _ = writeln!(
+        out,
+        "  \"daemon_version\": {},",
+        json_opt_string(runtime.and_then(|r| r.daemon_version.as_deref()))
+    );
+    let _ = writeln!(
+        out,
+        "  \"core_release\": {},",
+        json_opt_string(runtime.and_then(|r| r.core_release.as_deref()))
+    );
+    let _ = writeln!(
+        out,
+        "  \"has_active_profile\": {},",
+        runtime.is_some_and(|r| r.has_active_profile)
+    );
+    let _ = writeln!(
+        out,
+        "  \"using_fallback\": {},",
+        runtime.is_some_and(|r| r.using_fallback)
+    );
+    let _ = writeln!(
+        out,
+        "  \"restart_required\": {},",
+        runtime.is_some_and(|r| r.daemon_restart_required || r.core_restart_required)
+    );
     let _ = writeln!(out, "  \"meta\": {},", version.meta);
     let _ = writeln!(out, "  \"mode\": {},", json_string(general.mode.as_str()));
     let _ = writeln!(out, "  \"tun\": {{");

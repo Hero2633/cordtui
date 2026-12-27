@@ -73,6 +73,7 @@ pub enum TuiError {
 pub struct TuiConfig {
     pub preferences: preferences::Preferences,
     pub persist: Option<preferences::Persist>,
+    pub release_checks: [cordtui_domain::release::Check; 2],
     pub check_release: Option<preferences::CheckRelease>,
     pub mouse_enabled: bool,
     /// 可配置的延迟探测 URL（可在 app.toml 中替换为自建探测端点或留空使用占位端点）。
@@ -90,6 +91,7 @@ impl Default for TuiConfig {
         Self {
             preferences: Default::default(),
             persist: None,
+            release_checks: Default::default(),
             check_release: None,
             mouse_enabled: true,
             delay_test_url: None,
@@ -255,12 +257,18 @@ where
     let mut frames = Redraw::drawn(Instant::now());
     let mut sigterm = create_sigterm_listener();
 
+    // 给首批 general 回执机会提供代理端口。长驻时只在最早的到期时间唤醒。
+    let first_check = tokio::time::Instant::now() + Duration::from_secs(2);
     while !state.should_quit {
         if frames.due(Instant::now()) {
             draw_frame(terminal, &mut state, &mut hit_map)?;
             frames = Redraw::drawn(Instant::now());
         }
 
+        let check_at = config
+            .check_release
+            .and_then(|_| state.next_release_check())
+            .map(|delay| first_check.max(tokio::time::Instant::now() + Duration::from_secs(delay)));
         tokio::select! {
             biased;
             _ = tokio::signal::ctrl_c() => {
@@ -313,6 +321,12 @@ where
                 }
             }
             _ = frames.wait() => {}
+            _ = tokio::time::sleep_until(check_at.unwrap_or(first_check)), if check_at.is_some() => {
+                executor.dispatch_all(state.check_releases(false));
+                if state.active_tab == Tab::Tools && state.tools.subpage == ToolsSubpage::About {
+                    frames.request(RENDER_THROTTLE);
+                }
+            }
             Some(first) = event_rx.recv() => {
                 let started = Instant::now();
                 let overlay = state.modal.as_ref().map(std::mem::discriminant);

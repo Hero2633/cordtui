@@ -81,6 +81,9 @@ impl AppState {
                     || (self.active_tab == Tab::Tools && self.tools.subpage == ToolsSubpage::Logs)
             }
             DnsStream(Data(_)) => recovering || self.active_tab == Tab::Requests,
+            ReleaseChecked(..) => {
+                self.active_tab == Tab::Tools && self.tools.subpage == ToolsSubpage::About
+            }
             PreferencesSaved(Ok(())) => false,
             _ => true,
         };

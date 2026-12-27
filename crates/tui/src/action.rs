@@ -1318,7 +1318,10 @@ pub enum BackendEvent {
     ConfigChanged,
     ControlQueueFull,
     OverridesQueueFull,
-    ReleaseChecked(Result<String, String>),
+    ReleaseChecked(
+        cordtui_domain::release::Component,
+        cordtui_domain::release::Check,
+    ),
     PreferencesSaved(Result<(), String>),
     VersionLoaded(Result<CoreVersion, BackendError>),
     GeneralLoaded(Result<GeneralConfig, BackendError>),
@@ -1519,7 +1522,11 @@ pub enum BackendEvent {
 /// 状态机归约产生的异步副作用指令，由 `EffectExecutor` 在后台任务执行。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
-    CheckRelease(u16),
+    CheckRelease(
+        cordtui_domain::release::Component,
+        u16,
+        cordtui_domain::release::Check,
+    ),
     Persist(crate::preferences::Preferences),
     LoadInitialData,
     RefreshConfig,

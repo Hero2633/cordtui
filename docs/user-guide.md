@@ -154,7 +154,7 @@ Geo 自动更新默认关闭，启用后每 10 分钟检查各文件是否到期
 
 「主题」提供 Obsidian、Aurora、Ember、Amber、Ocean、Jade、OLED、Light 八套色板。旧配置保留原主题名。新版保存新色板时将名称写到 `modern_theme`，为旧客户端在 `theme` 写入兼容色板（Aurora 对应 Ocean，Obsidian 和 Ember 对应 Amber）。旧版重存偏好后按旧版选择显示。切换色板沿用同一套正式布局。按 `d` 可在仪表盘的内网地址与今日流量（UTC）之间切换。「快捷键管理」支持给页面和常用命令绑定 F1 至 F12 或 Alt 加小写字母。选择操作后按 Enter，再按新键或 Delete 清除，Esc 取消。用户偏好保存在 `$XDG_CONFIG_HOME/cordtui/preferences.toml`（默认 `$HOME/.config/cordtui/preferences.toml`），优先于 `app.toml` 的 `[ui.preferences]`。代理视图的 `[proxies]` 段包含策略组名称，分享文件前请脱敏。退出客户端后只删除该段即可重置代理视图。
 
-「关于」显示客户端及内核版本。按 `u` 使用 curl 查询 GitHub 最新正式版，仓库或发布页不可见时会提示查询失败。按 `e` 或执行命令面板的 `copyEnv` 显示当前混合端口对应的 shell 命令，供终端选取复制。不会修改父进程环境或覆盖剪贴板。
+「关于」分别查询 cordtui 与 Concord 的 GitHub 正式发布。默认在客户端打开期间每 24 小时检查一次，失败后 15 分钟重试。按 `u` 可立即重查，查询不会执行安装。各项目单独保留上次成功结果。可在用户 `preferences.toml` 中设置 `auto_check_updates = false` 关闭自动检查。按 `e` 或执行命令面板的 `copyEnv` 显示当前混合端口对应的 shell 命令，供终端选取复制。不会修改父进程环境或覆盖剪贴板。
 
 设置 `NO_COLOR=1` 后，底栏以文字区分成功、警告和错误，确认框用反显指示焦点。终端不支持旗帜组合字符时，可在仪表盘按 `f` 切换到地区码。
 

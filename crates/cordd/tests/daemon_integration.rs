@@ -750,6 +750,10 @@ async fn end_to_end_handshake_bootstrap_resync_multiclient_streams_and_ledger_pe
         panic!("expected RuntimeInfo");
     };
     assert_eq!(rt.backend_mode, "daemon");
+    assert_eq!(
+        rt.daemon_version.as_deref(),
+        Some(env!("CARGO_PKG_VERSION"))
+    );
     assert_eq!(rt.started_at_unix, Some(1_700_000_000));
     assert_eq!(rt.engine_state, "running");
     let patch = cordtui_domain::GeneralPatch {

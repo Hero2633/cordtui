@@ -9,6 +9,7 @@ pub mod error;
 pub mod mock;
 pub mod model;
 pub mod profile;
+pub mod release;
 pub mod stats;
 pub mod sysproxy;
 

@@ -54,6 +54,7 @@ impl CoreManager {
                 "spawning managed concord core"
             );
 
+            let image = crate::image::CoreImage::capture(&self.concord_bin);
             let spawned =
                 ConcordProcess::spawn(&self.concord_bin, &core_socket, &token, SPAWN_TIMEOUT).await;
             let (client, mut proc) = match spawned {
@@ -71,6 +72,7 @@ impl CoreManager {
             };
 
             let started_at_unix = unix_now_secs();
+            self.hub.set_core_image(image).await;
             let started_instant = Instant::now();
 
             if let Err(err) = self

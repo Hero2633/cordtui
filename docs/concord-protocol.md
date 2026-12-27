@@ -66,6 +66,12 @@
   - 流式订阅：每条按需订阅独占一条 Unix Socket 长连接，推送 `CtlStreamFrame`（含 `Data` / `Reconnecting` / `ResyncRequired` / `Closed` 语义）；客户端退订或 `Drop` 时尽力发送 `Unsubscribe` 并立即关闭连接，按需上游流在最后一个订阅者离开时通过 `$/cancel` 退订。连接账本与近期记录由守护进程持续维护。
 - **并发与串行保护**：多终端可同时连接 `ctl.sock`；所有订阅元数据与配置落盘由 `cordd` 进程串行代理，避免多客户端并发直写配置目录造成漂移。
 
+### 运行版本与文件身份
+
+`runtime_info` 兼容追加 `daemon_version`、`daemon_restart_required`、`core_restart_required`、`core_sha256`、`core_release` 和 `using_fallback`。旧端缺少的版本和摘要保持未知。旧客户端忽略新增键，控制协议仍为版本 1。
+
+守护进程在内核启动时记录文件身份，在后台计算实际程序的 SHA-256。只接纳架构、摘要均匹配的安装记录。受管 Alpine 入口按实际内核文件比对。运行期间入口或程序被替换时，当前进程的摘要与标签不会跟着磁盘一起变。摘要只经本机控制套接字返回，查询发布源时不会发送。配置回退标志独立于激活索引，可用于核对重启结果。
+
 ### 超时与重连
 
 [客户端适配器](../crates/backend-daemon/src/lib.rs)默认给常规请求 10 秒，给慢操作 120 秒。客户端等待超时不代表服务端没有提交。重新读取状态后再决定是否重试。

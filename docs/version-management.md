@@ -120,6 +120,12 @@ Concord       v0.1.1+3       v0.1.1+3        已是最新
 | UP-4 | [关于页](../crates/tui/src/views/tools.rs)、[动作](../crates/tui/src/action.rs)、[输入](../crates/tui/src/input.rs)、[状态](../crates/tui/src/state.rs)、[后台任务](../crates/tui/src/effects.rs) | 遵守[终端验收方法](design/acceptance.md)，由应用层执行本机管理命令 |
 | UP-5 | [持久化矩阵](persistence.md)、[原位升级记录](design/vm-checks.md)、[发布维护](../CONTRIBUTING.md#发布维护) | 记录候选提交、安装包、版本、校验、服务状态、数据比对、转发和回退结果。明确区分旧升级器和新升级器的验证范围 |
 
+### UP-1 验收记录
+
+- [版本识别测试](../crates/domain/tests/releases.rs)覆盖数字构建、URL 编码、同基础版本证据不足、本地较新、配套不一致和旧守护进程。文件变化后[重新识别](../crates/cordd/src/image.rs)，不继承旧构建号。
+- [查询测试](../crates/app/src/release.rs)拒绝缺少正式标识、草稿和预发布。手动联网测试 `cargo test -p cordtui-app --lib official_release_metadata -- --ignored --nocapture` 取得 cordtui v0.1.2 和 Concord v0.1.1+3，x86-64 的 GNU 与 musl 独立摘要各一条。此项只验证发布信息。
+- [客户端调度测试](../crates/tui/src/state/releases.rs)覆盖双源独立回执、离线、手动绕过缓存、合并在途请求和失败退避。缓存按用户、项目与架构分别写入 `$XDG_STATE_HOME/cordtui/release-*.toml`，默认状态目录是 `$HOME/.local/state`。删除对应缓存即可重新查询，关闭检查不会影响订阅和代理。
+
 ## 8. 正式发布条件
 
 - 两个更新对象的检查、确认、安装和恢复流程均通过验收，不存在已知配置丢失、错误升级、假成功或终端退出异常。

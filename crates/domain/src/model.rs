@@ -1140,6 +1140,18 @@ pub struct ServiceProbeResult {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CoreRuntimeInfo {
     #[serde(default)]
+    pub daemon_version: Option<String>,
+    #[serde(default)]
+    pub daemon_restart_required: bool,
+    #[serde(default)]
+    pub core_restart_required: bool,
+    #[serde(default)]
+    pub core_sha256: Option<String>,
+    #[serde(default)]
+    pub core_release: Option<String>,
+    #[serde(default)]
+    pub using_fallback: bool,
+    #[serde(default)]
     pub engine_state: String,
     #[serde(default)]
     pub started_at_unix: Option<u64>,

@@ -1833,7 +1833,23 @@ fn render_about(frame: &mut Frame<'_>, area: Rect, state: &AppState, hits: &mut 
         Line::from("https://github.com/concord-net/concord"),
         Line::from(""),
         Line::from(""),
-        Line::from(state.release_status.clone()),
+        Line::from(
+            cordtui_domain::release::Component::ALL
+                .into_iter()
+                .filter_map(|component| {
+                    let check = &state.release_checks[component as usize];
+                    let status = if check.checking {
+                        t(lang, "正在查询…", "Checking…")
+                    } else if check.error.is_some() {
+                        t(lang, "检查失败", "Check failed")
+                    } else {
+                        &check.latest.as_ref()?.tag
+                    };
+                    Some(format!("{} {status}", component.name()))
+                })
+                .collect::<Vec<_>>()
+                .join("  "),
+        ),
     ];
     frame.render_widget(
         Paragraph::new(lines).style(theme::primary_text_style()),

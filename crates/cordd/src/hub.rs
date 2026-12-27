@@ -61,6 +61,7 @@ const STREAM_RETRY_BACKOFFS: [Duration; 4] = [
 
 #[derive(Default)]
 struct CoreRuntimeMirror {
+    image: Option<crate::image::CoreImage>,
     version: CoreVersion,
     capabilities: BackendCapabilities,
     checks_profile_sha256: bool,
@@ -591,6 +592,13 @@ impl DaemonHub {
         }
     }
 
+    pub(crate) async fn set_core_image(&self, image: crate::image::CoreImage) {
+        let identity = tokio::task::spawn_blocking(move || image.identify())
+            .await
+            .ok();
+        self.mirror.write().await.image = identity;
+    }
+
     /// 停止当前内核会话的所有后台流与按需上游任务。
     pub async fn detach_client(&self) {
         let old = {
@@ -601,6 +609,7 @@ impl DaemonHub {
             std::mem::replace(&mut *guard, CancellationToken::new())
         };
         old.cancel();
+        self.mirror.write().await.image = None;
         if let Some(client) = self.active_client.write().await.take() {
             client.close();
         }
@@ -2162,6 +2171,12 @@ impl DaemonHub {
                     );
                 }
                 Ok(CtlResponse::RuntimeInfo(CoreRuntimeInfo {
+                    daemon_version: Some(env!("CARGO_PKG_VERSION").into()),
+                    daemon_restart_required: crate::image::daemon_replaced(),
+                    core_restart_required: m.image.as_ref().is_some_and(|image| image.replaced()),
+                    core_sha256: m.image.as_ref().and_then(|image| image.digest.clone()),
+                    core_release: m.image.as_ref().and_then(|image| image.tag.clone()),
+                    using_fallback: m.fell_back,
                     engine_state: m.engine_state.clone(),
                     started_at_unix: m.started_at_unix,
                     faults,

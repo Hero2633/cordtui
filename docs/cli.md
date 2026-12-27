@@ -14,6 +14,8 @@
 | `cordtui switch <group> <proxy>` | 选择组内节点。含空格的名称要加引号 |
 | `cordtui tun <state>` | 使用 `on` 或 `off` 开关 TUN。远程操作前先核对管理路由 |
 
+`status --json` 的 `version` 为内核上报的版本。`daemon_version` 为运行中的守护进程版本，旧守护进程可能返回空值。`core_release` 仅在本机安装记录与运行文件相符时可用。`restart_required` 表示已检测到程序变更，`using_fallback` 表示保底配置，需结合 `has_active_profile` 核对。
+
 `status` 的输出可能包含真实节点名称。脚本读取 `--json` 时应检查退出码，避免将完整响应写入共享日志。
 
 ## 当前会话与系统代理

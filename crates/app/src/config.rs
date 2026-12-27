@@ -112,7 +112,8 @@ impl AppConfig {
         TuiConfig {
             preferences: self.ui.preferences.clone(),
             persist: Some(save_preferences),
-            check_release: Some(crate::manage::check_latest),
+            check_release: Some(crate::release::check),
+            release_checks: crate::release::cached(),
             mouse_enabled: self.ui.mouse_enabled,
             delay_test_url: self.ui.delay_test_url.clone(),
             delay_test_timeout_ms: self.ui.delay_test_timeout_ms,
@@ -400,6 +401,8 @@ fn parse_preferences(table: &toml::Table) -> Result<cordtui_tui::preferences::Pr
             .map(|s| s.parse())
             .transpose()?,
         show_region_code: optional_bool(table, "preferences", "show_region_code")?.unwrap_or(false),
+        disable_auto_check: !optional_bool(table, "preferences", "auto_check_updates")?
+            .unwrap_or(true),
         today: optional_bool(table, "preferences", "today")?.unwrap_or(false),
         ..Default::default()
     };
@@ -437,6 +440,7 @@ fn preference_value(p: &cordtui_tui::preferences::Preferences) -> Result<toml::V
     if fallback != p.palette {
         table.insert("modern_theme".into(), p.palette.label().into());
     }
+    table.insert("auto_check_updates".into(), (!p.disable_auto_check).into());
     table.insert("today".into(), p.today.into());
     table.insert("density".into(), toml::Value::try_from(p.density)?);
     table.insert(
@@ -528,7 +532,7 @@ fn merge_preference_changes(current: &mut toml::Value, previous: &toml::Value, n
 pub fn save_app_config(path: &Path, config: &AppConfig) -> Result<()> {
     save_private_toml(path, &config.to_toml_string()?)
 }
-fn save_private_toml(path: &Path, content: &str) -> Result<()> {
+pub(crate) fn save_private_toml(path: &Path, content: &str) -> Result<()> {
     let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
     if let Some(dir) = parent {
         ensure_private_dir(dir)?;
@@ -973,6 +977,18 @@ mod tests {
         assert!(update_preferences(&path, &base, &a).is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), "malformed=[");
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn daily_checks_default_on_and_can_be_disabled_independently() {
+        let old = parse_preferences(&"today=true".parse().unwrap()).unwrap();
+        assert!(!old.disable_auto_check);
+        let off = parse_preferences(&"auto_check_updates=false".parse().unwrap()).unwrap();
+        assert!(off.disable_auto_check);
+        assert_eq!(
+            parse_preferences(preference_value(&off).unwrap().as_table().unwrap()).unwrap(),
+            off
+        );
     }
 
     #[test]

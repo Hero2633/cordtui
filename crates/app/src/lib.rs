@@ -6,6 +6,7 @@ pub mod commands;
 pub mod config;
 pub mod logging;
 pub mod manage;
+mod release;
 pub mod sanitize;
 pub mod sysproxy;
 

@@ -6,6 +6,7 @@ mod forms;
 mod node_sync;
 mod palette;
 mod recovery;
+mod releases;
 use recovery::Feed;
 mod rows;
 use rows::{ConnectionRows, Indexed, ProxyRows};
@@ -655,7 +656,7 @@ impl ToolsState {
 pub struct AppState {
     pub preferences: crate::preferences::Preferences,
     pub recording: Option<usize>,
-    pub release_status: String,
+    pub release_checks: [cordtui_domain::release::Check; 2],
     pub today_bytes: Option<u64>,
     pub active_tab: Tab,
     pub language: UiLanguage,
@@ -712,7 +713,7 @@ impl AppState {
         Self {
             preferences: config.preferences.clone(),
             recording: None,
-            release_status: String::new(),
+            release_checks: config.release_checks.clone(),
             today_bytes: None,
             active_tab: Tab::Dashboard,
             language: lang,
@@ -1203,8 +1204,7 @@ impl AppState {
                 }
             }
             Action::CheckRelease => {
-                self.release_status = t(lang, "正在查询...", "Checking...").into();
-                effects.push(Effect::CheckRelease(self.general.mixed_port));
+                effects.extend(self.check_releases(true));
             }
             Action::SetRefreshMode(mode) => {
                 if self.preferences.refresh_mode != mode {
@@ -4040,8 +4040,8 @@ impl AppState {
                     "Too many changes. This operation was not submitted. Retry shortly.",
                 )));
             }
-            BackendEvent::ReleaseChecked(result) => {
-                self.release_status = result.unwrap_or_else(|err| err);
+            BackendEvent::ReleaseChecked(component, result) => {
+                self.release_checks[component as usize] = result;
             }
             BackendEvent::PreferencesSaved(result) => {
                 if let Err(err) = result {

@@ -174,6 +174,7 @@ pub struct Preferences {
     pub density: Density,
     pub refresh_mode: RefreshMode,
     pub today: bool,
+    pub disable_auto_check: bool,
     pub shortcuts: std::collections::BTreeMap<String, String>,
 }
 
@@ -226,7 +227,10 @@ impl Preferences {
     }
 }
 pub type Persist = fn(&Preferences, &Preferences) -> Result<(), String>;
-pub type CheckRelease = fn(u16) -> Result<String, String>;
+pub type CheckFuture =
+    std::pin::Pin<Box<dyn std::future::Future<Output = cordtui_domain::release::Check> + Send>>;
+pub type CheckRelease =
+    fn(cordtui_domain::release::Component, u16, cordtui_domain::release::Check) -> CheckFuture;
 
 #[cfg(test)]
 mod tests {
