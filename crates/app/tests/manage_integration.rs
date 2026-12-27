@@ -904,6 +904,9 @@ async fn upstream_build_is_identified_by_standalone_digest_then_by_installed_rec
             "{}",
             String::from_utf8_lossy(&output.stdout)
         );
+        if expected == "already up to date" {
+            assert!(String::from_utf8_lossy(&output.stdout).contains("[PENDING]"));
+        }
     }
     let receipt: cordtui_domain::release::InstalledBinary =
         serde_json::from_slice(&fs::read(core.with_extension("release.json")).unwrap()).unwrap();

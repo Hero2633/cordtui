@@ -207,6 +207,11 @@ pub(super) fn before() -> Result<Health> {
     Ok(before)
 }
 
+// 同版跳过时也要区分磁盘版本和进程。这里不做转发探测，不改变服务状态。
+pub(super) fn installation_is_running() -> bool {
+    snapshot().is_ok_and(|running| running.digest.is_some())
+}
+
 pub(super) fn restart(expected: &Health) -> Result<()> {
     let status = Command::new("systemctl").args(["restart", UNIT]).output()?;
     ensure!(

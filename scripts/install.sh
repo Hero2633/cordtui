@@ -904,6 +904,8 @@ prepare_install() {
 publish_install() (
   local item tmp target backup
   local -a targets=() backups=()
+  # 服务账号须能访问新建的程序目录，暂存与备份仍由 mktemp 创建为 0700。
+  umask 022
   mkdir -p "$BIN_DIR"
   exec 9<"$BIN_DIR"
   flock -n 9 || die "安装目录正在升级。"
@@ -936,6 +938,10 @@ publish_install() (
     targets+=("$target")
     backups+=("$area")
     cp -a "$source" "$area/new"
+    if [[ -d "$area/new" && ! -L "$area/new" ]]; then
+      find "$area/new" -type d -exec chmod 0755 {} +
+      find "$area/new" -type f -exec chmod u=rwX,go=rX {} +
+    fi
     if [[ -L "$target" || -f "$target" ]]; then
       ln -P "$target" "$area/original"
     elif [[ -d "$target" && -d "$area/new" ]]; then

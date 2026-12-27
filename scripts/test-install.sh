@@ -27,10 +27,11 @@ make_package() {
 make_package cordtui "cordtui 1.2.3"
 make_package cordd "cordd 1.2.3"
 make_package concord "0.1.1"
+printf 'library\n' > "$root/source/libconcord_tsnet.so"
 client="cordtui-v1.2.3-$ARCH-unknown-linux-musl.tar.gz"
 core="concord-v0.1.1.3-$ARCH-unknown-linux-musl.tar.gz"
 tar czf "$root/$client" -C "$root/source" cordtui cordd
-tar czf "$root/$core" -C "$root/source" concord
+tar czf "$root/$core" -C "$root/source" concord libconcord_tsnet.so
 curl_github_api() {
   local tag=v1.2.3
   if [[ "$1" == */concord/releases/latest ]]; then tag=v0.1.1%2B3; fi
@@ -60,8 +61,11 @@ done
 scenario=valid
 TMP_DIR="$root/$scenario"
 mkdir "$TMP_DIR"
+umask 077
 prepare_install
 publish_install
+[[ "$(stat -c %a "$CONCORD_ROOT")" == 755 && "$(stat -c %a "$CONCORD_BIN_DIR")" == 755 ]]
+[[ "$(stat -c %a "$CONCORD_BIN_DIR/libconcord_tsnet.so")" == 644 ]]
 [[ "$("$CORDTUI_ENTRY" --version)" == 'cordtui 1.2.3' ]]
 [[ "$("$CORDD_ENTRY" --version)" == 'cordd 1.2.3' ]]
 [[ -L "$CONCORD_ENTRY" && "$("$CONCORD_ENTRY" --version)" == '0.1.1' ]]

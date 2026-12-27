@@ -1,5 +1,5 @@
 //! 同文件系统交换。旧文件保留在交换位置，直到所有程序和服务通过复验。
-use super::{TEMP_SEQ, copy_dir_recursive, copy_file_synced, service::Health};
+use super::{TEMP_SEQ, copy_file_synced, copy_runtime_tree, service::Health};
 use anyhow::{Context, Result, bail, ensure};
 use rustix::fs::{CWD, FlockOperation, RenameFlags, flock, renameat_with};
 use serde::{Deserialize, Serialize};
@@ -280,7 +280,7 @@ impl Batch {
         self.scratch.push(area.clone());
         let staged = area.join("next");
         if meta.is_dir() {
-            copy_dir_recursive(source, &staged)?;
+            copy_runtime_tree(source, &staged)?;
         } else if meta.is_symlink() {
             std::os::unix::fs::symlink(fs::read_link(source)?, &staged)?;
         } else {
@@ -406,6 +406,30 @@ mod tests {
         );
         assert!(!root.join("cordd.release.json").exists());
         assert_eq!(fs::read(root.join("active.yaml")).unwrap(), b"unchanged");
+    }
+
+    #[test]
+    fn managed_runtime_is_readable_by_the_service_without_opening_the_backup() {
+        let temp = TempDirGuard::new_in(&std::env::temp_dir(), "runtime").unwrap();
+        let root = temp.path();
+        let src = root.join("private");
+        fs::DirBuilder::new().mode(0o700).create(&src).unwrap();
+        for (name, mode) in [("loader", 0o700), ("lib.so", 0o600)] {
+            let path = src.join(name);
+            fs::write(&path, b"runtime").unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+        }
+        let dest = root.join("lib");
+        let mut batch = Batch::open(root, |_| unreachable!()).unwrap();
+        batch.stage(&dest, &src).unwrap();
+        let permissions = |file: &Path| fs::metadata(file).unwrap().mode() & 0o7777;
+        assert_eq!(permissions(&batch.scratch[0]), 0o700);
+        batch.commit(None, |_, _| unreachable!()).unwrap();
+        assert_eq!(permissions(&dest), 0o755);
+        assert_eq!(permissions(&dest.join("loader")), 0o755);
+        assert_eq!(permissions(&dest.join("lib.so")), 0o644);
+        assert_eq!(permissions(&src), 0o700);
+        assert_eq!(permissions(&src.join("lib.so")), 0o600);
     }
 
     #[test]

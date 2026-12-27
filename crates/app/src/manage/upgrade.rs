@@ -366,7 +366,10 @@ fn prepare_core(
         .parent()
         .context("missing Concord directory")?;
     if let Some(root) = root {
-        fs::create_dir_all(root)?;
+        if !root.try_exists()? {
+            fs::create_dir_all(root)?;
+            fs::set_permissions(root, fs::Permissions::from_mode(0o755))?;
+        }
         let bin_dir = root.join("bin");
         let link = release.dir.join("entry");
         if let Some(lib) = candidate.lib {
@@ -385,6 +388,7 @@ fn prepare_core(
         let dest = physical_core(entry, None);
         let library = src.join("libconcord_tsnet.so");
         if library.is_file() {
+            fs::set_permissions(&library, fs::Permissions::from_mode(0o644))?;
             batch.stage(&dest.with_file_name("libconcord_tsnet.so"), &library)?;
         }
         batch.stage(&dest.with_extension("release.json"), &receipt)?;
@@ -710,6 +714,16 @@ pub(super) fn run_upgrade(
         if new_daemon.is_some() {
             writeln!(out, "[INFO] Reopen existing cordtui sessions.")?;
         }
+    } else if !active {
+        writeln!(
+            out,
+            "[PENDING] Service inactive or unmanaged. Only files on disk were checked."
+        )?;
+    } else if !service::installation_is_running() {
+        writeln!(
+            out,
+            "[PENDING] Running versions could not be confirmed. Check cordd.service and restart it if needed."
+        )?;
     }
     writeln!(out, "Upgrade summary:")?;
     for msg in summary {

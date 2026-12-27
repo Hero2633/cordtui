@@ -855,21 +855,34 @@ fn copy_file_synced(src: &Path, dest: &Path) -> io::Result<()> {
     dst_file.sync_all()
 }
 
-fn copy_dir_recursive(src: &Path, dest: &Path) -> io::Result<()> {
+// 仅复制受管的程序与运行库。管理员的 umask 可能让解包目录仅限 root 访问，
+// 服务账号需要读取库并执行程序。外层暂存目录与原文件的权限保持不变。
+fn copy_runtime_tree(src: &Path, dest: &Path) -> io::Result<()> {
     fs::create_dir_all(dest)?;
+    fs::set_permissions(dest, fs::Permissions::from_mode(0o755))?;
     for entry in fs::read_dir(src)? {
         let entry = entry?;
         let src_path = entry.path();
         let dst_path = dest.join(entry.file_name());
         let meta = fs::symlink_metadata(&src_path)?;
         if meta.file_type().is_dir() {
-            copy_dir_recursive(&src_path, &dst_path)?;
+            copy_runtime_tree(&src_path, &dst_path)?;
         } else if meta.file_type().is_symlink() {
             let link_target = fs::read_link(&src_path)?;
             std::os::unix::fs::symlink(link_target, &dst_path)?;
-        } else {
+        } else if meta.is_file() {
             copy_file_synced(&src_path, &dst_path)?;
-            fs::set_permissions(&dst_path, meta.permissions())?;
+            let mode = if meta.permissions().mode() & 0o111 != 0 {
+                0o755
+            } else {
+                0o644
+            };
+            fs::set_permissions(&dst_path, fs::Permissions::from_mode(mode))?;
+        } else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "unexpected runtime file type",
+            ));
         }
     }
     Ok(())
