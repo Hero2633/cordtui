@@ -261,6 +261,8 @@ where
 
     // 给首批 general 回执机会提供代理端口。长驻时只在最早的到期时间唤醒。
     let first_check = tokio::time::Instant::now() + Duration::from_secs(2);
+    let mut service_spinner = tokio::time::interval(Duration::from_millis(120));
+    service_spinner.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     while !state.should_quit {
         if frames.due(Instant::now()) {
             draw_frame(terminal, &mut state, &mut hit_map)?;
@@ -328,6 +330,10 @@ where
                 if state.active_tab == Tab::Tools && state.tools.subpage == ToolsSubpage::About {
                     frames.request(RENDER_THROTTLE);
                 }
+            }
+            _ = service_spinner.tick(), if state.active_tab == Tab::Dashboard && state.modal.is_none() && state.overview.service_probing => {
+                state.overview.service_spinner_frame = state.overview.service_spinner_frame.wrapping_add(1);
+                frames.request(Duration::ZERO);
             }
             Some(first) = event_rx.recv() => {
                 let started = Instant::now();

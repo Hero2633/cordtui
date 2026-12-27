@@ -128,6 +128,8 @@ pub struct OverviewState {
     pub intranet_ip: Option<String>,
     pub service_probes: Vec<ServiceProbeResult>,
     pub service_probing: bool,
+    pub service_probe_runs: usize,
+    pub service_spinner_frame: u8,
     pub activity_tab: DashboardActivityTab,
     pub memory_detail: Option<CoreMemoryDetail>,
     pub memory_detail_loading: bool,
@@ -153,6 +155,9 @@ impl OverviewState {
             exit_ip_probing: config.probe_exit_ip,
             service_probes,
             service_probing: config.probe_exit_ip && !config.service_probes.is_empty(),
+            service_probe_runs: usize::from(
+                config.probe_exit_ip && !config.service_probes.is_empty(),
+            ),
             activity_tab: DashboardActivityTab::LiveConnections,
             ..Self::default()
         }
@@ -1507,7 +1512,7 @@ impl AppState {
                 }));
                 if self.active_tab == Tab::Dashboard && self.probe_exit_ip_enabled {
                     self.overview.exit_ip_probing = true;
-                    self.overview.service_probing = !self.overview.service_probes.is_empty();
+                    self.start_service_probe_run();
                 }
                 if self.active_tab == Tab::Dashboard
                     && self.preferences.today
@@ -1534,7 +1539,7 @@ impl AppState {
             Action::RefreshProbes => {
                 if self.probe_exit_ip_enabled {
                     self.overview.exit_ip_probing = true;
-                    self.overview.service_probing = !self.overview.service_probes.is_empty();
+                    self.start_service_probe_run();
                 }
                 if !self.probe_exit_ip_enabled {
                     self.status = Some(StatusMessage::info(t(
@@ -1552,7 +1557,7 @@ impl AppState {
                 effects.push(Effect::ProbeExitIp);
             }
             Action::RefreshServiceProbes => {
-                self.overview.service_probing = !self.overview.service_probes.is_empty();
+                self.start_service_probe_run();
                 self.status = None;
                 effects.push(Effect::ProbeServiceDelays);
             }
@@ -1589,7 +1594,7 @@ impl AppState {
                         name: item.name.clone(),
                         url: item.url.clone(),
                     };
-                    self.overview.service_probing = true;
+                    self.start_service_probe_run();
                     self.status = Some(StatusMessage::info(match lang {
                         UiLanguage::ZhCn => format!("正在复测服务 {}...", target.name),
                         UiLanguage::EnUs => format!("Retesting {}...", target.name),
@@ -4959,7 +4964,9 @@ impl AppState {
                 }
             }
             BackendEvent::ServiceProbesFinished => {
-                self.overview.service_probing = false;
+                self.overview.service_probe_runs =
+                    self.overview.service_probe_runs.saturating_sub(1);
+                self.overview.service_probing = self.overview.service_probe_runs > 0;
             }
             BackendEvent::CoreMemoryDetailLoaded(result) => {
                 self.overview.memory_detail_loading = false;
@@ -5977,11 +5984,19 @@ impl AppState {
         effects
     }
 
+    pub(crate) fn start_service_probe_run(&mut self) {
+        if !self.overview.service_probes.is_empty() {
+            self.overview.service_probe_runs = self.overview.service_probe_runs.saturating_add(1);
+            self.overview.service_probing = true;
+        }
+    }
+
     fn route_changed(&mut self, effects: &mut Vec<Effect>) {
         self.overview.exit_ip = None;
         self.overview.exit_ip_error = None;
         if self.probe_exit_ip_enabled {
             self.overview.exit_ip_probing = true;
+            self.start_service_probe_run();
             effects.push(Effect::LoadDashboardProbes);
         }
     }
@@ -6004,6 +6019,9 @@ impl AppState {
             self.status = None;
         }
         if target == Tab::Dashboard {
+            if self.probe_exit_ip_enabled {
+                self.start_service_probe_run();
+            }
             self.connections.paused = false;
             self.overview.exit_ip_probing = self.probe_exit_ip_enabled;
         }
@@ -8626,7 +8644,7 @@ impl AppState {
             CommandId::ProbeRefresh => {
                 if self.probe_exit_ip_enabled {
                     self.overview.exit_ip_probing = true;
-                    self.overview.service_probing = !self.overview.service_probes.is_empty();
+                    self.start_service_probe_run();
                 }
                 self.status = Some(StatusMessage::info(t(
                     lang,

@@ -125,7 +125,7 @@ impl ProbeService {
         Err(last_error.unwrap_or(BackendError::Unsupported("exit ip probe")))
     }
 
-    /// 探测单个常用服务连通性与延迟。
+    /// 使用缓存探测单个常用服务，供自动刷新复用。
     pub async fn probe_service_delay(
         &self,
         client: Option<&IpcClient>,
@@ -142,6 +142,33 @@ impl ProbeService {
             return cached.clone();
         }
 
+        self.run_service_probe(client, proxy_name, mixed_port, target, timeout_ms)
+            .await
+    }
+
+    /// 手动测速绕过缓存，确保每次用户操作都产生实际的新探测。
+    pub async fn refresh_service_delay(
+        &self,
+        client: Option<&IpcClient>,
+        proxy_name: Option<&str>,
+        mixed_port: u16,
+        target: &ServiceProbeTarget,
+        timeout_ms: u32,
+    ) -> ServiceProbeResult {
+        self.run_service_probe(client, proxy_name, mixed_port, target, timeout_ms)
+            .await
+    }
+
+    async fn run_service_probe(
+        &self,
+        client: Option<&IpcClient>,
+        proxy_name: Option<&str>,
+        mixed_port: u16,
+        target: &ServiceProbeTarget,
+        timeout_ms: u32,
+    ) -> ServiceProbeResult {
+        let cache_key = format!("{}|{}", target.name, target.url);
+        let cache = self.cache.read().await;
         let generation = cache.generation;
         drop(cache);
         let result =
@@ -420,6 +447,37 @@ mod tests {
         assert_eq!(v4.asn.as_deref(), Some("AS64512"));
         assert_eq!(v4.country_code.as_deref(), Some("JP"));
         assert!(parse_exit_ip_body(r#"{"ip":"unknown","country":"US"}"#).is_none());
+    }
+
+    #[tokio::test]
+    async fn manual_service_probe_bypasses_the_automatic_probe_cache() {
+        let probes = ProbeService::new();
+        let target = ServiceProbeTarget {
+            name: "Example".into(),
+            url: "https://example.com/health".into(),
+        };
+        let cached = ServiceProbeResult {
+            name: target.name.clone(),
+            url: target.url.clone(),
+            delay_ms: Some(42),
+            ok: true,
+        };
+        probes.cache.write().await.services.insert(
+            format!("{}|{}", target.name, target.url),
+            (Instant::now(), cached.clone()),
+        );
+
+        assert_eq!(
+            probes
+                .probe_service_delay(None, None, 0, &target, 1000)
+                .await,
+            cached
+        );
+        let refreshed = probes
+            .refresh_service_delay(None, None, 0, &target, 1000)
+            .await;
+        assert_eq!(refreshed.delay_ms, None);
+        assert!(!refreshed.ok);
     }
 
     #[tokio::test]

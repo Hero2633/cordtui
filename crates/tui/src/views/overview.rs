@@ -417,9 +417,13 @@ fn render_probes(frame: &mut Frame<'_>, area: Rect, state: &AppState, hits: &mut
     let test = section(title, r.width - 9, 9);
     frame.render_widget(
         Paragraph::new(if state.overview.service_probing {
-            "..."
+            format!(
+                "{} {}",
+                service_spinner(state.overview.service_spinner_frame),
+                t(lang, "测速", "Test")
+            )
         } else {
-            t(lang, "测速 ›", "Test ›")
+            t(lang, "测速 ›", "Test ›").to_owned()
         })
         .style(theme::secondary_text_style())
         .right_aligned(),
@@ -1008,5 +1012,23 @@ fn render_groups_shortcut_card(
             card_rect,
             MouseTarget::OverviewProxyGroupCard(group.name.clone()),
         );
+    }
+}
+
+fn service_spinner(frame: u8) -> &'static str {
+    ["◴", "◷", "◶", "◵"][usize::from(frame % 4)]
+}
+
+#[cfg(test)]
+mod probe_tests {
+    use super::service_spinner;
+    use crate::theme;
+
+    #[test]
+    fn service_spinner_rotates_through_single_column_circle_glyphs() {
+        let frames = (0..4).map(service_spinner).collect::<Vec<_>>();
+        assert_eq!(frames, ["◴", "◷", "◶", "◵"]);
+        assert!(frames.iter().all(|glyph| theme::display_width(glyph) == 1));
+        assert_eq!(service_spinner(4), frames[0]);
     }
 }

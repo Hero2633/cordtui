@@ -2707,7 +2707,7 @@ impl DaemonHub {
                 let (mixed_port, proxy_name) = self.probe_route(&client).await?;
                 let res = self
                     .probes
-                    .probe_service_delay(
+                    .refresh_service_delay(
                         Some(&client),
                         proxy_name.as_deref(),
                         mixed_port,
