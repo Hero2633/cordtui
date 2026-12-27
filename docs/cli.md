@@ -62,7 +62,9 @@ eval "$(cordtui proxy-env)"
 | `sudo cordtui uninstall --dry-run` | 查看卸载范围 |
 | `sudo cordtui uninstall` | 卸载服务、程序及代理设置，保留配置和订阅数据。`--keep-concord` 可保留内核 |
 
-升级可加 `--dry-run` 预览计划，或加 `--skip-restart` 延后重启。卸载的 `--purge` 选项会删除配置、订阅数据和执行用户的日志目录，并尝试移除服务账号及组，`--yes` 跳过确认。操作前请阅读[备份与恢复步骤](user-guide.md#upgrade)。
+升级可加 `--dry-run` 预览计划，或加 `--skip-restart` 延后重启。同版配套程序齐全时跳过，版本不一致可指定标签修复。为内核指定带构建号的标签时直接写 `v0.1.1+3`，程序处理 URL 编码。切换失败、健康复验失败及发现上次中断均返回非零退出码。保留恢复文件并按[故障恢复说明](user-guide.md#故障恢复与卸载)处理。
+
+卸载的 `--purge` 选项会删除配置、订阅数据和执行用户的日志目录，并尝试移除服务账号及组，`--yes` 跳过确认。操作前请阅读[备份与恢复步骤](user-guide.md#upgrade)。
 
 ## 客户端配置
 

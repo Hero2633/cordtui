@@ -8,7 +8,7 @@
 
 **当前阶段**为 Phase 5，正式版 v0.1.2。六页界面默认采用 Obsidian，保留旧主题与配置兼容性。Phase 4 的 [FC-1～FC-12](docs/flclash-parity-gaps.md) 和本地节点同步 [NS-1～NS-10](docs/roadmap.md#node-sync) 已交付。
 
-- v0.1.3 [版本管理方案](docs/version-management.md)已完成[路线图 UP-1](docs/roadmap.md#version-management) 的双源检查与运行版本识别。下一项是 UP-2 升级事务。UP-1～UP-5 在 `feat/v0.1.3-upgrade` 集成。每项验收后更新进度、签名提交、推送该分支并核对对应提交的 CI。全部验收通过后再合入 `main`，主线 CI 成功后发布。
+- v0.1.3 [版本管理方案](docs/version-management.md)已完成[路线图 UP-1、UP-2](docs/roadmap.md#version-management) 的双源检查、升级事务和隔离恢复验证。下一项是 UP-3 上游兼容性。UP-1～UP-5 在 `feat/v0.1.3-upgrade` 集成。每项验收后更新进度、签名提交、推送该分支并核对对应提交的 CI。全部验收通过后再合入 `main`，主线 CI 成功后发布。
 - UI-5.23、UI-5.24、UI-5.25 和 UI-5.49 已完成[表单、重连和终端适配验收](docs/design/interaction.md)。v0.1.1 到 v0.1.2 的[原位升级](docs/design/vm-checks.md)已验证。
 - UI-5.39 已完成[六项短时负载测试](docs/design/performance.md)。8～24 小时长稳未执行，该项保留未勾选状态。
 

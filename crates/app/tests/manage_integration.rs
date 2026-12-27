@@ -168,20 +168,30 @@ fn make_tarball(
     bin_name: &str,
     content: &[u8],
 ) -> (Vec<u8>, String) {
+    let daemon = String::from_utf8_lossy(content).replace("cordtui ", "cordd ");
+    let mut entries = vec![(bin_name, content)];
+    if bin_name == "cordtui" {
+        entries.push(("cordd", daemon.as_bytes()));
+    }
+    make_archive(work_dir, tar_name, &entries)
+}
+
+fn make_archive(work_dir: &Path, tar_name: &str, entries: &[(&str, &[u8])]) -> (Vec<u8>, String) {
     let stage = work_dir.join(format!("stage-{tar_name}"));
     let _ = fs::remove_dir_all(&stage);
     fs::create_dir_all(&stage).expect("mkdir stage");
-    let bin_path = stage.join(bin_name);
-    fs::write(&bin_path, content).expect("write binary in stage");
-    fs::set_permissions(&bin_path, fs::Permissions::from_mode(0o755)).expect("chmod stage bin");
-
+    for (bin_name, content) in entries {
+        let bin_path = stage.join(bin_name);
+        fs::write(&bin_path, content).expect("write binary in stage");
+        fs::set_permissions(&bin_path, fs::Permissions::from_mode(0o755)).expect("chmod stage bin");
+    }
     let tar_path = work_dir.join(tar_name);
     let status = Command::new("tar")
         .args(["-czf"])
         .arg(&tar_path)
         .args(["-C"])
         .arg(&stage)
-        .arg(bin_name)
+        .args(entries.iter().map(|(name, _)| name))
         .status()
         .expect("run tar");
     assert!(status.success(), "tar failed");
@@ -499,7 +509,10 @@ async fn upgrade_reports_already_up_to_date_and_supports_concord_upgrade() {
         MockResponse {
             status: "200 OK",
             headers: vec![("Content-Type".to_owned(), "application/json".to_owned())],
-            body: format!(r#"{{"tag_name":"{cur_tag}","assets":[]}}"#).into_bytes(),
+            body: format!(
+                r#"{{"tag_name":"{cur_tag}","prerelease":false,"draft":false,"assets":[]}}"#
+            )
+            .into_bytes(),
         },
     );
     routes.insert(
@@ -568,7 +581,11 @@ async fn upgrade_reports_already_up_to_date_and_supports_concord_upgrade() {
     fs::set_permissions(&concord_bin, fs::Permissions::from_mode(0o755))
         .expect("chmod old concord");
 
-    let bin = env!("CARGO_BIN_EXE_cordtui");
+    let bin = tmp.path().join("bin/cordtui");
+    copy_test_cordtui(&bin);
+    let daemon = bin.with_file_name("cordd");
+    fs::write(&daemon, format!("#!/bin/sh\necho cordd {cur_ver}\n")).unwrap();
+    fs::set_permissions(daemon, fs::Permissions::from_mode(0o755)).unwrap();
     let concord_clone = concord_bin.clone();
     let res = tokio::task::spawn_blocking(move || {
         Command::new(bin)
@@ -714,4 +731,182 @@ fn repository_has_no_uninstall_script_or_stale_doc_references() {
             "{rel} still contains stale reference to uninstall.sh"
         );
     }
+}
+
+fn ok_response(body: impl Into<Vec<u8>>) -> MockResponse {
+    MockResponse {
+        status: "200 OK",
+        headers: vec![],
+        body: body.into(),
+    }
+}
+
+#[tokio::test]
+async fn invalid_releases_and_second_component_failure_leave_pair_and_configuration_untouched() {
+    let tmp = TempDirGuard::new("atomic-upgrade");
+    let bin = tmp.path().join("bin/cordtui");
+    copy_test_cordtui(&bin);
+    let old = sha256_of(&bin);
+    let daemon = bin.with_file_name("cordd");
+    fs::write(&daemon, b"original").unwrap();
+    let profile = tmp.path().join("active.yaml");
+    fs::write(&profile, b"rules: []").unwrap();
+    let app = b"#!/bin/sh\necho cordtui 1.2.3\n";
+    let good = b"#!/bin/sh\necho cordd 1.2.3\n";
+    let bad = b"#!/bin/sh\necho cordd 1.2.2\n";
+    let arch = current_arch();
+    for (case, expected) in [
+        ("missing sums", "missing SHA256SUMS"),
+        ("wrong package", "SHA256SUMS missing"),
+        ("no daemon", "missing cordd"),
+        ("different versions", "does not match target"),
+        ("second component", "missing SHA256SUMS"),
+        ("prerelease", "no stable"),
+    ] {
+        let mut routes = HashMap::new();
+        let mut entries = vec![("cordtui", &app[..])];
+        if case != "no daemon" {
+            entries.push((
+                "cordd",
+                if case == "different versions" {
+                    bad
+                } else {
+                    good
+                },
+            ));
+        }
+        let name = format!("cordtui-v1.2.3-{arch}-unknown-linux-musl.tar.gz");
+        let (data, hash) = make_archive(tmp.path(), &name, &entries);
+        let base = "/example/cordtui/releases/download/v1.2.3";
+        if case != "missing sums" {
+            let file = if case == "wrong package" {
+                "wrong.tar.gz"
+            } else {
+                &name
+            };
+            routes.insert(
+                format!("{base}/SHA256SUMS"),
+                ok_response(format!("{hash}  {file}\n")),
+            );
+        }
+        routes.insert(format!("{base}/{name}"), ok_response(data));
+        routes.insert(
+            "/repos/example/cordtui/releases/latest".into(),
+            ok_response(r#"{"tag_name":"v1.2.3","draft":false,"prerelease":true}"#),
+        );
+        let server = MockReleaseServer::start(routes).await;
+        let mirror = server.base_url();
+        let mut command = Command::new(&bin);
+        command
+            .env("CORDTUI_RELEASE_BASE_URL", &mirror)
+            .env("CONCORD_RELEASE_BASE_URL", &mirror)
+            .args([
+                "upgrade",
+                "--skip-restart",
+                "--repo",
+                "example/cordtui",
+                "--concord-repo",
+                "example/concord",
+                "--concord-bin",
+            ])
+            .arg(tmp.path().join("concord"));
+        if case != "prerelease" {
+            command.args(["--version", "v1.2.3"]);
+        }
+        if case == "second component" {
+            command.args(["--concord-version", "v1.0.1"]);
+        } else {
+            command.arg("--cordtui-only");
+        }
+        let output = tokio::task::spawn_blocking(move || command.output().unwrap())
+            .await
+            .unwrap();
+        assert!(!output.status.success(), "{case}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(expected),
+            "{case}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(sha256_of(&bin), old);
+        assert_eq!(fs::read(&daemon).unwrap(), b"original");
+        assert_eq!(fs::read(&profile).unwrap(), b"rules: []");
+        assert_eq!(fs::read_dir(bin.parent().unwrap()).unwrap().count(), 2);
+    }
+}
+
+#[tokio::test]
+async fn upstream_build_is_identified_by_standalone_digest_then_by_installed_receipt() {
+    let tmp = TempDirGuard::new("concord-build");
+    let bin = tmp.path().join("bin/cordtui");
+    copy_test_cordtui(&bin);
+    let core = tmp.path().join("concord");
+    let script = b"#!/bin/sh\necho 0.1.1\n";
+    fs::write(&core, script).unwrap();
+    fs::set_permissions(&core, fs::Permissions::from_mode(0o755)).unwrap();
+    let hash = sha256_of(&core);
+    let arch = current_arch();
+    let mut routes = HashMap::new();
+    let base = "/example/concord/releases/download/v0.1.1%2B3";
+    let asset = format!("concord-v0.1.1.3-{arch}-unknown-linux-musl");
+    routes.insert(
+        format!("{base}/SHA256SUMS"),
+        ok_response(format!("{hash}  {asset}\n")),
+    );
+    let next_name = format!("concord-v0.1.1.10-{arch}-unknown-linux-musl.tar.gz");
+    let (archive, next_hash) = make_tarball(
+        tmp.path(),
+        &next_name,
+        "concord",
+        b"#!/bin/sh\necho 0.1.1\n# build 10\n",
+    );
+    let next = "/example/concord/releases/download/v0.1.1%2B10";
+    routes.insert(
+        format!("{next}/SHA256SUMS"),
+        ok_response(format!("{next_hash}  {next_name}\n")),
+    );
+    routes.insert(format!("{next}/{next_name}"), ok_response(archive));
+    routes.insert(
+        "/repos/example/concord/releases/latest".into(),
+        ok_response(r#"{"tag_name":"v0.1.1+10","draft":false,"prerelease":false}"#),
+    );
+    let server = MockReleaseServer::start(routes).await;
+    for (tag, expected) in [
+        (Some("v0.1.1+3"), "already up to date"),
+        (None, "build unverified"),
+        (Some("v0.1.1+10"), "upgraded"),
+        (None, "already up to date"),
+    ] {
+        let mut command = Command::new(&bin);
+        command
+            .env("CONCORD_RELEASE_BASE_URL", server.base_url())
+            .args([
+                "upgrade",
+                "--concord-only",
+                "--skip-restart",
+                "--concord-repo",
+                "example/concord",
+                "--concord-bin",
+            ])
+            .arg(&core);
+        if let Some(tag) = tag {
+            command.args(["--concord-version", tag]);
+        }
+        let output = tokio::task::spawn_blocking(move || command.output().unwrap())
+            .await
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains(expected),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+    }
+    let receipt: cordtui_domain::release::InstalledBinary =
+        serde_json::from_slice(&fs::read(core.with_extension("release.json")).unwrap()).unwrap();
+    assert_eq!(receipt.tag, "v0.1.1+10");
+    assert!(receipt.matches(&arch, &sha256_of(&core)));
 }

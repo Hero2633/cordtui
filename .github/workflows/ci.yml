@@ -30,6 +30,8 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Run tests
         run: cargo test --workspace
+      - name: Verify offline installer with mock packages
+        run: bash scripts/test-install.sh
       - name: Check terminal rendering and offline interactions
         run: |
           cargo test --locked -p cordtui-tui --example design_preview

@@ -4,14 +4,18 @@
 //! - 与 `scripts/install.sh` 同源，复用系统工具（`curl` / `tar` / `sha256sum` / `systemctl`），零新增 crates.io 依赖；
 //! - 所有外部命令均通过 `Command::arg` 数组传参，严禁拼接 shell 字符串；
 //! - 对 repo / tag / 资产文件名 / 删除路径做严格合法性校验，防止路径穿越、命令注入与误删根目录；
-//! - 二进制替换前必须在目标同级目录通过 `--version` 冒烟验证，再执行 POSIX 原子 `rename`；
+//! - 先校验全部程序，再按日志交换同文件系统的暂存副本，服务复验后释放备份；
 //! - 所有输出与错误均经 `sanitize::redact_text` 脱敏，绝不泄露 `GITHUB_TOKEN` 或 URL 凭据/查询参数。
+
+mod service;
+mod transaction;
+mod upgrade;
 
 use std::collections::HashSet;
 use std::env;
 use std::fs::{self, File};
 use std::io::{self, BufRead, IsTerminal, Read, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -37,13 +41,12 @@ struct TempDirGuard {
 }
 
 impl TempDirGuard {
-    fn new(prefix: &str) -> Result<Self> {
-        let base = env::temp_dir();
+    fn new_in(base: &Path, prefix: &str) -> Result<Self> {
         let pid = std::process::id();
         for _ in 0..32 {
             let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-            let candidate = base.join(format!("cordtui-{prefix}-{pid}-{seq}"));
-            match fs::create_dir(&candidate) {
+            let candidate = base.join(format!(".cordtui-{prefix}-{pid}-{seq}"));
+            match fs::DirBuilder::new().mode(0o700).create(&candidate) {
                 Ok(()) => return Ok(Self { path: candidate }),
                 Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
                 Err(err) => {
@@ -70,29 +73,6 @@ impl TempDirGuard {
 impl Drop for TempDirGuard {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.path);
-    }
-}
-
-struct TempFileGuard {
-    path: PathBuf,
-    armed: bool,
-}
-
-impl TempFileGuard {
-    fn new(path: PathBuf) -> Self {
-        Self { path, armed: true }
-    }
-
-    fn disarm(&mut self) {
-        self.armed = false;
-    }
-}
-
-impl Drop for TempFileGuard {
-    fn drop(&mut self) {
-        if self.armed {
-            let _ = fs::remove_file(&self.path);
-        }
     }
 }
 
@@ -175,7 +155,7 @@ pub fn execute_upgrade(
     out: &mut dyn Write,
 ) -> Result<()> {
     let secrets = ctx.secrets();
-    let res = run_upgrade(args, configured_concord_bin, ctx, out);
+    let res = upgrade::run_upgrade(args, configured_concord_bin, ctx, out);
     res.map_err(|err| anyhow::anyhow!("{}", redact_text(&err.to_string(), &secrets)))
 }
 
@@ -189,77 +169,6 @@ pub fn execute_uninstall(
     let secrets = ctx.secrets();
     let res = run_uninstall(args, ctx, out, input);
     res.map_err(|err| anyhow::anyhow!("{}", redact_text(&err.to_string(), &secrets)))
-}
-
-fn run_upgrade(
-    args: &UpgradeArgs,
-    configured_concord_bin: Option<&Path>,
-    ctx: &ManageContext,
-    out: &mut dyn Write,
-) -> Result<()> {
-    if args.cordtui_only && args.concord_only {
-        bail!("--cordtui-only and --concord-only cannot be used together");
-    }
-
-    let arch = normalize_arch(&ctx.arch)?;
-
-    let cordtui_repo = args
-        .repo
-        .as_deref()
-        .or(ctx.cordtui_repo_env.as_deref())
-        .unwrap_or(DEFAULT_CORDTUI_REPO);
-    validate_repo(cordtui_repo)?;
-
-    let concord_repo = args
-        .concord_repo
-        .as_deref()
-        .or(ctx.concord_repo_env.as_deref())
-        .unwrap_or(DEFAULT_CONCORD_REPO);
-    validate_repo(concord_repo)?;
-
-    if let Some(tag) = args.version.as_deref() {
-        validate_tag(tag)?;
-    }
-    if let Some(tag) = args.concord_version.as_deref() {
-        validate_tag(tag)?;
-    }
-
-    if let Some(base) = ctx.cordtui_release_base_url.as_deref() {
-        validate_base_url(base)?;
-    }
-    if let Some(base) = ctx.concord_release_base_url.as_deref() {
-        validate_base_url(base)?;
-    }
-
-    let current_exe = match &ctx.current_exe {
-        Some(path) => path.clone(),
-        None => bail!("cannot determine current cordtui executable path"),
-    };
-    writeln!(
-        out,
-        "Upgrade target: arch={arch}, mode=system, dry_run={}",
-        args.dry_run
-    )?;
-
-    let mut summary: Vec<String> = Vec::new();
-
-    if !args.concord_only {
-        let msg = upgrade_cordtui(args, ctx, arch, cordtui_repo, &current_exe, out)?;
-        summary.push(format!("cordtui: {msg}"));
-    }
-
-    if !args.cordtui_only {
-        let concord_entry =
-            resolve_concord_bin(args.concord_bin.as_deref(), configured_concord_bin, ctx);
-        let msg = upgrade_concord(args, ctx, arch, concord_repo, &concord_entry, out)?;
-        summary.push(format!("concord: {msg}"));
-    }
-
-    writeln!(out, "\nUpgrade summary:")?;
-    for line in summary {
-        writeln!(out, "  - {line}")?;
-    }
-    Ok(())
 }
 
 fn resolve_concord_bin(
@@ -278,472 +187,9 @@ fn resolve_concord_bin(
     ctx.root_join("usr/local/bin/concord")
 }
 
-fn infer_concord_root(concord_entry: &Path, ctx: &ManageContext) -> Option<PathBuf> {
-    if let Ok(target) = fs::read_link(concord_entry) {
-        let resolved = if target.is_absolute() {
-            target
-        } else {
-            concord_entry
-                .parent()
-                .unwrap_or_else(|| Path::new("."))
-                .join(target)
-        };
-        if resolved.file_name().and_then(|n| n.to_str()) == Some("concord")
-            && resolved
-                .parent()
-                .and_then(|p| p.file_name())
-                .and_then(|n| n.to_str())
-                == Some("bin")
-        {
-            return resolved
-                .parent()
-                .and_then(|p| p.parent())
-                .map(Path::to_path_buf);
-        }
-    }
-
-    if concord_entry == ctx.root_join("usr/local/bin/concord") {
-        return Some(ctx.root_join("opt/concord"));
-    }
-    None
-}
-
-#[derive(Debug, Clone)]
-struct ReleaseInfo {
-    tag: String,
-    musl_url: Option<String>,
-    gnu_url: Option<String>,
-    sums_file: Option<PathBuf>,
-}
-
-fn upgrade_cordtui(
-    args: &UpgradeArgs,
-    ctx: &ManageContext,
-    arch: &str,
-    repo: &str,
-    current_exe: &Path,
-    out: &mut dyn Write,
-) -> Result<String> {
-    let current_ver = ctx.cordtui_version.trim();
-    if args.dry_run {
-        writeln!(
-            out,
-            "[DRY-RUN] cordtui: current=v{current_ver}, repo={repo}, target={}, dest={}, prefer={arch}-unknown-linux-musl (fallback gnu)",
-            args.version.as_deref().unwrap_or("latest"),
-            current_exe.display()
-        )?;
-        writeln!(
-            out,
-            "[DRY-RUN] cordtui: would download tarball + SHA256SUMS, verify SHA256, smoke-test `--version`, and atomically rename into place"
-        )?;
-        return Ok(format!(
-            "dry-run (current=v{current_ver}, target={})",
-            args.version.as_deref().unwrap_or("latest")
-        ));
-    }
-
-    require_cmd("curl")?;
-    require_cmd("tar")?;
-    ensure_sha256_tool()?;
-
-    let tmp = TempDirGuard::new("upgrade-cordtui")?;
-    let release = resolve_release(
-        repo,
-        args.version.as_deref(),
-        "cordtui",
-        arch,
-        ctx.cordtui_release_base_url.as_deref(),
-        ctx.github_token.as_deref(),
-        tmp.path(),
-        "cordtui",
-    )?;
-    validate_tag(&release.tag)?;
-
-    if versions_equal(&release.tag, current_ver) {
-        let msg = format!("already up to date ({})", display_tag(&release.tag));
-        writeln!(out, "[INFO] cordtui: {msg}")?;
-        return Ok(msg);
-    }
-
-    let chosen_url = match (&release.musl_url, &release.gnu_url) {
-        (Some(url), _) => url.as_str(),
-        (None, Some(url)) => {
-            writeln!(
-                out,
-                "[WARN] cordtui release {} has no musl asset for {arch}, falling back to gnu",
-                release.tag
-            )?;
-            url.as_str()
-        }
-        (None, None) => {
-            bail!(
-                "no cordtui tarball found for architecture '{arch}' in release '{}'",
-                release.tag
-            );
-        }
-    };
-
-    let sums_file = release.sums_file.as_deref().ok_or_else(|| {
-        anyhow::anyhow!(
-            "release '{}' for '{repo}' did not provide SHA256SUMS; refusing unverified upgrade",
-            release.tag
-        )
-    })?;
-
-    let asset_name = extract_asset_name(chosen_url)?;
-    validate_asset_name(&asset_name)?;
-    let tarball = tmp.path().join(&asset_name);
-
-    writeln!(
-        out,
-        "[INFO] Downloading cordtui {} ({asset_name})...",
-        release.tag
-    )?;
-    curl_download(chosen_url, &tarball, ctx.github_token.as_deref())?;
-    verify_sha256(&tarball, &asset_name, sums_file)?;
-    writeln!(out, "[INFO] SHA256 verified: {asset_name}")?;
-
-    let stage_dir = tmp.path().join("stage");
-    fs::create_dir_all(&stage_dir)?;
-    extract_tar_gz(&tarball, &stage_dir)?;
-
-    let extracted_bin = find_binary_in_dir(&stage_dir, "cordtui", 2)?.ok_or_else(|| {
-        anyhow::anyhow!("archive '{asset_name}' does not contain 'cordtui' binary")
-    })?;
-
-    let verified_ver = atomic_replace_binary(&extracted_bin, current_exe, &["--version"])?;
-    let mut cordd_note = String::new();
-    if let Some(extracted_cordd) = find_binary_in_dir(&stage_dir, "cordd", 2)? {
-        if let Some(bin_dir) = current_exe.parent() {
-            let cordd_dest = bin_dir.join("cordd");
-            let cordd_ver = atomic_replace_binary(&extracted_cordd, &cordd_dest, &["--version"])?;
-            let restarted = maybe_restart_unit("cordd.service", args.skip_restart, ctx, out);
-            cordd_note = if restarted {
-                format!(", cordd updated ({cordd_ver}, service restarted)")
-            } else {
-                format!(", cordd updated ({cordd_ver})")
-            };
-        }
-    }
-    let msg = format!(
-        "upgraded {} -> {} ({}){cordd_note}",
-        display_tag(current_ver),
-        display_tag(&release.tag),
-        verified_ver
-    );
-    writeln!(out, "[INFO] cordtui: {msg}")?;
-    Ok(msg)
-}
-
-fn upgrade_concord(
-    args: &UpgradeArgs,
-    ctx: &ManageContext,
-    arch: &str,
-    repo: &str,
-    concord_entry: &Path,
-    out: &mut dyn Write,
-) -> Result<String> {
-    let current_ver_line = probe_binary_version(concord_entry);
-    let current_token = current_ver_line.as_deref().and_then(extract_version_token);
-    let glibc_ver = detect_glibc_version();
-
-    if args.dry_run {
-        let strategy = if glibc_ver.is_some_and(|v| v >= MIN_CONCORD_GNU_GLIBC) {
-            "prefer gnu (auto-fallback musl + Alpine isolated runtime if needed)"
-        } else {
-            "musl (auto-fetch Alpine isolated runtime if needed)"
-        };
-        writeln!(
-            out,
-            "[DRY-RUN] concord: current={}, repo={repo}, target={}, dest={}, strategy={strategy}",
-            current_ver_line
-                .as_deref()
-                .unwrap_or("not installed/unknown"),
-            args.concord_version.as_deref().unwrap_or("latest"),
-            concord_entry.display()
-        )?;
-        if !args.skip_restart {
-            writeln!(
-                out,
-                "[DRY-RUN] concord: would run `systemctl restart cordd.service` if active"
-            )?;
-        }
-        return Ok(format!(
-            "dry-run (current={}, target={})",
-            current_token.as_deref().unwrap_or("unknown"),
-            args.concord_version.as_deref().unwrap_or("latest")
-        ));
-    }
-
-    require_cmd("curl")?;
-    require_cmd("tar")?;
-    ensure_sha256_tool()?;
-
-    let tmp = TempDirGuard::new("upgrade-concord")?;
-    let release = resolve_release(
-        repo,
-        args.concord_version.as_deref(),
-        "concord",
-        arch,
-        ctx.concord_release_base_url.as_deref(),
-        ctx.github_token.as_deref(),
-        tmp.path(),
-        "concord",
-    )?;
-    validate_tag(&release.tag)?;
-
-    if let Some(cur) = current_token.as_deref() {
-        if versions_equal(&release.tag, cur) {
-            let msg = format!("already up to date ({})", display_tag(&release.tag));
-            writeln!(out, "[INFO] concord: {msg}")?;
-            return Ok(msg);
-        }
-    }
-
-    if release.sums_file.is_none() {
-        writeln!(
-            out,
-            "[WARN] concord release {} did not provide SHA256SUMS; skipping hash verification",
-            release.tag
-        )?;
-    }
-
-    let concord_root = infer_concord_root(concord_entry, ctx);
-    let mut verified_ver: Option<String> = None;
-
-    // 新 glibc 环境优先尝试 gnu 包，失败或旧 glibc 自动切换 musl 兼容模式（与 install.sh 一致）。
-    if glibc_ver.is_some_and(|v| v >= MIN_CONCORD_GNU_GLIBC) {
-        if let Some(gnu_url) = release.gnu_url.as_deref() {
-            let asset_name = extract_asset_name(gnu_url)?;
-            validate_asset_name(&asset_name)?;
-            let tarball = tmp.path().join(&asset_name);
-            writeln!(
-                out,
-                "[INFO] Downloading concord {} gnu ({asset_name})...",
-                release.tag
-            )?;
-            match install_concord_variant(
-                gnu_url,
-                &asset_name,
-                &tarball,
-                release.sums_file.as_deref(),
-                concord_root.as_deref(),
-                concord_entry,
-                arch,
-                false,
-                ctx,
-                tmp.path(),
-            ) {
-                Ok(ver) => {
-                    verified_ver = Some(ver);
-                }
-                Err(err) => {
-                    writeln!(
-                        out,
-                        "[WARN] concord gnu install failed ({err}); falling back to musl mode..."
-                    )?;
-                }
-            }
-        }
-    }
-
-    if verified_ver.is_none() {
-        let musl_url = release.musl_url.as_deref().ok_or_else(|| {
-            anyhow::anyhow!(
-                "no concord musl tarball found for architecture '{arch}' in release '{}'",
-                release.tag
-            )
-        })?;
-        let asset_name = extract_asset_name(musl_url)?;
-        validate_asset_name(&asset_name)?;
-        let tarball = tmp.path().join(&asset_name);
-        writeln!(
-            out,
-            "[INFO] Downloading concord {} musl ({asset_name})...",
-            release.tag
-        )?;
-        let ver = install_concord_variant(
-            musl_url,
-            &asset_name,
-            &tarball,
-            release.sums_file.as_deref(),
-            concord_root.as_deref(),
-            concord_entry,
-            arch,
-            true,
-            ctx,
-            tmp.path(),
-        )?;
-        verified_ver = Some(ver);
-    }
-
-    let final_ver = verified_ver.unwrap_or_else(|| display_tag(&release.tag));
-    let restarted = maybe_restart_unit("cordd.service", args.skip_restart, ctx, out);
-    let restart_note = if restarted {
-        " (service restarted)"
-    } else {
-        ""
-    };
-    let prev = current_token.as_deref().unwrap_or("unknown");
-    let msg = format!(
-        "upgraded {} -> {} ({final_ver}){restart_note}",
-        display_tag(prev),
-        display_tag(&release.tag)
-    );
-    writeln!(out, "[INFO] concord: {msg}")?;
-    Ok(msg)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn install_concord_variant(
-    url: &str,
-    asset_name: &str,
-    tarball: &Path,
-    sums_file: Option<&Path>,
-    concord_root: Option<&Path>,
-    concord_entry: &Path,
-    arch: &str,
-    allow_alpine_runtime: bool,
-    ctx: &ManageContext,
-    tmp_root: &Path,
-) -> Result<String> {
-    curl_download(url, tarball, ctx.github_token.as_deref())?;
-    if let Some(sums) = sums_file {
-        verify_sha256(tarball, asset_name, sums)?;
-    }
-
-    let stage_dir = tmp_root.join(if allow_alpine_runtime {
-        "concord_stage_musl"
-    } else {
-        "concord_stage_gnu"
-    });
-    if stage_dir.exists() {
-        fs::remove_dir_all(&stage_dir)?;
-    }
-    fs::create_dir_all(&stage_dir)?;
-    extract_tar_gz(tarball, &stage_dir)?;
-
-    let found_bin = find_binary_in_dir(&stage_dir, "concord", 2)?.ok_or_else(|| {
-        anyhow::anyhow!("archive '{asset_name}' does not contain 'concord' binary")
-    })?;
-
-    // 无独立 concord_root 时直接原地原子替换单一二进制文件。
-    let Some(root) = concord_root else {
-        return atomic_replace_binary(&found_bin, concord_entry, &["--version"]);
-    };
-
-    let src_dir = found_bin
-        .parent()
-        .ok_or_else(|| anyhow::anyhow!("invalid extracted concord path"))?;
-    let bin_dir = root.join("bin");
-    let lib_dir = root.join("lib");
-    fs::create_dir_all(root).map_err(|err| permission_hint(err, root, "upgrade"))?;
-    if let Some(parent) = concord_entry.parent() {
-        fs::create_dir_all(parent).map_err(|err| permission_hint(err, parent, "upgrade"))?;
-    }
-
-    // 先在 root 同级暂存并验证可运行，再原子替换 bin 目录，避免升级失败损坏当前可用内核。
-    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let staged_bin_dir = root.join(format!(".bin.upgrade.{}.{seq}", std::process::id()));
-    let backup_bin_dir = root.join(format!(".bin.backup.{}.{seq}", std::process::id()));
-    if staged_bin_dir.exists() {
-        let _ = fs::remove_dir_all(&staged_bin_dir);
-    }
-    copy_dir_recursive(src_dir, &staged_bin_dir)
-        .map_err(|err| permission_hint(err, root, "upgrade"))?;
-    let staged_exe = staged_bin_dir.join("concord");
-    fs::set_permissions(&staged_exe, fs::Permissions::from_mode(0o755))?;
-
-    let direct_smoke = probe_binary_version(&staged_exe);
-    let use_alpine_wrapper = if direct_smoke.is_some() {
-        false
-    } else if allow_alpine_runtime {
-        true
-    } else {
-        let _ = fs::remove_dir_all(&staged_bin_dir);
-        bail!("concord gnu binary failed `--version` smoke test");
-    };
-
-    let verified_ver = if !use_alpine_wrapper {
-        direct_smoke.unwrap_or_default()
-    } else {
-        let staged_lib_dir = root.join(format!(".lib.upgrade.{}.{seq}", std::process::id()));
-        if let Err(err) = fetch_alpine_musl_runtime(
-            arch,
-            &ctx.alpine_mirror,
-            &ctx.alpine_branch,
-            &staged_lib_dir,
-            tmp_root,
-        ) {
-            let _ = fs::remove_dir_all(&staged_bin_dir);
-            let _ = fs::remove_dir_all(&staged_lib_dir);
-            return Err(err);
-        }
-        let loader_name = format!("ld-musl-{arch}.so.1");
-        let staged_loader = staged_lib_dir.join(&loader_name);
-        let test_out = Command::new(&staged_loader)
-            .arg("--library-path")
-            .arg(format!(
-                "{}:{}",
-                staged_lib_dir.display(),
-                staged_bin_dir.display()
-            ))
-            .arg(&staged_exe)
-            .arg("--version")
-            .output();
-        let ok_ver = match test_out {
-            Ok(out) if out.status.success() => first_non_empty_line(&out),
-            _ => None,
-        };
-        let Some(ver) = ok_ver else {
-            let _ = fs::remove_dir_all(&staged_bin_dir);
-            let _ = fs::remove_dir_all(&staged_lib_dir);
-            bail!("concord musl binary with Alpine runtime failed `--version` smoke test");
-        };
-
-        // 切换 lib 目录
-        let backup_lib_dir = root.join(format!(".lib.backup.{}.{seq}", std::process::id()));
-        if lib_dir.exists() {
-            fs::rename(&lib_dir, &backup_lib_dir)?;
-        }
-        if let Err(err) = fs::rename(&staged_lib_dir, &lib_dir) {
-            if backup_lib_dir.exists() {
-                let _ = fs::rename(&backup_lib_dir, &lib_dir);
-            }
-            let _ = fs::remove_dir_all(&staged_bin_dir);
-            return Err(err.into());
-        }
-        if backup_lib_dir.exists() {
-            let _ = fs::remove_dir_all(&backup_lib_dir);
-        }
-        ver
-    };
-
-    // 原子交换 bin 目录
-    if bin_dir.exists() {
-        fs::rename(&bin_dir, &backup_bin_dir)
-            .map_err(|err| permission_hint(err, &bin_dir, "upgrade"))?;
-    }
-    if let Err(err) = fs::rename(&staged_bin_dir, &bin_dir) {
-        if backup_bin_dir.exists() {
-            let _ = fs::rename(&backup_bin_dir, &bin_dir);
-        }
-        let _ = fs::remove_dir_all(&staged_bin_dir);
-        return Err(permission_hint(err, &bin_dir, "upgrade"));
-    }
-    if backup_bin_dir.exists() {
-        let _ = fs::remove_dir_all(&backup_bin_dir);
-    }
-
-    if use_alpine_wrapper {
-        let loader = lib_dir.join(format!("ld-musl-{arch}.so.1"));
-        let wrapper = render_alpine_wrapper(&loader, &lib_dir, &bin_dir);
-        atomic_write_executable(concord_entry, wrapper.as_bytes())?;
-    } else {
-        atomic_symlink(&bin_dir.join("concord"), concord_entry)?;
-    }
-
-    Ok(verified_ver)
+fn infer_concord_root(entry: &Path, ctx: &ManageContext) -> Option<PathBuf> {
+    // 绝不因自定义软链接指向名为 bin 的目录而整体替换其内容。
+    (entry == ctx.root_join("usr/local/bin/concord")).then(|| ctx.root_join("opt/concord"))
 }
 
 fn fetch_alpine_musl_runtime(
@@ -781,7 +227,7 @@ fn fetch_alpine_musl_runtime(
         let apk_url = format!("{base}/{branch}/main/{arch}/{pkg}");
         let apk_file = tmp_root.join(&pkg);
         curl_download(&apk_url, &apk_file, None)?;
-        let _ = extract_apk_tar_gz(&apk_file, &extract_root);
+        extract_apk_tar_gz(&apk_file, &extract_root)?;
     }
 
     for sub in ["lib", "usr/lib"] {
@@ -849,40 +295,6 @@ fn parse_alpine_runtime_packages(index_txt: &str) -> Vec<String> {
     pkgs
 }
 
-fn maybe_restart_unit(
-    unit: &str,
-    skip_restart: bool,
-    ctx: &ManageContext,
-    out: &mut dyn Write,
-) -> bool {
-    if skip_restart || !ctx.is_system_root() {
-        return false;
-    }
-    if find_in_path("systemctl").is_none() || !Path::new("/run/systemd/system").is_dir() {
-        return false;
-    }
-    let active = Command::new("systemctl")
-        .args(["is-active", "--quiet", unit])
-        .status()
-        .is_ok_and(|s| s.success());
-    if !active {
-        return false;
-    }
-    match Command::new("systemctl").args(["restart", unit]).status() {
-        Ok(s) if s.success() => {
-            let _ = writeln!(out, "[INFO] Restarted {unit}");
-            true
-        }
-        _ => {
-            let _ = writeln!(
-                out,
-                "[WARN] Failed to restart {unit} automatically; please run `sudo systemctl restart {unit}`"
-            );
-            false
-        }
-    }
-}
-
 fn run_uninstall(
     args: &UninstallArgs,
     ctx: &ManageContext,
@@ -941,6 +353,18 @@ fn run_uninstall(
 }
 
 fn uninstall_system(args: &UninstallArgs, ctx: &ManageContext, out: &mut dyn Write) -> Result<()> {
+    let install = ctx.root_join("usr/local/bin");
+    let _lock = if !args.dry_run && install.is_dir() {
+        let file = File::open(&install)?;
+        rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive)
+            .context("upgrade in progress, retry uninstall later")?;
+        if install.join(".cordtui-upgrade.json").try_exists()? {
+            bail!("recover interrupted upgrade with cordtui upgrade before uninstalling");
+        }
+        Some(file)
+    } else {
+        None
+    };
     let has_systemctl = find_in_path("systemctl").is_some();
     let systemd_active = ctx.is_system_root() && Path::new("/run/systemd/system").is_dir();
 
@@ -993,6 +417,13 @@ fn uninstall_system(args: &UninstallArgs, ctx: &ManageContext, out: &mut dyn Wri
 
     let cordtui_bin = ctx.root_join("usr/local/bin/cordtui");
     remove_path_if_exists(&cordtui_bin, args.dry_run, out)?;
+    for name in ["cordtui.release.json", "cordd.release.json"] {
+        remove_path_if_exists(
+            &ctx.root_join("usr/local/bin").join(name),
+            args.dry_run,
+            out,
+        )?;
+    }
     let cordd_bin = ctx.root_join("usr/local/bin/cordd");
     remove_path_if_exists(&cordd_bin, args.dry_run, out)?;
     if let Some(exe) = &ctx.current_exe {
@@ -1133,127 +564,6 @@ fn remove_path_if_exists(target: &Path, dry_run: bool, out: &mut dyn Write) -> R
 // Release 解析、下载、校验与原子替换工具
 // ---------------------------------------------------------------------------
 
-#[allow(clippy::too_many_arguments)]
-fn resolve_release(
-    repo: &str,
-    wanted_ver: Option<&str>,
-    prefix: &str,
-    arch: &str,
-    override_base_url: Option<&str>,
-    github_token: Option<&str>,
-    tmp_dir: &Path,
-    label: &str,
-) -> Result<ReleaseInfo> {
-    let base_api = match override_base_url {
-        Some(base) => base.trim_end_matches('/').to_owned(),
-        None => "https://api.github.com".to_owned(),
-    };
-    let base_web = match override_base_url {
-        Some(base) => base.trim_end_matches('/').to_owned(),
-        None => "https://github.com".to_owned(),
-    };
-
-    let api_url = match wanted_ver {
-        Some(ver) => format!(
-            "{base_api}/repos/{repo}/releases/tags/{}",
-            url_encode_tag(ver)
-        ),
-        None => format!("{base_api}/repos/{repo}/releases/latest"),
-    };
-
-    let json_path = tmp_dir.join(format!("{label}_release.json"));
-    if curl_api_json(&api_url, &json_path, github_token).is_ok() {
-        let json_raw = fs::read_to_string(&json_path).unwrap_or_default();
-        if let Some(tag) = json_extract_string_field(&json_raw, "tag_name") {
-            let urls = json_extract_all_string_fields(&json_raw, "browser_download_url");
-            let musl_suffix = format!("-{arch}-unknown-linux-musl.tar.gz");
-            let gnu_suffix = format!("-{arch}-unknown-linux-gnu.tar.gz");
-            let musl_url = urls
-                .iter()
-                .find(|u| {
-                    extract_asset_name(u).is_ok_and(|n| {
-                        n.starts_with(&format!("{prefix}-")) && n.ends_with(&musl_suffix)
-                    })
-                })
-                .cloned();
-            let gnu_url = urls
-                .iter()
-                .find(|u| {
-                    extract_asset_name(u).is_ok_and(|n| {
-                        n.starts_with(&format!("{prefix}-")) && n.ends_with(&gnu_suffix)
-                    })
-                })
-                .cloned();
-            let sums_url = urls
-                .iter()
-                .find(|u| extract_asset_name(u).is_ok_and(|n| n == "SHA256SUMS"))
-                .cloned();
-            let sums_file = if let Some(surl) = sums_url {
-                let dest = tmp_dir.join(format!("{label}_SHA256SUMS"));
-                if curl_download(&surl, &dest, github_token).is_ok() {
-                    Some(dest)
-                } else {
-                    None
-                }
-            } else {
-                None
-            };
-            return Ok(ReleaseInfo {
-                tag,
-                musl_url,
-                gnu_url,
-                sums_file,
-            });
-        }
-    }
-
-    // API 不可用（如匿名 403 限流）时回退至 Web 302 重定向 + SHA256SUMS 索引解析。
-    let tag = match wanted_ver {
-        Some(ver) => ver.to_owned(),
-        None => {
-            let latest_url = format!("{base_web}/{repo}/releases/latest");
-            resolve_redirect_tag(&latest_url)?
-        }
-    };
-    validate_tag(&tag)?;
-    let enc_tag = url_encode_tag(&tag);
-    let dl_base = format!("{base_web}/{repo}/releases/download/{enc_tag}");
-    let sums_dest = tmp_dir.join(format!("{label}_SHA256SUMS"));
-    let sums_url = format!("{dl_base}/SHA256SUMS");
-
-    if curl_download(&sums_url, &sums_dest, github_token).is_ok() {
-        let sums_raw = fs::read_to_string(&sums_dest).unwrap_or_default();
-        let musl_suffix = format!("-{arch}-unknown-linux-musl.tar.gz");
-        let gnu_suffix = format!("-{arch}-unknown-linux-gnu.tar.gz");
-        let musl_url =
-            sums_find_asset(&sums_raw, prefix, &musl_suffix).map(|n| format!("{dl_base}/{n}"));
-        let gnu_url =
-            sums_find_asset(&sums_raw, prefix, &gnu_suffix).map(|n| format!("{dl_base}/{n}"));
-        return Ok(ReleaseInfo {
-            tag,
-            musl_url,
-            gnu_url,
-            sums_file: Some(sums_dest),
-        });
-    }
-
-    let file_ver = if prefix == "concord" {
-        tag.replace('+', ".")
-    } else {
-        tag.clone()
-    };
-    Ok(ReleaseInfo {
-        tag,
-        musl_url: Some(format!(
-            "{dl_base}/{prefix}-{file_ver}-{arch}-unknown-linux-musl.tar.gz"
-        )),
-        gnu_url: Some(format!(
-            "{dl_base}/{prefix}-{file_ver}-{arch}-unknown-linux-gnu.tar.gz"
-        )),
-        sums_file: None,
-    })
-}
-
 fn render_alpine_wrapper(loader: &Path, lib_dir: &Path, bin_dir: &Path) -> String {
     let lib_path = format!("{}:{}", lib_dir.display(), bin_dir.display());
     let concord_bin = bin_dir.join("concord");
@@ -1271,7 +581,15 @@ fn shell_single_quote(raw: &str) -> String {
 
 fn curl_api_json(url: &str, dest: &Path, github_token: Option<&str>) -> Result<()> {
     let mut cmd = Command::new("curl");
+    cmd.arg("-q");
+    if url.starts_with("https://") {
+        cmd.args(["--proto", "=https"]);
+    }
     cmd.args([
+        "--max-time",
+        "20",
+        "--max-filesize",
+        "1048576",
         "-fsSL",
         "--connect-timeout",
         "15",
@@ -1297,7 +615,13 @@ fn curl_api_json(url: &str, dest: &Path, github_token: Option<&str>) -> Result<(
 
 fn curl_download(url: &str, dest: &Path, github_token: Option<&str>) -> Result<()> {
     let mut cmd = Command::new("curl");
+    cmd.arg("-q");
+    if url.starts_with("https://") {
+        cmd.args(["--proto", "=https"]);
+    }
     cmd.args([
+        "--max-time",
+        "180",
         "-fsSL",
         "--connect-timeout",
         "15",
@@ -1311,8 +635,10 @@ fn curl_download(url: &str, dest: &Path, github_token: Option<&str>) -> Result<(
     cmd.arg(url).arg("-o").arg(dest);
     let output = run_curl_with_optional_token(cmd, github_token)?;
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        bail!("download failed for {url}: {}", stderr.trim());
+        bail!(
+            "download failed (curl exit {})",
+            output.status.code().unwrap_or(-1)
+        );
     }
     Ok(())
 }
@@ -1340,6 +666,9 @@ fn run_curl_with_optional_token(mut cmd: Command, github_token: Option<&str>) ->
 fn resolve_redirect_tag(latest_url: &str) -> Result<String> {
     let output = Command::new("curl")
         .args([
+            "-q",
+            "--max-time",
+            "20",
             "-fsSL",
             "--connect-timeout",
             "15",
@@ -1357,7 +686,10 @@ fn resolve_redirect_tag(latest_url: &str) -> Result<String> {
         bail!("failed to resolve latest release redirect from {latest_url}");
     }
     let eff = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-    let Some((_, tail)) = eff.split_once("/releases/tag/") else {
+    let base = latest_url
+        .strip_suffix("/latest")
+        .context("invalid latest URL")?;
+    let Some(tail) = eff.strip_prefix(&format!("{base}/tag/")) else {
         bail!("unexpected redirect target when resolving latest release: {eff}");
     };
     let tag = tail
@@ -1384,6 +716,7 @@ fn verify_sha256(file_path: &Path, asset_name: &str, sums_file: &Path) -> Result
 }
 
 pub(crate) fn find_sha256_entry(sums_raw: &str, asset_name: &str) -> Option<String> {
+    let mut found = None;
     for line in sums_raw.lines() {
         let mut parts = line.split_whitespace();
         let Some(hash) = parts.next() else {
@@ -1393,28 +726,14 @@ pub(crate) fn find_sha256_entry(sums_raw: &str, asset_name: &str) -> Option<Stri
             continue;
         };
         let normalized = raw_name.trim_start_matches('*').trim_start_matches("./");
-        if normalized == asset_name && is_hex_sha256(hash) {
-            return Some(hash.to_ascii_lowercase());
+        if normalized == asset_name {
+            if found.is_some() || !is_hex_sha256(hash) || parts.next().is_some() {
+                return None;
+            }
+            found = Some(hash.to_ascii_lowercase());
         }
     }
-    None
-}
-
-fn sums_find_asset(sums_raw: &str, prefix: &str, suffix: &str) -> Option<String> {
-    let start = format!("{prefix}-");
-    for line in sums_raw.lines() {
-        let mut parts = line.split_whitespace();
-        let _hash = parts.next()?;
-        let raw_name = parts.next()?;
-        let normalized = raw_name.trim_start_matches('*').trim_start_matches("./");
-        if normalized.starts_with(&start)
-            && normalized.ends_with(suffix)
-            && validate_asset_name(normalized).is_ok()
-        {
-            return Some(normalized.to_owned());
-        }
-    }
-    None
+    found
 }
 
 fn compute_sha256(path: &Path) -> Result<String> {
@@ -1455,7 +774,7 @@ fn ensure_sha256_tool() -> Result<()> {
 
 fn extract_tar_gz(tarball: &Path, dest: &Path) -> Result<()> {
     let output = Command::new("tar")
-        .arg("-xzf")
+        .args(["--no-same-owner", "--no-same-permissions", "-xzf"])
         .arg(tarball)
         .arg("-C")
         .arg(dest)
@@ -1522,95 +841,6 @@ fn find_binary_in_dir(dir: &Path, name: &str, max_depth: usize) -> Result<Option
     Ok(None)
 }
 
-/// 在目标同级目录创建临时文件并执行冒烟验证，全部通过后再原子 `rename` 覆盖 `dest`。
-fn atomic_replace_binary(src: &Path, dest: &Path, smoke_args: &[&str]) -> Result<String> {
-    let parent = dest
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .ok_or_else(|| {
-            anyhow::anyhow!("destination '{}' has no parent directory", dest.display())
-        })?;
-    fs::create_dir_all(parent).map_err(|err| permission_hint(err, parent, "upgrade"))?;
-
-    let file_name = dest
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("binary");
-    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp_path = parent.join(format!(".{file_name}.upgrade.{}.{seq}", std::process::id()));
-    let mut guard = TempFileGuard::new(tmp_path.clone());
-
-    copy_file_synced(src, &tmp_path).map_err(|err| permission_hint(err, parent, "upgrade"))?;
-    fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o755))
-        .map_err(|err| permission_hint(err, &tmp_path, "upgrade"))?;
-
-    let smoke = Command::new(&tmp_path)
-        .args(smoke_args)
-        .output()
-        .with_context(|| format!("failed to run smoke test on '{}'", tmp_path.display()))?;
-    if !smoke.status.success() {
-        let stderr = String::from_utf8_lossy(&smoke.stderr);
-        bail!(
-            "downloaded binary failed smoke test (`{}` exit {}): {}",
-            smoke_args.join(" "),
-            smoke.status.code().unwrap_or(-1),
-            stderr.trim()
-        );
-    }
-    let ver = first_non_empty_line(&smoke)
-        .ok_or_else(|| anyhow::anyhow!("downloaded binary produced empty `--version` output"))?;
-
-    fs::rename(&tmp_path, dest).map_err(|err| permission_hint(err, dest, "upgrade"))?;
-    guard.disarm();
-    Ok(ver)
-}
-
-fn atomic_write_executable(dest: &Path, content: &[u8]) -> Result<()> {
-    let parent = dest
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .ok_or_else(|| {
-            anyhow::anyhow!("destination '{}' has no parent directory", dest.display())
-        })?;
-    let file_name = dest
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("wrapper");
-    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp_path = parent.join(format!(".{file_name}.tmp.{}.{seq}", std::process::id()));
-    let mut guard = TempFileGuard::new(tmp_path.clone());
-
-    let mut f = File::create(&tmp_path).map_err(|err| permission_hint(err, parent, "upgrade"))?;
-    f.write_all(content)?;
-    f.sync_all()?;
-    fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o755))?;
-    fs::rename(&tmp_path, dest).map_err(|err| permission_hint(err, dest, "upgrade"))?;
-    guard.disarm();
-    Ok(())
-}
-
-fn atomic_symlink(target: &Path, link_path: &Path) -> Result<()> {
-    let parent = link_path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .ok_or_else(|| {
-            anyhow::anyhow!("symlink '{}' has no parent directory", link_path.display())
-        })?;
-    let file_name = link_path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("link");
-    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp_link = parent.join(format!(".{file_name}.lnk.{}.{seq}", std::process::id()));
-    let mut guard = TempFileGuard::new(tmp_link.clone());
-
-    std::os::unix::fs::symlink(target, &tmp_link)
-        .map_err(|err| permission_hint(err, parent, "upgrade"))?;
-    fs::rename(&tmp_link, link_path).map_err(|err| permission_hint(err, link_path, "upgrade"))?;
-    guard.disarm();
-    Ok(())
-}
-
 fn copy_file_synced(src: &Path, dest: &Path) -> io::Result<()> {
     let mut src_file = File::open(src)?;
     let mut dst_file = File::create(dest)?;
@@ -1638,7 +868,7 @@ fn copy_dir_recursive(src: &Path, dest: &Path) -> io::Result<()> {
             let link_target = fs::read_link(&src_path)?;
             std::os::unix::fs::symlink(link_target, &dst_path)?;
         } else {
-            fs::copy(&src_path, &dst_path)?;
+            copy_file_synced(&src_path, &dst_path)?;
             fs::set_permissions(&dst_path, meta.permissions())?;
         }
     }
@@ -1730,85 +960,6 @@ fn validate_safe_removal_path(path: &Path) -> Result<()> {
 }
 
 // ---------------------------------------------------------------------------
-// 轻量级 JSON 字段提取（零外部 JSON 依赖）
-// ---------------------------------------------------------------------------
-
-fn json_extract_string_field(json: &str, key: &str) -> Option<String> {
-    json_extract_all_string_fields(json, key).into_iter().next()
-}
-
-fn json_extract_all_string_fields(json: &str, key: &str) -> Vec<String> {
-    let needle = format!("\"{key}\"");
-    let mut results = Vec::new();
-    let mut pos = 0;
-
-    while let Some(rel) = json[pos..].find(&needle) {
-        let after_key = pos + rel + needle.len();
-        let bytes = json.as_bytes();
-        let mut i = after_key;
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        if i >= bytes.len() || bytes[i] != b':' {
-            pos = after_key;
-            continue;
-        }
-        i += 1;
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        if i >= bytes.len() || bytes[i] != b'"' {
-            pos = i;
-            continue;
-        }
-        if let Some((decoded, next_pos)) = parse_json_string(json, i) {
-            results.push(decoded);
-            pos = next_pos;
-        } else {
-            break;
-        }
-    }
-    results
-}
-
-fn parse_json_string(input: &str, start_quote: usize) -> Option<(String, usize)> {
-    let mut out = String::new();
-    let mut chars = input[start_quote + 1..].char_indices();
-    while let Some((idx, ch)) = chars.next() {
-        match ch {
-            '"' => return Some((out, start_quote + 1 + idx + 1)),
-            '\\' => {
-                let (_, esc) = chars.next()?;
-                match esc {
-                    '"' => out.push('"'),
-                    '\\' => out.push('\\'),
-                    '/' => out.push('/'),
-                    'b' => out.push('\u{08}'),
-                    'f' => out.push('\u{0C}'),
-                    'n' => out.push('\n'),
-                    'r' => out.push('\r'),
-                    't' => out.push('\t'),
-                    'u' => {
-                        let mut hex = String::with_capacity(4);
-                        for _ in 0..4 {
-                            hex.push(chars.next()?.1);
-                        }
-                        if let Ok(code) = u32::from_str_radix(&hex, 16) {
-                            if let Some(c) = char::from_u32(code) {
-                                out.push(c);
-                            }
-                        }
-                    }
-                    other => out.push(other),
-                }
-            }
-            c => out.push(c),
-        }
-    }
-    None
-}
-
-// ---------------------------------------------------------------------------
 // 平台探测与辅助函数
 // ---------------------------------------------------------------------------
 
@@ -1816,15 +967,6 @@ pub(crate) fn url_encode_tag(tag: &str) -> String {
     tag.replace('%', "%25")
         .replace('+', "%2B")
         .replace(' ', "%20")
-}
-
-fn extract_asset_name(url: &str) -> Result<String> {
-    let without_query = url.split(['?', '#']).next().unwrap_or(url);
-    let name = without_query.rsplit('/').next().unwrap_or("").to_owned();
-    if name.is_empty() {
-        bail!("cannot extract asset filename from URL");
-    }
-    Ok(name)
 }
 
 fn normalize_arch(raw: &str) -> Result<&'static str> {
@@ -1896,7 +1038,13 @@ fn extract_major_minor(text: &str) -> Option<(u32, u32)> {
 }
 
 fn probe_binary_version(bin: &Path) -> Option<String> {
-    let output = Command::new(bin).arg("--version").output().ok()?;
+    let output = Command::new("timeout")
+        .arg("10")
+        .arg(bin)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
     if !output.status.success() {
         return None;
     }
@@ -2061,33 +1209,12 @@ mod tests {
     }
 
     #[test]
-    fn parse_json_sha256_glibc_and_alpine_index() {
-        let json = r#"{
-            "tag_name": "v1.2.3",
-            "assets": [
-                {"browser_download_url": "https://example.com/cordtui-v1.2.3-x86_64-unknown-linux-musl.tar.gz"},
-                {"browser_download_url": "https://example.com/SHA256SUMS"}
-            ]
-        }"#;
-        assert_eq!(
-            json_extract_string_field(json, "tag_name").as_deref(),
-            Some("v1.2.3")
-        );
-        assert_eq!(
-            json_extract_all_string_fields(json, "browser_download_url").len(),
-            2
-        );
-
+    fn parse_sha256_glibc_and_alpine_index() {
         let sums = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  *./cordtui-v1.2.3-x86_64-unknown-linux-musl.tar.gz\n";
         assert_eq!(
             find_sha256_entry(sums, "cordtui-v1.2.3-x86_64-unknown-linux-musl.tar.gz").as_deref(),
             Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
         );
-        assert_eq!(
-            sums_find_asset(sums, "cordtui", "-x86_64-unknown-linux-musl.tar.gz").as_deref(),
-            Some("cordtui-v1.2.3-x86_64-unknown-linux-musl.tar.gz")
-        );
-
         assert_eq!(
             parse_glibc_version_line("ldd (Ubuntu GLIBC 2.39-0ubuntu8) 2.39"),
             Some((2, 39))

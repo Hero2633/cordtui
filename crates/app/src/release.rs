@@ -4,7 +4,7 @@ use serde::Deserialize;
 use std::{env::consts::ARCH, path::PathBuf};
 use tokio::process::Command;
 
-use crate::config::{EnvVars, default_log_file_path, save_private_toml};
+use crate::config::{EnvVars, default_log_file_path, save_private_file};
 use crate::manage::{
     DEFAULT_CONCORD_REPO, DEFAULT_CORDTUI_REPO, find_sha256_entry, url_encode_tag,
 };
@@ -147,7 +147,7 @@ pub fn check(
         let snapshot = prior.clone();
         let _ = tokio::task::spawn_blocking(move || {
             if let Ok(text) = toml::to_string(&snapshot) {
-                let _ = save_private_toml(&cache_path(component), &text);
+                let _ = save_private_file(&cache_path(component), &text);
             }
         })
         .await;
@@ -205,7 +205,7 @@ mod tests {
             }),
             123,
         );
-        save_private_toml(&path, &toml::to_string(&check).unwrap()).unwrap();
+        save_private_file(&path, &toml::to_string(&check).unwrap()).unwrap();
         assert_eq!(read_cache(&path), Some(check));
         for raw in ["bad", "success_at=1\n[latest]\ntag='main'"] {
             std::fs::write(&path, raw).unwrap();

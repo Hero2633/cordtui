@@ -501,7 +501,7 @@ fn update_preferences(path: &Path, before: &Preferences, next: &Preferences) -> 
     } else {
         next_value
     };
-    save_private_toml(path, &toml::to_string(&value)?)
+    save_private_file(path, &toml::to_string(&value)?)
 }
 
 fn merge_preference_changes(current: &mut toml::Value, previous: &toml::Value, next: &toml::Value) {
@@ -530,9 +530,9 @@ fn merge_preference_changes(current: &mut toml::Value, previous: &toml::Value, n
 
 /// 将 `AppConfig` 原子写入磁盘并限制权限为 `0600`。
 pub fn save_app_config(path: &Path, config: &AppConfig) -> Result<()> {
-    save_private_toml(path, &config.to_toml_string()?)
+    save_private_file(path, &config.to_toml_string()?)
 }
-pub(crate) fn save_private_toml(path: &Path, content: &str) -> Result<()> {
+pub(crate) fn save_private_file(path: &Path, content: &str) -> Result<()> {
     let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
     if let Some(dir) = parent {
         ensure_private_dir(dir)?;

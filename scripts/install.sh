@@ -284,127 +284,54 @@ url_encode_tag() {
 
 curl_github_api() {
   local url="$1"
-  local -a args=(
-    -fsSL
-    --retry 3
-    --retry-delay 1
-    -H "Accept: application/vnd.github+json"
-    -H "User-Agent: cordtui-installer"
-  )
+  local -a args=(-q -fsSL --proto '=https' --max-time 20 --retry 1 -H "Accept: application/vnd.github+json" -A cordtui-installer)
   if [[ -n "${GITHUB_TOKEN:-}" ]]; then
-    args+=(-H "Authorization: Bearer ${GITHUB_TOKEN}")
+    [[ "$GITHUB_TOKEN" != *$'\n'* && "$GITHUB_TOKEN" != *$'\r'* ]] || return 1
+    printf 'Authorization: Bearer %s\n' "$GITHUB_TOKEN" | curl "${args[@]}" -H @- "$url"
+  else
+    curl "${args[@]}" "$url"
   fi
-  curl "${args[@]}" "${url}"
 }
 
 curl_download() {
-  local url="$1"
-  local dest="$2"
-  curl -fsSL --connect-timeout 15 --retry 3 --retry-delay 2 -A "cordtui-installer" "${url}" -o "${dest}"
+  curl -q -fsSL --proto '=https' --connect-timeout 15 --max-time 180 --retry 3 --retry-delay 2 -A cordtui-installer "$1" -o "$2"
 }
 
-# 从 GitHub Release JSON 中提取 tag_name（零外部 JSON 工具依赖）
-json_extract_tag_name() {
-  local json_file="$1"
-  grep -m1 -oE '"tag_name"[[:space:]]*:[[:space:]]*"[^"]+"' "${json_file}" \
-    | sed -E 's/^"tag_name"[[:space:]]*:[[:space:]]*"([^"]+)"$/\1/'
-}
-
-# 从 GitHub Release JSON 中按资产名后缀或精确名提取 browser_download_url
-json_find_asset_url() {
-  local json_file="$1"
-  local pattern="$2"
-  grep -oE '"browser_download_url"[[:space:]]*:[[:space:]]*"[^"]+"' "${json_file}" \
-    | sed -E 's/^"browser_download_url"[[:space:]]*:[[:space:]]*"([^"]+)"$/\1/' \
-    | grep -E "${pattern}" \
-    | head -n 1 || true
-}
-
-# 从 SHA256SUMS 中按正则查找匹配的资产文件名（第二列）
-sums_find_asset_name() {
-  local sums_file="$1"
-  local pattern="$2"
-  awk '{
-    fname=$2
-    sub(/^\*/, "", fname)
-    sub(/^\.\//, "", fname)
-    print fname
-  }' "${sums_file}" | grep -E "${pattern}" | head -n 1 || true
-}
-
-# 解析 GitHub Release 资产（优先 API；遇匿名 403 限流自动回退 releases/latest 302 重定向 + SHA256SUMS 索引）
-# 输出变量：REL_TAG / REL_GNU_URL / REL_MUSL_URL / REL_SUMS_URL / REL_SUMS_FILE
+# 指定版本不重复解析 latest。自动发现只接受正式发布，资源名固定到标签和架构。
 resolve_github_release() {
-  local repo="$1"
-  local wanted_ver="$2"
-  local prefix="$3"
-  local label="$4"
-
-  REL_TAG=""
+  local repo="$1" wanted="$2" prefix="$3" label="$4"
+  local metadata="${TMP_DIR}/${label}_release.json" location base version abi name
+  [[ "$repo" =~ ^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$ && "$repo" != *..* ]] || return 1
+  REL_TAG="$wanted"
   REL_GNU_URL=""
   REL_MUSL_URL=""
-  REL_SUMS_URL=""
-  REL_SUMS_FILE=""
-
-  local api_url
-  if [[ -n "${wanted_ver}" ]]; then
-    api_url="https://api.github.com/repos/${repo}/releases/tags/$(url_encode_tag "${wanted_ver}")"
-  else
-    api_url="https://api.github.com/repos/${repo}/releases/latest"
-  fi
-
-  local release_json="${TMP_DIR}/${label}_release.json"
-  if curl_github_api "${api_url}" > "${release_json}" 2>/dev/null; then
-    REL_TAG="$(json_extract_tag_name "${release_json}")"
-    if [[ -n "${REL_TAG}" ]]; then
-      REL_GNU_URL="$(json_find_asset_url "${release_json}" "/${prefix}-[^/]+-${ARCH}-unknown-linux-gnu\.tar\.gz$")"
-      REL_MUSL_URL="$(json_find_asset_url "${release_json}" "/${prefix}-[^/]+-${ARCH}-unknown-linux-musl\.tar\.gz$")"
-      REL_SUMS_URL="$(json_find_asset_url "${release_json}" "/SHA256SUMS$")"
-      if [[ -n "${REL_SUMS_URL}" ]]; then
-        REL_SUMS_FILE="${TMP_DIR}/${label}_SHA256SUMS"
-        curl_download "${REL_SUMS_URL}" "${REL_SUMS_FILE}" || REL_SUMS_FILE=""
-      fi
-      return 0
+  REL_SUMS_FILE="${TMP_DIR}/${label}_SHA256SUMS"
+  if [[ -z "$wanted" ]]; then
+    if curl_github_api "https://api.github.com/repos/${repo}/releases/latest" >"$metadata" 2>/dev/null; then
+      grep -Eq '"draft"[[:space:]]*:[[:space:]]*false' "$metadata" || return 1
+      grep -Eq '"prerelease"[[:space:]]*:[[:space:]]*false' "$metadata" || return 1
+      REL_TAG="$(grep -oE '"tag_name"[[:space:]]*:[[:space:]]*"[^"]+"' "$metadata" | cut -d'"' -f4)"
+    else
+      location="$(curl -q -fsSL --proto '=https' --max-time 20 -o /dev/null -w '%{url_effective}' "https://github.com/${repo}/releases/latest")" || return 1
+      [[ "$location" == "https://github.com/${repo}/releases/tag/"* ]] || return 1
+      REL_TAG="${location##*/releases/tag/}"
     fi
-  fi
-
-  # API 不可用（例如匿名 403 限流）时，回退到 Web 302 重定向解析 tag，避免依赖 API 配额
-  if [[ -n "${wanted_ver}" ]]; then
-    REL_TAG="${wanted_ver}"
-  else
-    local eff_url=""
-    eff_url="$(curl -fsSL --retry 3 --retry-delay 1 -A "cordtui-installer" -o /dev/null -w '%{url_effective}' "https://github.com/${repo}/releases/latest" 2>/dev/null || true)"
-    if [[ "${eff_url}" != *"/releases/tag/"* ]]; then
-      return 1
-    fi
-    REL_TAG="${eff_url##*/releases/tag/}"
     REL_TAG="${REL_TAG//%2B/+}"
     REL_TAG="${REL_TAG//%2b/+}"
+    [[ "$REL_TAG" =~ ^[vV]?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(\+(0|[1-9][0-9]*))?$ ]] || return 1
   fi
-
-  local enc_tag base_url sums_tmp gnu_name musl_name
-  enc_tag="$(url_encode_tag "${REL_TAG}")"
-  base_url="https://github.com/${repo}/releases/download/${enc_tag}"
-  sums_tmp="${TMP_DIR}/${label}_SHA256SUMS"
-
-  if curl_download "${base_url}/SHA256SUMS" "${sums_tmp}" 2>/dev/null; then
-    REL_SUMS_URL="${base_url}/SHA256SUMS"
-    REL_SUMS_FILE="${sums_tmp}"
-    gnu_name="$(sums_find_asset_name "${sums_tmp}" "^${prefix}-.+-${ARCH}-unknown-linux-gnu\.tar\.gz$")"
-    musl_name="$(sums_find_asset_name "${sums_tmp}" "^${prefix}-.+-${ARCH}-unknown-linux-musl\.tar\.gz$")"
-    [[ -n "${gnu_name}" ]] && REL_GNU_URL="${base_url}/${gnu_name}"
-    [[ -n "${musl_name}" ]] && REL_MUSL_URL="${base_url}/${musl_name}"
-  else
-    # 未提供 SHA256SUMS 时按标准命名构造下载地址（将 tag 中的 '+' 兼容替换为 '.' 仅用于 concord 惯例）
-    local file_ver="${REL_TAG}"
-    if [[ "${prefix}" == "concord" ]]; then
-      file_ver="${REL_TAG//+/.}"
+  [[ "$REL_TAG" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.+-]*$ && "$REL_TAG" != *..* ]] || return 1
+  base="https://github.com/${repo}/releases/download/$(url_encode_tag "$REL_TAG")"
+  curl_download "${base}/SHA256SUMS" "$REL_SUMS_FILE" || die "缺少 SHA256SUMS，拒绝安装 ${label}。"
+  version="$REL_TAG"
+  if [[ "$prefix" == concord ]]; then version="${version//+/.}"; fi
+  for abi in gnu musl; do
+    name="${prefix}-${version}-${ARCH}-unknown-linux-${abi}.tar.gz"
+    if awk -v file="$name" '{sub(/^\*/, "", $2); sub(/^\.\//, "", $2); if ($2==file) seen++} END{exit seen!=1}' "$REL_SUMS_FILE"; then
+      if [[ "$abi" == gnu ]]; then REL_GNU_URL="${base}/${name}"; else REL_MUSL_URL="${base}/${name}"; fi
     fi
-    REL_GNU_URL="${base_url}/${prefix}-${file_ver}-${ARCH}-unknown-linux-gnu.tar.gz"
-    REL_MUSL_URL="${base_url}/${prefix}-${file_ver}-${ARCH}-unknown-linux-musl.tar.gz"
-  fi
-
-  return 0
+  done
+  [[ -n "$REL_GNU_URL" || -n "$REL_MUSL_URL" ]]
 }
 
 verify_sha256() {
@@ -418,15 +345,15 @@ verify_sha256() {
       fname=$2
       sub(/^\*/, "", fname)
       sub(/^\.\//, "", fname)
-      if (fname == name) { print $1; exit }
+      if (fname == name && NF == 2) { print tolower($1) }
     }
   ' "${sums_file}")"
 
-  [[ -n "${expected}" ]] || die "SHA256SUMS 中未找到文件 '${asset_name}' 的校验记录，已中止安装。"
+  [[ "$expected" =~ ^[a-f0-9]{64}$ ]] || die "SHA256SUMS 中未找到文件 '${asset_name}' 的校验记录，已中止安装。"
 
   actual="$(sha256sum "${file_path}" | awk '{print $1}')"
   if [[ "${actual}" != "${expected}" ]]; then
-    die "文件 '${asset_name}' SHA256 校验失败！预期: ${expected}，实际: ${actual}"
+    die "文件 '${asset_name}' SHA256 校验失败。"
   fi
   log_info "SHA256 校验通过: ${asset_name}"
 }
@@ -506,7 +433,7 @@ extract_concord_tarball() {
   local stage_dir="${TMP_DIR}/concord_stage"
   rm -rf "${stage_dir}"
   mkdir -p "${stage_dir}"
-  tar -xzf "${tarball}" -C "${stage_dir}"
+  tar --no-same-owner --no-same-permissions -xzf "${tarball}" -C "${stage_dir}"
 
   local bin_found
   bin_found="$(find "${stage_dir}" -maxdepth 2 -type f -name 'concord' | head -n 1 || true)"
@@ -539,7 +466,7 @@ install_concord() {
   if [[ "${DRY_RUN}" -eq 1 ]]; then
     log_info "[DRY-RUN] 计划从 ${CONCORD_REPO} 安装 concord（版本: ${CONCORD_VERSION:-latest}，架构: ${ARCH}）"
     if [[ -n "${glibc_ver}" ]] && version_ge "${glibc_ver}" "${MIN_CONCORD_GNU_GLIBC}"; then
-      log_info "[DRY-RUN] 检测到 glibc ${glibc_ver} >= ${MIN_CONCORD_GNU_GLIBC}，优先安装 gnu 包至 ${CONCORD_BIN_DIR} 并软链至 ${CONCORD_ENTRY}（校验失败自动回退 musl + Alpine ${ALPINE_BRANCH} 独立运行库）"
+      log_info "[DRY-RUN] 检测到 glibc ${glibc_ver} >= ${MIN_CONCORD_GNU_GLIBC}，优先安装 gnu 包至 ${CONCORD_BIN_DIR} 并软链至 ${CONCORD_ENTRY}（运行库不兼容时回退 musl + Alpine ${ALPINE_BRANCH} 独立运行库）"
     else
       log_info "[DRY-RUN] 检测到 glibc '${glibc_ver:-musl/unknown}' < ${MIN_CONCORD_GNU_GLIBC}，将直接使用 musl 包安装至 ${CONCORD_BIN_DIR}，必要时自动拉取 Alpine ${ALPINE_BRANCH} 独立运行库至 ${CONCORD_LIB_DIR} 并生成 wrapper 至 ${CONCORD_ENTRY}"
     fi
@@ -562,9 +489,7 @@ install_concord() {
 
   log_info "目标 concord Release: ${tag:-unknown}"
 
-  if [[ -z "${sums_file}" ]]; then
-    log_warn "上游 Release 未提供 SHA256SUMS 文件，跳过哈希校验。"
-  fi
+  [[ -s "$sums_file" ]] || die "缺少 Concord 的 SHA256SUMS。"
 
   local installed_ok=0
   if [[ -n "${glibc_ver}" ]] && version_ge "${glibc_ver}" "${MIN_CONCORD_GNU_GLIBC}" && [[ -n "${gnu_url}" ]]; then
@@ -573,9 +498,7 @@ install_concord() {
     gnu_name="${gnu_url##*/}"
     gnu_tar="${TMP_DIR}/${gnu_name}"
     curl_download "${gnu_url}" "${gnu_tar}"
-    if [[ -n "${sums_file}" ]]; then
-      verify_sha256 "${gnu_tar}" "${gnu_name}" "${sums_file}"
-    fi
+    verify_sha256 "${gnu_tar}" "${gnu_name}" "${sums_file}"
     extract_concord_tarball "${gnu_tar}"
     rm -f "${CONCORD_ENTRY}"
     ln -sfn "${CONCORD_BIN_DIR}/concord" "${CONCORD_ENTRY}"
@@ -588,7 +511,7 @@ install_concord() {
       log_warn "concord (gnu) 运行校验失败，自动切换为 musl 兼容模式..."
     fi
   else
-    log_info "宿主机 glibc 为 '${glibc_ver:-musl/unknown}'（< ${MIN_CONCORD_GNU_GLIBC}），自动采用 concord musl 兼容模式..."
+    log_info "当前 glibc 或发布资源选择了 Concord musl 包。"
   fi
 
   if [[ "${installed_ok}" -eq 0 ]]; then
@@ -597,9 +520,7 @@ install_concord() {
     musl_name="${musl_url##*/}"
     musl_tar="${TMP_DIR}/${musl_name}"
     curl_download "${musl_url}" "${musl_tar}"
-    if [[ -n "${sums_file}" ]]; then
-      verify_sha256 "${musl_tar}" "${musl_name}" "${sums_file}"
-    fi
+    verify_sha256 "${musl_tar}" "${musl_name}" "${sums_file}"
     extract_concord_tarball "${musl_tar}"
 
     # 先尝试直接运行（静态 musl 或宿主机已具备兼容 musl 运行库时可直接软链）
@@ -616,6 +537,12 @@ install_concord() {
     CONCORD_INSTALLED_VER="$("${CONCORD_ENTRY}" --version 2>&1 | head -n 1)"
     log_info "concord (musl) 安装并验证成功: ${CONCORD_INSTALLED_VER}"
   fi
+  local version="${CONCORD_INSTALLED_VER##* }" target="${tag#v}"
+  [[ "${version#v}" == "$target" || "${version#v}" == "${target%%+*}" ]] || die "Concord 版本与目标标签不一致。"
+  if [[ -f "${CONFIG_DIR}/active.yaml" ]]; then
+    timeout 30 "$CONCORD_ENTRY" -t -c "${CONFIG_DIR}/active.yaml" >/dev/null 2>&1 || die "Concord 无法校验当前配置。"
+  fi
+  record_release "${CONCORD_BIN_DIR}/concord" "$tag"
 }
 
 # ---------------------------------------------------------------------------
@@ -704,9 +631,6 @@ install_cordtui_and_cordd() {
   # 优先级 3：从 GitHub Releases 下载预编译包（优先 musl，回退 gnu）
   if [[ "${DRY_RUN}" -eq 1 ]]; then
     log_info "[DRY-RUN] 计划从 ${CORDTUI_REPO} 下载 Release（版本: ${CORDTUI_VERSION:-latest}，优先 ${ARCH}-unknown-linux-musl，回退 gnu，校验 SHA256SUMS）并安装 cordtui 与 cordd 至 ${BIN_DIR}"
-    if [[ -n "${REPO_ROOT}" ]]; then
-      log_info "[DRY-RUN] 若仓库尚无公开 Release 且本机有 cargo，将自动回退源码构建（${REPO_ROOT}）"
-    fi
     return 0
   fi
 
@@ -716,12 +640,6 @@ install_cordtui_and_cordd() {
 
   log_info "正在查询 cordtui Release 信息（${CORDTUI_REPO}）..."
   if ! resolve_github_release "${CORDTUI_REPO}" "${CORDTUI_VERSION}" "cordtui" "cordtui"; then
-    # 优先级 4：未发版且处于本地源码目录且 cargo 可用时自动回退源码构建
-    if [[ -z "${CORDTUI_VERSION}" && -n "${REPO_ROOT}" ]] && command -v cargo >/dev/null 2>&1; then
-      log_warn "未查询到 ${CORDTUI_REPO} 公开 Release，检测到本地源码仓库与 cargo，自动回退源码构建..."
-      build_from_source
-      return 0
-    fi
     die "无法从 ${CORDTUI_REPO} 获取 Release（版本: ${CORDTUI_VERSION:-latest}）。若尚未发布预编译版本，请克隆仓库后使用 --from-source，或通过 --cordtui-bin / --cordd-bin 安装本地二进制。"
   fi
 
@@ -746,15 +664,11 @@ install_cordtui_and_cordd() {
   log_info "下载 cordtui Release 包: ${asset_name}"
   curl_download "${chosen_url}" "${tarball}"
 
-  if [[ -n "${sums_file}" ]]; then
-    verify_sha256 "${tarball}" "${asset_name}" "${sums_file}"
-  else
-    log_warn "cordtui Release 未提供 SHA256SUMS 文件，跳过哈希校验。"
-  fi
+  verify_sha256 "${tarball}" "${asset_name}" "${sums_file}"
 
   local stage_dir="${TMP_DIR}/cordtui_stage"
   mkdir -p "${stage_dir}" "${BIN_DIR}"
-  tar -xzf "${tarball}" -C "${stage_dir}"
+  tar --no-same-owner --no-same-permissions -xzf "${tarball}" -C "${stage_dir}"
 
   local bin_found cordd_found
   bin_found="$(find "${stage_dir}" -maxdepth 2 -type f -name 'cordtui' | head -n 1 || true)"
@@ -768,7 +682,10 @@ install_cordtui_and_cordd() {
   CORDTUI_INSTALLED_VER="$("${CORDTUI_ENTRY}" --version 2>&1 | head -n 1)"
   CORDD_INSTALLED_VER="$("${CORDD_ENTRY}" --version 2>&1 | head -n 1 || true)"
   log_info "cordtui 安装并验证成功: ${CORDTUI_INSTALLED_VER}"
-  log_info "cordd 安装并验证成功: ${CORDD_INSTALLED_VER:-${CORDD_ENTRY}}"
+  [[ "$CORDTUI_INSTALLED_VER" == "cordtui ${tag#v}" && "$CORDD_INSTALLED_VER" == "cordd ${tag#v}" ]] || die "客户端、守护进程或目标标签版本不一致。"
+  record_release "$CORDTUI_ENTRY" "$tag"
+  record_release "$CORDD_ENTRY" "$tag"
+  log_info "cordd 安装并验证成功: ${CORDD_INSTALLED_VER}"
 }
 
 # ---------------------------------------------------------------------------
@@ -966,6 +883,97 @@ print_summary() {
 # ---------------------------------------------------------------------------
 # 主入口
 # ---------------------------------------------------------------------------
+record_release() {
+  local program="$1" tag="$2" digest
+  digest="$(sha256sum "$program" | awk '{print $1}')"
+  printf '{"tag":"%s","arch":"%s","sha256":"%s"}\n' "$tag" "$ARCH" "$digest" >"${program}.release.json"
+  chmod 0644 "${program}.release.json"
+}
+
+# 全部目标通过校验之前不接触已安装程序。临时目录中的软链接和加载器在发布时重建。
+prepare_install() {
+  local BIN_DIR="$TMP_DIR/new" CONCORD_ROOT="$TMP_DIR/core"
+  local CONCORD_BIN_DIR="$CONCORD_ROOT/bin" CONCORD_LIB_DIR="$CONCORD_ROOT/lib"
+  local CONCORD_ENTRY="$BIN_DIR/concord" CORDTUI_ENTRY="$BIN_DIR/cordtui" CORDD_ENTRY="$BIN_DIR/cordd"
+  install_cordtui_and_cordd
+  [[ "$CORDTUI_INSTALLED_VER" == 'cordtui '* && "$CORDD_INSTALLED_VER" == "cordd ${CORDTUI_INSTALLED_VER#cordtui }" ]] || die "本地两个程序的版本不匹配。"
+  if [[ "$SKIP_CONCORD" -eq 0 ]]; then install_concord; fi
+}
+
+# 首装时所有程序先在私有目录校验。发布期间保留已有入口，以便任一移动失败时恢复。
+publish_install() (
+  local item tmp target backup
+  local -a targets=() backups=()
+  mkdir -p "$BIN_DIR"
+  exec 9<"$BIN_DIR"
+  flock -n 9 || die "安装目录正在升级。"
+  [[ ! -e "$BIN_DIR/.cordtui-upgrade.json" ]] || die "请先用 cordtui upgrade 恢复未完成的升级。"
+
+  finish_publish() {
+    local status=$? pos
+    for ((pos=${#targets[@]}-1; pos>=0; pos--)); do
+      target="${targets[pos]}"
+      backup="${backups[pos]}"
+      if ((status != 0)); then
+        if [[ -e "$backup/original" || -L "$backup/original" ]]; then
+          if [[ -d "$target" && ! -L "$target" ]]; then
+            mv -T "$target" "$backup/rejected" || { log_err "请保留并检查 $backup"; continue; }
+          fi
+          mv -Tf "$backup/original" "$target" || { log_err "请保留并检查 $backup"; continue; }
+        elif [[ -e "$backup/absent" ]]; then
+          rm -rf "${target:?}"
+        fi
+      fi
+      rm -rf "${backup:?}"
+    done
+    exit "$status"
+  }
+  trap finish_publish EXIT
+
+  replace_install() {
+    local target="$1" source="$2" area
+    area="$(mktemp -d "$(dirname "$target")/.install.XXXXXXXX")"
+    targets+=("$target")
+    backups+=("$area")
+    cp -a "$source" "$area/new"
+    if [[ -L "$target" || -f "$target" ]]; then
+      ln -P "$target" "$area/original"
+    elif [[ -d "$target" && -d "$area/new" ]]; then
+      mv -T "$target" "$area/original"
+    elif [[ -e "$target" ]]; then
+      die "安装目标类型异常。"
+    else
+      touch "$area/absent"
+    fi
+    mv -Tf "$area/new" "$target"
+  }
+
+  if [[ "$SKIP_CONCORD" -eq 0 ]]; then
+    mkdir -p "$CONCORD_ROOT"
+    for item in bin lib; do
+      [[ -d "$TMP_DIR/core/$item" ]] || continue
+      replace_install "$CONCORD_ROOT/$item" "$TMP_DIR/core/$item"
+    done
+    tmp="$TMP_DIR/permanent-entry"
+    if [[ -L "$TMP_DIR/new/concord" ]]; then
+      ln -s "$CONCORD_BIN_DIR/concord" "$tmp"
+    else
+      printf '#!/usr/bin/env bash\nexec "%s" --library-path "%s:%s" "%s/concord" "$@"\n' \
+        "$CONCORD_LIB_DIR/ld-musl-$ARCH.so.1" "$CONCORD_LIB_DIR" "$CONCORD_BIN_DIR" "$CONCORD_BIN_DIR" >"$tmp"
+      chmod 0755 "$tmp"
+    fi
+    replace_install "$CONCORD_ENTRY" "$tmp"
+    "$CONCORD_ENTRY" --version >/dev/null 2>&1
+  fi
+  for item in cordd cordtui; do
+    if [[ -f "$TMP_DIR/new/$item.release.json" ]]; then
+      replace_install "$BIN_DIR/$item.release.json" "$TMP_DIR/new/$item.release.json"
+    fi
+    replace_install "$BIN_DIR/$item" "$TMP_DIR/new/$item"
+    "$BIN_DIR/$item" --version >/dev/null 2>&1
+  done
+)
+
 main() {
   CONCORD_INSTALLED_VER=""
   CORDTUI_INSTALLED_VER=""
@@ -977,13 +985,18 @@ main() {
   check_environment
   detect_arch
 
-  TMP_DIR="$(mktemp -d)"
-
   log_info "开始安装 cordtui 与 cordd（架构: ${ARCH}）"
-  install_concord
-  install_cordtui_and_cordd
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    install_concord
+    install_cordtui_and_cordd
+  else
+    require_cmd flock
+    TMP_DIR="$(mktemp -d)"
+    prepare_install
+    publish_install
+  fi
   setup_system
   print_summary
 }
 
-main "$@"
+if [[ -z "${BASH_SOURCE[0]:-}" || "${BASH_SOURCE[0]}" == "$0" ]]; then main "$@"; fi

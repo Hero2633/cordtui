@@ -8,7 +8,7 @@
 
 | 操作 | 从这里开始 | 继续查看 |
 | --- | --- | --- |
-| 启动客户端或执行命令 | [`app/src/main.rs`](../crates/app/src/main.rs)、[`cli.rs`](../crates/app/src/cli.rs) | `config.rs` 合并设置，`commands.rs` 分派命令，`sysproxy.rs` 管理代理环境，`manage.rs` 负责升级与卸载 |
+| 启动客户端或执行命令 | [`app/src/main.rs`](../crates/app/src/main.rs)、[`cli.rs`](../crates/app/src/cli.rs) | `config.rs` 合并设置，`commands.rs` 分派命令，`sysproxy.rs` 管理代理环境，`manage.rs` 负责管理命令，[升级准备](../crates/app/src/manage/upgrade.rs)、[原子交换与恢复](../crates/app/src/manage/transaction.rs)和[本机健康复验](../crates/app/src/manage/service.rs)分开测试 |
 | 新增按键或按钮 | [`tui/src/input.rs`](../crates/tui/src/input.rs)、[`hit_map.rs`](../crates/tui/src/hit_map.rs) | `action.rs` 定义动作，`state.rs` 处理状态，`effects.rs` 执行异步任务，`views/` 绘制可见区域 |
 | 修改保存和重试逻辑 | [`tui/src/state/forms.rs`](../crates/tui/src/state/forms.rs)、[`recovery.rs`](../crates/tui/src/state/recovery.rs) | 复查重复提交、关闭后回执、超时、重连及重新打开同一表单的行为 |
 | 新增守护进程操作 | [`domain/src/daemon_proto.rs`](../crates/domain/src/daemon_proto.rs) | 在领域接口、[客户端适配器](../crates/backend-daemon/src)、[服务端](../crates/cordd/src/server.rs)与[请求处理](../crates/cordd/src/hub.rs)之间核对消息与错误 |
