@@ -409,6 +409,28 @@ mod tests {
     }
 
     #[test]
+    fn recovery_does_not_depend_on_the_download_directory() {
+        let (temp, mut batch) = fixture();
+        let root = temp.path();
+        fs::remove_dir_all(root.join("new")).unwrap();
+        let err = batch
+            .commit(Some(Health::default()), |_, rollback| {
+                if rollback {
+                    original(root);
+                    Ok(())
+                } else {
+                    assert_eq!(fs::read(root.join("bin/file")).unwrap(), b"new");
+                    assert_eq!(fs::read(root.join("lib/file")).unwrap(), b"new");
+                    bail!("restart failed")
+                }
+            })
+            .unwrap_err();
+        assert!(err.to_string().contains("All changes rolled back"));
+        original(root);
+        assert!(!root.join(JOURNAL).exists());
+    }
+
+    #[test]
     fn managed_runtime_is_readable_by_the_service_without_opening_the_backup() {
         let temp = TempDirGuard::new_in(&std::env::temp_dir(), "runtime").unwrap();
         let root = temp.path();

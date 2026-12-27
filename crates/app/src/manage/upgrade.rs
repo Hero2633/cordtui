@@ -663,6 +663,9 @@ pub(super) fn run_upgrade(
         }
     }
 
+    // 暂存副本已独立落盘。进入可恢复阶段前释放下载和解包目录，
+    // 避免重启期间升级进程中断后遗留整份归档及运行库。
+    drop(temp);
     if !batch.is_empty() {
         ensure!(
             service::active(ctx, &current_exe, &entry, args.concord_only)? == active,
