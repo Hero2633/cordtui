@@ -3566,7 +3566,7 @@ async fn profiles_edit_reorder_preview_export_and_active_delete_warning() {
 
     let edit_frame = render_test_frame(&mut terminal, &mut state, &mut hit_map);
     assert!(
-        edit_frame.contains("编辑配置元数据"),
+        edit_frame.contains("编辑配置") && edit_frame.contains("更新间隔（分钟）"),
         "edit_frame=\n{edit_frame}"
     );
     state.reduce(Action::InputClear);

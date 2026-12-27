@@ -702,6 +702,8 @@ pub struct AppState {
     pub mitm_validation_issues: Vec<MitmValidationIssue>,
     pub mitm_last_script_result: Option<MitmScriptRunResult>,
     pub daemon_settings: DaemonSettings,
+    pub(crate) profile_interval: Option<Result<u64, ()>>,
+    pub(crate) feedback_page: usize,
     pub logs: LogsState,
     pub tools: ToolsState,
 }
@@ -770,6 +772,8 @@ impl AppState {
             mitm_validation_issues: Vec::new(),
             mitm_last_script_result: None,
             daemon_settings: DaemonSettings::default(),
+            profile_interval: None,
+            feedback_page: 0,
             logs: LogsState::new(config.log_buffer_capacity),
             tools: ToolsState {
                 menu_selected: TOOL_ORDER[0],
@@ -1139,6 +1143,21 @@ impl AppState {
 
     /// 纯状态归约：消费 `Action` 更新状态并产出异步 `Effect`。
     pub fn reduce(&mut self, action: Action) -> Vec<Effect> {
+        if matches!(
+            self.modal,
+            Some(ModalState::EditProfile { error: Some(_), .. })
+        ) && matches!(action, Action::PageUp | Action::PageDown)
+        {
+            self.feedback_page = if action == Action::PageUp {
+                self.feedback_page.saturating_sub(1)
+            } else {
+                self.feedback_page.saturating_add(1)
+            };
+            return vec![];
+        }
+        if !matches!(action, Action::Resize(..) | Action::Noop) {
+            self.feedback_page = 0;
+        }
         if self.guard_form(&action) {
             return Vec::new();
         }
@@ -2106,6 +2125,8 @@ impl AppState {
                         .auto_update_interval_minutes
                         .map(|m| m.to_string())
                         .unwrap_or_default();
+                    self.profile_interval = None;
+                    effects.push(Effect::LoadDaemonSettings);
                     self.modal = Some(ModalState::EditProfile {
                         original: Box::new(entry.clone()),
                         id: entry.id.clone(),
@@ -2129,9 +2150,13 @@ impl AppState {
             }
             Action::CycleProfileAutoUpdate => {
                 if let Some(ModalState::EditProfile {
-                    auto_update, error, ..
+                    auto_update,
+                    focus,
+                    error,
+                    ..
                 }) = &mut self.modal
                 {
+                    *focus = EditProfileField::AutoUpdate;
                     *auto_update = match *auto_update {
                         None => Some(true),
                         Some(true) => Some(false),
@@ -5580,13 +5605,15 @@ impl AppState {
                 }
             },
             BackendEvent::DaemonSettingsLoaded(Ok(settings)) => {
+                self.profile_interval = Some(Ok(settings.subscription_update_interval_secs));
                 self.daemon_settings = settings;
                 self.tools.geo_status.auto_update = settings.geo_auto_update;
                 self.tools.geo_status.update_interval_hours = settings.geo_update_interval_hours;
             }
-            BackendEvent::DaemonSettingsLoaded(Err(_)) => {}
+            BackendEvent::DaemonSettingsLoaded(Err(_)) => self.profile_interval = Some(Err(())),
             BackendEvent::DaemonSettingsSaved(result) => match result {
                 Ok(settings) => {
+                    self.profile_interval = Some(Ok(settings.subscription_update_interval_secs));
                     self.daemon_settings = settings;
                     self.tools.geo_status.auto_update = settings.geo_auto_update;
                     self.tools.geo_status.update_interval_hours =
@@ -8303,7 +8330,8 @@ impl AppState {
             } => {
                 let trimmed_name = name.trim();
                 if trimmed_name.is_empty() {
-                    if let Some(ModalState::EditProfile { error, .. }) = &mut self.modal {
+                    if let Some(ModalState::EditProfile { focus, error, .. }) = &mut self.modal {
+                        *focus = EditProfileField::Name;
                         *error =
                             Some(t(lang, "配置名称不能为空", "Profile name is required").into());
                     }
@@ -8314,13 +8342,21 @@ impl AppState {
                     None
                 } else {
                     let lower = trimmed_url.to_ascii_lowercase();
-                    if !lower.starts_with("http://") && !lower.starts_with("https://") {
-                        if let Some(ModalState::EditProfile { error, .. }) = &mut self.modal {
+                    let authority = lower
+                        .strip_prefix("https://")
+                        .or_else(|| lower.strip_prefix("http://"))
+                        .and_then(|s| s.split(['/', '?', '#']).next());
+                    if authority.is_none_or(str::is_empty)
+                        || trimmed_url.chars().any(char::is_whitespace)
+                    {
+                        if let Some(ModalState::EditProfile { focus, error, .. }) = &mut self.modal
+                        {
+                            *focus = EditProfileField::SourceUrl;
                             *error = Some(
                                 t(
                                     lang,
-                                    "订阅链接必须以 http:// 或 https:// 开头",
-                                    "URL must start with http:// or https://",
+                                    "请输入有效的 HTTP 或 HTTPS 订阅地址",
+                                    "Enter a valid HTTP or HTTPS URL",
                                 )
                                 .into(),
                             );
@@ -8337,8 +8373,10 @@ impl AppState {
                         match t_min.parse::<u32>() {
                             Ok(m) if (1..=43_200).contains(&m) => Some(Some(m)),
                             _ => {
-                                if let Some(ModalState::EditProfile { error, .. }) = &mut self.modal
+                                if let Some(ModalState::EditProfile { focus, error, .. }) =
+                                    &mut self.modal
                                 {
+                                    *focus = EditProfileField::IntervalMinutes;
                                     *error = Some(
                                         t(
                                             lang,

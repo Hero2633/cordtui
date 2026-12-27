@@ -209,6 +209,8 @@ pub fn render(frame: &mut Frame<'_>, full_area: Rect, state: &mut AppState, hit_
                 name,
                 source_url,
                 *is_remote,
+                state.profile_interval,
+                state.feedback_page,
                 *auto_update,
                 interval_minutes,
                 age_key_input,
@@ -1168,6 +1170,18 @@ pub(crate) fn render_input_box(
     target: MouseTarget,
     hit_map: &mut HitMap,
 ) {
+    input_with_hint(frame, rect, value, focused, target, hit_map, "…");
+}
+
+pub(crate) fn input_with_hint(
+    frame: &mut Frame<'_>,
+    rect: Rect,
+    value: &str,
+    focused: bool,
+    target: MouseTarget,
+    hit_map: &mut HitMap,
+    hint: &str,
+) {
     if rect.width < 3 || rect.height == 0 {
         return;
     }
@@ -1200,7 +1214,7 @@ pub(crate) fn render_input_box(
         let tail = theme::input_tail(value, width.saturating_sub(1));
         format!("{tail}_")
     } else if value.is_empty() {
-        "…".into()
+        hint.into()
     } else if source && value.contains("://") {
         theme::truncate_display(&theme::redact_source_url(value), width)
     } else {

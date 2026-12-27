@@ -469,6 +469,12 @@ fn map_modal_key(modal: &ModalState, key: KeyEvent) -> Action {
             }
         }
         ModalState::EditProfile { focus, .. } => {
+            if key.code == KeyCode::PageDown {
+                return Action::PageDown;
+            }
+            if key.code == KeyCode::PageUp {
+                return Action::PageUp;
+            }
             if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('u') {
                 return Action::InputClear;
             }
