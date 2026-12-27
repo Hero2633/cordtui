@@ -13,6 +13,21 @@ import check
 
 
 class CompatibilityTests(unittest.TestCase):
+    def test_only_fixed_api_receives_read_only_credentials(self):
+        with mock.patch.object(check, "API_TOKEN", "placeholder"), \
+                mock.patch.object(check.subprocess, "run") as run:
+            check.fetch(check.API + "/releases/latest")
+            args = run.call_args.args[0]
+            self.assertNotIn("--location", args)
+            self.assertNotIn("placeholder", " ".join(args))
+            self.assertIn(b"placeholder", run.call_args.kwargs["input"])
+            for url in (check.API + "-other/releases/latest",
+                        "https://github.com/concord-net/concord/releases/download/v1/archive",
+                        "https://raw.githubusercontent.com/concord-net/concord/example/schema/api.json"):
+                check.fetch(url)
+                self.assertEqual(run.call_args.kwargs["input"], b"")
+                self.assertIn("--location", run.call_args.args[0])
+
     def test_release_filter_and_pinned_annotated_tag(self):
         sha = "b" * 40
         release = dict(tag_name="v0.1.1+10", target_commitish=sha, assets=[],

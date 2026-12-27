@@ -17,16 +17,25 @@ from runtime import exercise
 
 REPO = "concord-net/concord"
 API = f"https://api.github.com/repos/{REPO}"
+# 只供工作流查询发布元数据。移出子进程环境，避免交给下载的程序或构建脚本。
+API_TOKEN = os.environ.pop("CORDTUI_CHECK_API_TOKEN", "")
 BASELINE = Path("crates/concord-ipc/tests/fixtures/concord_api_schema.json")
 NUMBER = r"(?:0|[1-9][0-9]*)"
 TAG = re.compile(rf"v?{NUMBER}\.{NUMBER}\.{NUMBER}(?:\+{NUMBER})?")
 
 
 def fetch(url, limit=2**20):
+    args = ["curl", "-q", "-fsS", "--proto", "=https", "--max-time", "90", "--retry", "2",
+            "--max-filesize", str(limit), "-A", "cordtui-compat"]
+    header = b""
+    if API_TOKEN and url.startswith(API + "/"):
+        # 携带只读凭据的请求不跟随重定向，也不在进程参数中显示请求头。
+        args.extend(["--header", "@-"])
+        header = f"Authorization: Bearer {API_TOKEN}\n".encode()
+    else:
+        args.append("--location")
     return subprocess.run(
-        ["curl", "-q", "-fsSL", "--proto", "=https", "--max-time", "90", "--retry", "2",
-         "--max-filesize", str(limit), "-A", "cordtui-compat", url],
-        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        args + [url], input=header, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
         timeout=280, check=True,
     ).stdout
 

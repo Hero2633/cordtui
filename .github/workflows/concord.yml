@@ -37,6 +37,8 @@ jobs:
           cargo test --locked -p cordtui-concord-ipc --test contract
           python3 -B scripts/compat/test_check.py
       - name: Verify the latest official Concord release
+        env:
+          CORDTUI_CHECK_API_TOKEN: ${{ github.token }}
         run: python3 -B scripts/compat/check.py --bin-dir target/debug --report compatibility.json
       - name: Preserve only sanitized compatibility evidence
         if: always()
