@@ -8,7 +8,7 @@
 
 | 任务 | 入口 |
 | --- | --- |
-| 安装、导入第一份配置、确认流量路径 | [用户指南](user-guide.md) |
+| 安装、导入第一份配置、确认流量路径 | [自动安装](user-guide.md#自动安装) · [手动下载 Release 包](user-guide.md#manual-install) · [第一次使用](user-guide.md#第一次使用) |
 | 查找页面操作、弹窗、命令面板与鼠标行为 | [快捷键参考](keybindings.md) |
 | 在脚本中管理配置、查询状态、设置代理 | [命令行、环境变量与路径](cli.md) |
 | 从多个订阅更新本地 YAML 的节点 | [同步步骤](user-guide.md#node-sync) · [图示与示例](design/node-sync.md) |

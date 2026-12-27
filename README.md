@@ -10,27 +10,45 @@
 
 ## 安装
 
-支持使用 systemd 的 x86-64 和 ARM64 Linux 服务器。以下命令从 GitHub 最新正式版下载[安装脚本](scripts/install.sh)。
+支持使用 systemd 的 x86-64 和 ARM64 Linux 服务器。DEB 系和 RPM 系使用相同的安装步骤。已安装的用户请看[升级与恢复](#升级与恢复)。
+
+首次安装时，在空目录中下载[最新正式版](https://github.com/Hero2633/cordtui/releases/latest)对应的[安装脚本](scripts/install.sh)。检查脚本后，在同一终端中选择下面一种方式。
 
 ```sh
 release_url=$(curl -fsSIL -o /dev/null -w '%{url_effective}' https://github.com/Hero2633/cordtui/releases/latest) &&
-  curl -fsSLo install-cordtui.sh "https://raw.githubusercontent.com/Hero2633/cordtui/${release_url##*/}/scripts/install.sh"
+  tag=${release_url##*/} &&
+  curl -fsSLo install-cordtui.sh "https://raw.githubusercontent.com/Hero2633/cordtui/$tag/scripts/install.sh"
 ```
 
-检查脚本后，以管理员权限执行。脚本默认安装最新正式版的 `cordtui`、`cordd` 和 Concord 内核，创建服务账号并启动 `cordd.service`。
+### 由脚本下载程序
+
+脚本自动选择架构，下载并校验最新正式版的 `cordtui`、`cordd` 和 Concord 内核。
 
 ```sh
 sudo bash install-cordtui.sh
 ```
 
-使用 sudo 安装后，重新登录 SSH 使 `cordtui` 用户组权限生效。该组可以控制路由和访问订阅数据，请仅授予可信用户。
+### 手动下载 Release 包
+
+运行 `uname -m` 查看服务器架构。在[发布页](https://github.com/Hero2633/cordtui/releases/latest)的 **Assets** 中，下载对应架构的 `-musl.tar.gz` 包和 `SHA256SUMS`，版本应与上面的 `$tag` 一致。将两个文件放在安装脚本旁，保留原文件名。文件名中的 `unknown` 表示 Rust 编译目标未指定厂商。
+
+```sh
+pkg="cordtui-${tag}-$(uname -m)-unknown-linux-musl.tar.gz"
+awk -v file="$pkg" '$2 == file' SHA256SUMS | sha256sum --check --strict - &&
+  tar -xzf "$pkg" &&
+  sudo bash install-cordtui.sh --cordtui-bin ./cordtui --cordd-bin ./cordd
+```
+
+命令会先校验压缩包，成功后再解压并安装客户端和守护进程。脚本仍会联网下载 Concord。选用 GNU 包、指定版本或保留已有内核时，请看[手动安装指南](docs/user-guide.md#manual-install)。
+
+### 确认安装
+
+两种方式都会创建服务账号并启动 `cordd.service`。使用 sudo 安装后，重新登录 SSH 使 `cordtui` 用户组权限生效。该组可以控制路由和访问订阅数据，请仅授予可信用户。
 
 ```sh
 cordtui status
 cordtui
 ```
-
-手动安装可从[最新发布页](https://github.com/Hero2633/cordtui/releases/latest)下载 GNU 或 musl 压缩包，使用 `SHA256SUMS` 核对文件。压缩包包含 `cordtui` 与 `cordd`，跳过安装脚本时需单独安装 Concord。
 
 ## 首次连接
 

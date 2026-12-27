@@ -10,27 +10,45 @@ A terminal proxy client for Linux servers. Manage subscriptions, select routes a
 
 ## Install
 
-Use a Linux host with systemd on x86-64 or ARM64. Download the [installer](scripts/install.sh) from the latest GitHub release.
+Use a Linux host with systemd on x86-64 or ARM64. The same steps apply to DEB and RPM distributions. For an existing installation, see [Upgrades and recovery](#upgrades-and-recovery).
+
+For a new installation, start in an empty directory. Download the [installer](scripts/install.sh) for the [latest release](https://github.com/Hero2633/cordtui/releases/latest), review it and choose one of the following methods in the same shell.
 
 ```sh
 release_url=$(curl -fsSIL -o /dev/null -w '%{url_effective}' https://github.com/Hero2633/cordtui/releases/latest) &&
-  curl -fsSLo install-cordtui.sh "https://raw.githubusercontent.com/Hero2633/cordtui/${release_url##*/}/scripts/install.sh"
+  tag=${release_url##*/} &&
+  curl -fsSLo install-cordtui.sh "https://raw.githubusercontent.com/Hero2633/cordtui/$tag/scripts/install.sh"
 ```
 
-Review the script before running it as root. By default, it installs the latest stable versions of `cordtui`, `cordd` and Concord, creates a service account and starts `cordd.service`.
+### Let the installer download the programs
+
+The installer detects your architecture, downloads the latest stable releases of `cordtui`, `cordd` and Concord, and verifies the packages.
 
 ```sh
 sudo bash install-cordtui.sh
 ```
 
-If you installed with sudo, reconnect over SSH to apply membership in the `cordtui` group. Only add trusted operators to this group. They can change routing and access subscription data.
+### Install from a downloaded release archive
+
+Run `uname -m` on the server. Under **Assets** on the [release page](https://github.com/Hero2633/cordtui/releases/latest), download the `-musl.tar.gz` archive for that architecture and `SHA256SUMS` from the release matching `$tag` above. Save both next to the installer with their original names. In Rust target names, `unknown` means the vendor is unspecified.
+
+```sh
+pkg="cordtui-${tag}-$(uname -m)-unknown-linux-musl.tar.gz"
+awk -v file="$pkg" '$2 == file' SHA256SUMS | sha256sum --check --strict - &&
+  tar -xzf "$pkg" &&
+  sudo bash install-cordtui.sh --cordtui-bin ./cordtui --cordd-bin ./cordd
+```
+
+The archive contains the client and daemon. For glibc 2.31 or later, you can also download the GNU archive and change `musl` to `gnu` in `pkg`. The installer still downloads Concord unless you already have a compatible engine and add `--skip-concord` to the install command.
+
+### Verify the installation
+
+Both methods create a service account and start `cordd.service`. If you installed with sudo, reconnect over SSH to apply membership in the `cordtui` group. Only add trusted operators to this group. They can change routing and access subscription data.
 
 ```sh
 cordtui status
 cordtui
 ```
-
-For manual installation, the [latest release](https://github.com/Hero2633/cordtui/releases/latest) includes GNU and musl archives and a SHA-256 manifest. Each archive contains `cordtui` and `cordd`. Install Concord separately if you skip the installer.
 
 ## First connection
 

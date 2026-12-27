@@ -6,7 +6,11 @@
 
 ## 安装
 
-支持使用 systemd 的 x86-64 和 ARM64 Linux。安装需要管理员权限、网络连接和可用的 `curl`。以下命令通过 GitHub 的 `releases/latest` 找到最新正式版，下载对应标签下的脚本。已有安装请直接查看[升级](#upgrade)。
+支持使用 systemd 的 x86-64 和 ARM64 Linux。首次安装可由脚本自动下载，或[手动下载 Release 包](#manual-install)，两种方式任选其一。已有安装请直接查看[升级](#upgrade)。
+
+### 自动安装
+
+安装需要管理员权限、网络连接和可用的 `curl`。以下命令通过 GitHub 的 `releases/latest` 找到最新正式版，下载对应标签下的脚本。
 
 ```sh
 release_url=$(curl -fsSIL -o /dev/null -w '%{url_effective}' https://github.com/Hero2633/cordtui/releases/latest) &&
@@ -30,7 +34,74 @@ sudo bash install-cordtui.sh
 | 已有兼容内核 | `--skip-concord` |
 | 自行管理服务单元 | `--skip-systemd`，需要另行启动和管理服务 |
 
-手动下载请在[最新发布页](https://github.com/Hero2633/cordtui/releases/latest)选择对应架构的包，用同一版本的 `SHA256SUMS` 核对。musl 包适用于多种发行版，GNU 包面向 glibc 2.31 及以上。两种包均包含 `cordtui` 和 `cordd`，Concord 单独安装。
+<a id="manual-install"></a>
+
+### 手动下载 Release 包
+
+#### 1. 选择一个压缩包
+
+在目标服务器运行 `uname -m`，按结果从[正式发布页](https://github.com/Hero2633/cordtui/releases/latest)的 **Assets** 选择文件。同一架构下，Debian、Ubuntu 等 DEB 系和 RHEL、Rocky Linux 等 RPM 系可使用同一个包，无需通过 `apt` 或 `dnf` 安装。优先选静态链接的 musl 包。用 `getconf GNU_LIBC_VERSION` 确认 glibc 为 2.31 或以上时，也可选 GNU 包。
+
+| `uname -m` | 推荐的文件名后缀 | 可选的 GNU 包后缀 |
+| --- | --- | --- |
+| `x86_64` | `x86_64-unknown-linux-musl.tar.gz` | `x86_64-unknown-linux-gnu.tar.gz` |
+| `aarch64` | `aarch64-unknown-linux-musl.tar.gz` | `aarch64-unknown-linux-gnu.tar.gz` |
+
+文件名沿用 Rust 的编译目标。以 `aarch64-unknown-linux-musl` 为例，`aarch64` 代表 ARM64，`unknown` 表示未指定厂商，`linux` 是操作系统，`musl` 是 C 运行库。请保留原文件名以便校验。GitHub 另列的 `Source code` 是源码，直接安装请选择上表中的预编译包。
+
+#### 2. 准备同版本的文件
+
+以下命令以 [v0.1.3](https://github.com/Hero2633/cordtui/releases/tag/v0.1.3) 的 musl 包为例。在空目录中打开终端，设定文件名并下载对应标签的安装脚本。使用其他版本时修改 `tag`，使用 GNU 包时将 `abi` 改为 `gnu`。后续命令在同一终端执行。
+
+```sh
+tag=v0.1.3
+abi=musl
+pkg="cordtui-${tag}-$(uname -m)-unknown-linux-${abi}.tar.gz"
+curl -fsSLo install-cordtui.sh "https://raw.githubusercontent.com/Hero2633/cordtui/$tag/scripts/install.sh"
+```
+
+如果已从浏览器下载压缩包和同一发布页的 `SHA256SUMS`，将两者放在脚本旁，直接进入第 3 步。通过 SSH 下载时可执行以下命令。
+
+```sh
+base="https://github.com/Hero2633/cordtui/releases/download/$tag"
+curl -fLO "$base/$pkg" &&
+  curl -fLO "$base/SHA256SUMS"
+```
+
+#### 3. 校验并解压
+
+以下命令只校验所选包。下载中断、清单缺少该文件或摘要不符时，请停止安装，核对版本、架构及下载来源后重新下载。成功后应看到文件名后跟 `OK`，且两个程序均报告所选版本。
+
+```sh
+awk -v file="$pkg" '$2 == file' SHA256SUMS | sha256sum --check --strict - &&
+  tar -xzf "$pkg" &&
+  ./cordtui --version &&
+  ./cordd --version
+```
+
+#### 4. 安装并启动服务
+
+检查下载的脚本，确认上一步通过后，先预览安装计划。
+
+```sh
+bash install-cordtui.sh --cordtui-bin ./cordtui --cordd-bin ./cordd --dry-run
+```
+
+**Concord 内核单独发布。** 脚本默认联网下载内核及所需运行库。目标机已有可供服务使用的[兼容内核](compatibility.md)时，可在预览和安装命令末尾加 `--skip-concord` 保留它。离线安装须满足这一条件，并提前传入同版本的安装脚本、压缩包和校验清单。
+
+确认计划后，用本地的 `cordtui` 和 `cordd` 安装。脚本会创建服务账号并启用 `cordd.service`。
+
+```sh
+sudo bash install-cordtui.sh --cordtui-bin ./cordtui --cordd-bin ./cordd
+```
+
+重新登录 SSH 后，确认服务显示 `active`，再打开客户端[导入并激活配置](#第一次使用)。
+
+```sh
+systemctl is-active cordd.service
+cordtui status
+cordtui
+```
 
 ## 第一次使用
 
